@@ -170,6 +170,20 @@ impl HardwareBridge for GenericHardware<'_> {
         self.board.call_bytes(name, args, out)
     }
 
+    #[cfg(feature = "vga")]
+    fn call_module_bytes(
+        &mut self,
+        module: &str,
+        name: &str,
+        args: &[Arg<'_>],
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        match module {
+            "vga" => micropython_esp32::vga::call_bytes(name, args, out),
+            _ => Err(Error::UnknownIdentifier),
+        }
+    }
+
     fn call_values(
         &mut self,
         module: Option<&str>,
@@ -177,6 +191,10 @@ impl HardwareBridge for GenericHardware<'_> {
         args: &[Arg<'_>],
         out: &mut Returns<'_>,
     ) -> Result<(), Error> {
+        #[cfg(feature = "vga")]
+        if module == Some("vga") {
+            return micropython_esp32::vga::call_values(name, args, out);
+        }
         self.board.call_values(module, name, args, out)
     }
 
@@ -209,6 +227,9 @@ impl HardwareBridge for GenericHardware<'_> {
     }
 
     fn modules(&self) -> &[Module] {
+        #[cfg(feature = "vga")]
+        return &[TIME_MODULE, BUTTONS_MODULE, micropython_esp32::vga::MODULE];
+        #[cfg(not(feature = "vga"))]
         &[TIME_MODULE, BUTTONS_MODULE]
     }
 
@@ -220,6 +241,8 @@ impl HardwareBridge for GenericHardware<'_> {
     ) -> Result<Option<i64>, Error> {
         match module {
             "buttons" => self.buttons.call(&mut self.board, name, args),
+            #[cfg(feature = "vga")]
+            "vga" => micropython_esp32::vga::call(name, args),
             _ => self.board.call_module(module, name, args),
         }
     }
@@ -377,6 +400,20 @@ impl HardwareBridge for TtgoHardware<'_, '_> {
         self.board.call_bytes(name, args, out)
     }
 
+    #[cfg(feature = "vga")]
+    fn call_module_bytes(
+        &mut self,
+        module: &str,
+        name: &str,
+        args: &[Arg<'_>],
+        out: &mut [u8],
+    ) -> Result<usize, Error> {
+        match module {
+            "vga" => micropython_esp32::vga::call_bytes(name, args, out),
+            _ => Err(Error::UnknownIdentifier),
+        }
+    }
+
     fn call_values(
         &mut self,
         module: Option<&str>,
@@ -384,6 +421,10 @@ impl HardwareBridge for TtgoHardware<'_, '_> {
         args: &[Arg<'_>],
         out: &mut Returns<'_>,
     ) -> Result<(), Error> {
+        #[cfg(feature = "vga")]
+        if module == Some("vga") {
+            return micropython_esp32::vga::call_values(name, args, out);
+        }
         self.board.call_values(module, name, args, out)
     }
 
@@ -418,6 +459,14 @@ impl HardwareBridge for TtgoHardware<'_, '_> {
     }
 
     fn modules(&self) -> &[Module] {
+        #[cfg(feature = "vga")]
+        return &[
+            TIME_MODULE,
+            DISPLAY_MODULE,
+            BUTTONS_MODULE,
+            micropython_esp32::vga::MODULE,
+        ];
+        #[cfg(not(feature = "vga"))]
         &[TIME_MODULE, DISPLAY_MODULE, BUTTONS_MODULE]
     }
 
@@ -430,6 +479,16 @@ impl HardwareBridge for TtgoHardware<'_, '_> {
         match module {
             "display" => display_module::call(&mut self.console.borrow_mut(), name, args),
             "buttons" => self.buttons.call(&mut self.board, name, args),
+            #[cfg(feature = "vga")]
+            "vga" if name == "mirror" => {
+                micropython_esp32::vga::set_mirror(args[0].int()? != 0);
+                if micropython_esp32::vga::mirroring() {
+                    self.console.borrow_mut().redraw_text();
+                }
+                Ok(None)
+            }
+            #[cfg(feature = "vga")]
+            "vga" => micropython_esp32::vga::call(name, args),
             _ => self.board.call_module(module, name, args),
         }
     }

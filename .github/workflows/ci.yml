@@ -49,8 +49,11 @@ jobs:
         run: |
           cargo fmt -- --check
           cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --features vga -- -D warnings
           cargo test
+          cargo test --features vga
           cargo build --target thumbv7em-none-eabihf
+          cargo build --target thumbv7em-none-eabihf --features vga
 
       # The XIAO MG24 firmware (EFR32MG24, Cortex-M33): formatting, lints,
       # the release build and its flash/RAM use
@@ -113,6 +116,13 @@ jobs:
             id: generic-minimal
             features: ""
             level: minimal
+          # VGA from resistors: the 75 KB framebuffer and 12 KB of DMA
+          # descriptors, mostly in dram2 (74 KB of stack measured)
+          - board: TTGO T-Display + VGA
+            id: ttgo-vga
+            features: tft,vga
+            level: full
+            min_stack: 70
           # Wi-Fi: its heap and driver take 70 KB of the stack's RAM (the
           # function table and statement cache are statics: 22 KB more)
           - board: TTGO T-Display + Wi-Fi

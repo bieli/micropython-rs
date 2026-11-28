@@ -43,6 +43,7 @@ pub fn build_options(out: &mut dyn core::fmt::Write) -> core::fmt::Result {
     let mut first = true;
     for (on, name) in [
         (cfg!(feature = "tft"), "tft"),
+        (cfg!(feature = "vga"), "vga"),
         (cfg!(feature = "wifi"), "wifi"),
         (cfg!(feature = "psram"), "psram"),
     ] {
@@ -99,3 +100,5 @@ pub static PSRAM_SIZE: core::sync::atomic::AtomicU32 = core::sync::atomic::Atomi
 pub mod display_module;
 #[cfg(feature = "tft")]
 pub mod tft_console;
+#[cfg(feature = "vga")]
+pub mod vga;

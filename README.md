@@ -968,6 +968,7 @@ on a PC through a mock board.
 |-------|---------------|--------------|--------------------------|-----------------|
 | Any ESP32 board (DevKit, WROOM, WROVER, ...) | *(none, default)* | `make flash` | USB/UART serial monitor | `led_on()`, `led_off()` (GPIO2) |
 | LilyGO TTGO T-Display (ST7789 1.14" TFT) | `tft` | `make flash FEATURES=tft` | TFT screen **and** serial monitor | `cls`, `color`, `text`, `rect`, `backlight` |
+| Any ESP32 + a VGA monitor (8 pins, 6 resistors) | `vga` | `make flash FEATURES=tft,vga` (TTGO), `make flash FEATURES=vga` | serial monitor (and the TFT) | the `vga` module: [VGA output](#vga-output-from-resistors-featuresvga) |
 | ESP32-S3 boards, e.g. Seeed XIAO ESP32-S3 | `esp32s3` (chip) | `make flash CHIP=esp32s3` | the chip's own USB port (USB-Serial/JTAG) | `led_on()`, `led_off()` (GPIO21, the XIAO's user LED, lit when low) |
 | ESP32-C3 boards (RISC-V), e.g. ESP32-C3 Super Mini | `esp32c3` (chip) | `make flash CHIP=esp32c3` | the chip's own USB port (USB-Serial/JTAG) | `led_on()`, `led_off()` (GPIO8, the Super Mini's blue LED, lit when low) |
 
@@ -1060,6 +1061,95 @@ them (a free header pin): GPIO toggle 3.62 M/s through esp-hal, 9.7 M/s by regis
 2.9 k/s, `Pin.value` 0.9 k/s.
 
 </details>
+
+If the first characters of a line of output arrive garbled after a few seconds of silence (`X+�+ѥ���` instead of
+`animation:`), that's Linux suspending the CH9102 after 2 s of no traffic (`power/control` is `auto`): it wakes on the
+next byte, which it doesn't pass on cleanly. Measured with VGA on and off alike; lines 0.3 s apart never were. Keep it
+awake: `echo on | sudo tee /sys/bus/usb/devices/<its bus path>/power/control` (the path: `lsusb -t`, or a udev rule with
+`ATTR{idVendor}=="1a86", ATTR{idProduct}=="55d4", TEST=="power/control", ATTR{power/control}="on"`).
+
+#### VGA output from resistors (`FEATURES=vga`)
+
+A VGA monitor (or a VGA-to-HDMI adapter) on 8 GPIO pins and 6 resistors: the `vga` module draws a 320x240, 64-colour
+picture, sent as 640x480 at 60 Hz, the TTGO's TFT can be mirrored onto it, and
+[`scripts/vga_screen_demo.py`](micropython-esp32/scripts/vga_screen_demo.py) shows what a UI can look like. On the
+ESP32 (the TTGO, or any ESP32 board: `make flash FEATURES=vga`); not with Wi-Fi in the same build (below).
+
+```text
+ESP32 pin          resistor          VGA connector (DB15)
+GPIO25 (R hi) ──── 470 Ω ───┐
+GPIO26 (R lo) ──── 1 kΩ ────┴─────── pin 1  red
+GPIO27 (G hi) ──── 470 Ω ───┐
+GPIO32 (G lo) ──── 1 kΩ ────┴─────── pin 2  green
+GPIO33 (B hi) ──── 470 Ω ───┐
+GPIO13 (B lo) ──── 1 kΩ ────┴─────── pin 3  blue
+GPIO17 ─────────── (100 Ω) ───────── pin 13 HSYNC
+GPIO15 ─────────── (100 Ω) ───────── pin 14 VSYNC
+GND ──────────────────────────────── pins 5, 6, 7, 8, 10
+```
+
+Into the monitor's 75 Ω each colour gets 0, 0.23, 0.45 or 0.63 V (VGA: 0-0.7 V). With only the "hi" pins wired (270 Ω
+each) there are 8 colours: the same firmware, colours round to their high bits.
+
+```python
+import vga
+vga.init()                                        # starts the output (it keeps running over soft resets)
+vga.fill(vga.BLACK)
+vga.fill_rect(10, 10, 120, 40, vga.rgb(0, 128, 255))
+vga.font(2); vga.text(20, 22, 'Hello, VGA', vga.WHITE)
+vga.line(0, 0, 319, 239, vga.YELLOW); vga.fill_circle(160, 120, 40, vga.RED)
+vga.wait_vsync()                                  # the start of the vertical blank: draw without tearing
+vga.mirror(True)                                  # the TTGO: everything the TFT shows, also on VGA
+```
+
+The drawing functions are the TTGO `display` module's (RGB565 colours, the same fonts, `-1` for a transparent text
+background), so scripts move between the screens: `fill`, `pixel`, `get_pixel`, `line`, `hline`, `vline`, `rect`,
+`fill_rect`, `circle`, `fill_circle`, `triangle`, `fill_triangle`, `text`, `number`, `font`, `text_width`,
+`number_width`, `font_height`, `rgb`, `scroll`, `blit` (big-endian RGB565 bytes) and `row` (a row's pixels, for
+screenshots); the board adds `init`, `deinit`, `mirror`, `wait_vsync`, `scanline`, `bars` (a test picture) and
+`probe`. The drawing part is board-independent, in [`micropython-port/src/vga.rs`](micropython-port/src/vga.rs) (an
+embedded-graphics canvas, tested on the PC), so other chips only add their output.
+
+How it works ([`src/vga.rs`](micropython-esp32/src/vga.rs)): I2S1 in its 8-bit parallel (LCD) mode sends one byte per
+pixel by DMA, from a ring of 1005 descriptors that never ends: each framebuffer row twice (480 lines), a shared tail
+per line (border, front porch, HSYNC, back porch) and 45 blank and VSYNC lines. The syncs are two bits of every byte,
+so they line up with the pixels exactly, and the CPU isn't involved. The pixel clock is 160 MHz / 12 = 13.333 MHz: an
+integer divider (esp-hal's would be fractional for that rate, and jitter), 424 clocks a line.
+
+Measured on the TTGO, without a monitor: `vga.probe(pin, ms)` reads back a pin's pad (its input switched on) while I2S
+drives it:
+
+| Signal | Measured | Expected |
+|---|---|---|
+| HSYNC (GPIO17) | 31 448 pulses/s, high 87.7 % | 13.333 MHz / 424 = 31 446 Hz, (424 - 52) / 424 = 87.7 % |
+| VSYNC (GPIO15) | 60 pulses/s, high 99.6 % | 59.9 Hz, 523 / 525 = 99.6 % |
+| Each colour pin, 8 colour bars (`vga.bars()`) | high 34.4-34.5 %, 114 989 / 57 496 / 28 748 falls/s (R / G / B) | 160 of 424 clocks on 480 of 525 lines = 34.5 %; 4 / 2 / 1 per line |
+
+Drawing at 80 MHz: `fill` 1.2 ms, a quarter-screen `fill_rect` 1.3 ms, a filled circle of radius 60 1.8 ms, the
+diagonal line 0.8 ms; `wait_vsync()` every 16.74 ms; the demo's 6 bouncing balls at 58 frames/s. The timing stays
+exact while drawing. The serial output stays clean (900 lines checked with VGA off, on and drawing).
+
+Screenshots of the demo, from the framebuffer
+([`tools/vga_snapshot.py`](micropython-esp32/tools/vga_snapshot.py) `shot.png --scale 2` reads `vga.row()` over the
+serial port, so no monitor is needed):
+
+| | | |
+|---|---|---|
+| ![64 colours](docs/vga/palette.png) | ![Dashboard](docs/vga/dashboard.png) | ![Widgets](docs/vga/widgets.png) |
+| ![Charts](docs/vga/charts.png) | ![Shapes and fonts](docs/vga/shapes.png) | ![Animation](docs/vga/balls.png) |
+| ![The TFT mirrored](docs/vga/mirror.png) | | |
+
+Limits and what's next:
+
+* Not tested on a monitor yet: the signal's timing and pixels are measured (above), and the picture is checked from
+  the framebuffer. What a screen will show next: through a VGA-to-HDMI adapter and an HDMI grabber, compared with
+  these screenshots (including I2S's byte order: bytes go out swapped in 16-bit halves, which the framebuffer
+  accounts for).
+* No Wi-Fi in a VGA build: the framebuffer and descriptors leave the ESP32's stack at 74 KB, Wi-Fi's heap and driver
+  would leave 52 KB, and that build overflowed it while booting; the build refuses the combination. The ESP32-S3 with
+  PSRAM (its LCD peripheral makes the syncs itself) is the board for both; then the nRF52840 (monochrome over SPI, PWM
+  for HSYNC) and the MG24.
+* The 8 pins are the VGA's while it runs (`Pin(25)` is refused); `vga.deinit()` gives them back.
 
 #### Seeed XIAO MG24 (Silicon Labs EFR32MG24, Arm Cortex-M33): in progress
 

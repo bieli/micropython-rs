@@ -127,8 +127,77 @@ pub type TtgoDisplay<'d> = Display<
     GpioOutput<'d>,
 >;
 
+/// The panel, and with the `vga` feature everything drawn on it also on the
+/// VGA output while `vga.mirror(True)` is on: every drawing operation goes
+/// through here (console text, `display.*`), so the copy is pixel-exact.
+#[cfg(feature = "vga")]
+pub struct Mirror<D>(D);
+
+#[cfg(feature = "vga")]
+impl<D: DrawTarget<Color = Rgb565>> DrawTarget for Mirror<D> {
+    type Color = Rgb565;
+    type Error = D::Error;
+
+    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+    where
+        I: IntoIterator<Item = Pixel<Rgb565>>,
+    {
+        if !crate::vga::mirroring() {
+            return self.0.draw_iter(pixels);
+        }
+        self.0.draw_iter(
+            pixels
+                .into_iter()
+                .inspect(|Pixel(p, c)| crate::vga::mirror_pixel(*p, *c)),
+        )
+    }
+
+    fn fill_contiguous<I>(&mut self, area: &Rectangle, colors: I) -> Result<(), Self::Error>
+    where
+        I: IntoIterator<Item = Rgb565>,
+    {
+        if !crate::vga::mirroring() {
+            return self.0.fill_contiguous(area, colors);
+        }
+        let points = area.points();
+        self.0.fill_contiguous(
+            area,
+            colors.into_iter().zip(points).map(|(c, p)| {
+                crate::vga::mirror_pixel(p, c);
+                c
+            }),
+        )
+    }
+
+    fn fill_solid(&mut self, area: &Rectangle, color: Rgb565) -> Result<(), Self::Error> {
+        if crate::vga::mirroring() {
+            crate::vga::mirror_fill(area, color);
+        }
+        self.0.fill_solid(area, color)
+    }
+
+    fn clear(&mut self, color: Rgb565) -> Result<(), Self::Error> {
+        if crate::vga::mirroring() {
+            crate::vga::mirror_fill(&SCREEN, color);
+        }
+        self.0.clear(color)
+    }
+}
+
+#[cfg(feature = "vga")]
+impl<D: Dimensions> Dimensions for Mirror<D> {
+    fn bounding_box(&self) -> Rectangle {
+        self.0.bounding_box()
+    }
+}
+
+#[cfg(feature = "vga")]
+type Screen<'d> = Mirror<TtgoDisplay<'d>>;
+#[cfg(not(feature = "vga"))]
+type Screen<'d> = TtgoDisplay<'d>;
+
 pub struct TftConsole<'d> {
-    display: TtgoDisplay<'d>,
+    display: Screen<'d>,
     backlight: GpioOutput<'d>,
     col: i32,
     row: i32,
@@ -171,6 +240,8 @@ impl<'d> TftConsole<'d> {
 
         display.clear(Rgb565::BLACK).unwrap();
         backlight.set_high();
+        #[cfg(feature = "vga")]
+        let display = Mirror(display);
 
         Self {
             display,
@@ -347,6 +418,14 @@ impl<'d> TftConsole<'d> {
         for len in &mut self.line_lens[self.row as usize..] {
             *len = 0;
         }
+        for row in 0..MAX_ROWS {
+            self.render_row(row);
+        }
+    }
+
+    /// Draws the console's text lines again (after `vga.mirror(True)`, so
+    /// the VGA copy shows them).
+    pub fn redraw_text(&mut self) {
         for row in 0..MAX_ROWS {
             self.render_row(row);
         }

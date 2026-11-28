@@ -1043,6 +1043,11 @@ impl<'d> Board<'d> {
     }
 
     fn check_allowed(&self, pin: u8) -> Result<(), Error> {
+        // The VGA output's pins, while it runs
+        #[cfg(feature = "vga")]
+        if crate::vga::running() && crate::vga::PINS.contains(&pin) {
+            return Err(Error::ValueError);
+        }
         if self.allowed.contains(&pin) {
             Ok(())
         } else {

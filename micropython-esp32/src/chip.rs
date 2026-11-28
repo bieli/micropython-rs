@@ -21,6 +21,10 @@
 compile_error!("choose one chip: `esp32`, `esp32s3` or `esp32c3` (make flash CHIP=...)");
 #[cfg(not(any(feature = "esp32", feature = "esp32s3", feature = "esp32c3")))]
 compile_error!("choose a chip: `esp32`, `esp32s3` or `esp32c3` (make flash CHIP=...)");
+#[cfg(all(not(feature = "esp32"), feature = "vga"))]
+compile_error!("the `vga` build is for the ESP32 (I2S1's parallel mode); the S3 comes later");
+#[cfg(all(feature = "vga", feature = "wifi"))]
+compile_error!("`vga` and `wifi` don't fit the ESP32's RAM together: the stack would be 52 KB and the firmware overflows it while booting (Wi-Fi needs about 80 KB)");
 #[cfg(all(not(feature = "esp32"), feature = "tft"))]
 compile_error!("the `tft` build is for the TTGO T-Display, an ESP32 board");
 #[cfg(all(feature = "esp32c3", cpu_mhz = "240"))]

@@ -9,6 +9,12 @@ description = "The board-independent part of micropython-rs firmware: the REPL, 
 [dependencies]
 # The firmware chooses the interpreter's features (its level, float32, ...)
 micropython-rs = { path = "..", default-features = false }
+# The `vga` module's canvas: shapes and fonts
+embedded-graphics = { version = "0.8.1", optional = true }
+
+[features]
+# The board-independent part of the `vga` module (framebuffer, drawing)
+vga = ["dep:embedded-graphics"]
 
 [dev-dependencies]
 micropython-rs = { path = "..", features = ["full"] }
