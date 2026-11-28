@@ -1042,6 +1042,78 @@ What works now:
 7.6 M GPIO toggles/s; Python for loops 11.3 k/s, function calls 4.8 k/s (twice the 38 MHz figures); every test,
 next to the nRF52840: [the Arm boards side by side](#the-arm-boards-side-by-side-machinebench).
 
+<details>
+<summary>Example output: <code>machine.lscpu(True)</code> and <code>machine.bench(True)</code> on the XIAO MG24</summary>
+
+```text
+>>> import machine
+>>> machine.lscpu(True)
+Architecture:      armv8-m.main
+Byte Order:        Little Endian
+CPU(s):            1
+Vendor ID:         Silicon Labs
+Model name:        EFR32MG24B220F1536IM48
+CPU core:          Arm Cortex-M33
+Revision:          v1.1
+CPU MHz:           78
+CPU max MHz:       78
+Clock source:      78 MHz: DPLL locked to the 39 MHz crystal
+Flags:             fpu dsp trustzone ble 802.15.4
+Flash size:        1536 KiB
+SRAM size:         256 KiB
+PSRAM size:        0 KiB
+Stack size:        112 KiB
+Python heap size:  64 KiB
+Python heap free:  55 KiB
+MAC address:       xx:xx:xx:xx:xx:xx:xx:xx
+Board:             Seeed XIAO MG24 (Sense)
+Firmware:          0.1.0
+Commit:            3d8ffc4
+Build:             full float32
+Uptime (ms):       214818
+Reset cause:       power on
+Console bytes lost: 0
+>>> machine.bench(True)
+test at 78 MHz                              speed
+native i32 add (Mop/s)                      56.73
+native i32 mul (Mop/s)                      22.29
+native i32 div (Mop/s)                       7.34
+native i64 add (Mop/s)                      32.84
+native i64 mul (Mop/s)                      17.33
+native i64 div (Mop/s)                       0.27
+native count leading zeros (Mop/s)          22.29
+native f32 add (Mop/s)                       39.0
+native f32 mul (Mop/s)                      36.71
+native f32 div (Mop/s)                        5.2
+native f32 sqrt (Mop/s)                      0.71
+native f32 sin (Mop/s)                       0.04
+native f64 add (Mop/s)                       0.52
+native f64 mul (Mop/s)                        0.6
+native f64 div (Mop/s)                       0.43
+native f64 sqrt (Mop/s)                      0.16
+native f64 sin (Mop/s)                       0.02
+native RAM write (MiB/s)                    129.9
+native RAM read (MiB/s)                     117.7
+native RAM copy (MiB/s)                      75.9
+native flash read, cached (MiB/s)            60.9
+native GPIO toggle, esp-hal (M/s)            7.61
+native GPIO toggle, register (M/s)           7.61
+native GPIO read, register (M/s)             6.37
+Python for loop (k/s)                        11.3
+Python int math (x*3+i)%k (k/s)               7.6
+Python float math y*a+b (k/s)                 8.4
+Python function call (k/s)                    4.8
+Python list append (k/s)                      7.0
+Python dict set (k/s)                         4.4
+Python str format (k/s)                       4.1
+Python pin_write (k/s)                        3.7
+Python Pin.value (k/s)                        1.1
+```
+
+Captured 2026-11-28 (firmware 3d8ffc4; the MAC address, the chip's EUI-64, left out). A second run the same day gave the same figures. "esp-hal" in a test's name is the shared `machine.py`'s label: here it's the board's own pin function (`pin_toggle`).
+
+</details>
+
 Not every peripheral reaches every port on this chip: TIMER2/4 and EUSART0 only ports A and B, TIMER3 and I2C1 only
 C and D. The firmware picks what reaches the pins: an I²C bus on two port C/D pins (D0-D7, D18; the default D4/D5) is
 I2C1, any other I2C0 (which runs from PCLK / 2); PWM on port C/D has TIMER1 and TIMER3 (6 pins, 2 frequencies), on
@@ -1152,6 +1224,79 @@ minutes idle, 10 resets in a row and repeated `make flash` without touching the 
 
 `machine.bench()` at 64 MHz: 46 M i32 adds/s, 29.7 M f32 multiplies/s, 86 MiB/s RAM writes, 14.2 M GPIO
 toggles/s; Python for loops 7.6 k/s: [the Arm boards side by side](#the-arm-boards-side-by-side-machinebench).
+
+<details>
+<summary>Example output: <code>machine.lscpu(True)</code> and <code>machine.bench(True)</code> on the nRF52840 (nice!nano)</summary>
+
+```text
+>>> import machine
+>>> machine.lscpu(True)
+Architecture:      armv7e-m
+Byte Order:        Little Endian
+CPU(s):            1
+Vendor ID:         Nordic Semiconductor
+Model name:        nRF52840-AAD0
+CPU core:          Arm Cortex-M4F
+CPU MHz:           64
+CPU max MHz:       64
+Clock source:      64 MHz; timers on the 32 MHz crystal (HFXO)
+Flags:             fpu dsp ble 802.15.4 usb nfc
+Flash size:        1 MiB
+SRAM size:         256 KiB
+PSRAM size:        0 KiB
+Stack size:        110 KiB
+Python heap size:  64 KiB
+Python heap free:  55 KiB
+MAC address:       xx:xx:xx:xx:xx:xx
+Board:             nice!nano v2 (SuperMini nRF52840)
+SoftDevice:        S140 6.1.1 (kept, not used)
+NFC pins (D10, D16): GPIO
+Firmware:          0.1.0
+Commit:            cf60064
+Build:             full float32
+Uptime (ms):       374342
+Reset cause:       soft reset
+Console bytes lost: 342
+>>> machine.bench(True)
+test at 64 MHz                              speed
+native i32 add (Mop/s)                       46.0
+native i32 mul (Mop/s)                      24.09
+native i32 div (Mop/s)                       6.02
+native i64 add (Mop/s)                      26.64
+native i64 mul (Mop/s)                      13.67
+native i64 div (Mop/s)                       0.22
+native count leading zeros (Mop/s)          18.07
+native f32 add (Mop/s)                      24.25
+native f32 mul (Mop/s)                      29.77
+native f32 div (Mop/s)                       4.22
+native f32 sqrt (Mop/s)                      0.64
+native f32 sin (Mop/s)                       0.03
+native f64 add (Mop/s)                       0.36
+native f64 mul (Mop/s)                       0.45
+native f64 div (Mop/s)                       0.33
+native f64 sqrt (Mop/s)                      0.12
+native f64 sin (Mop/s)                       0.01
+native RAM write (MiB/s)                     86.2
+native RAM read (MiB/s)                      76.4
+native RAM copy (MiB/s)                      58.0
+native flash read, cached (MiB/s)            62.1
+native GPIO toggle, esp-hal (M/s)            8.03
+native GPIO toggle, register (M/s)          14.46
+native GPIO read, register (M/s)            12.05
+Python for loop (k/s)                         7.6
+Python int math (x*3+i)%k (k/s)               5.2
+Python float math y*a+b (k/s)                 5.8
+Python function call (k/s)                    3.3
+Python list append (k/s)                      5.0
+Python dict set (k/s)                         3.0
+Python str format (k/s)                       2.8
+Python pin_write (k/s)                        2.6
+Python Pin.value (k/s)                        0.8
+```
+
+Captured 2026-11-28 (firmware cf60064; the MAC address, the chip's Bluetooth address, left out). Another run the same day agreed within 1 %, but for f32 add (26.76 then 24.25 Mop/s). "Console bytes lost" counts output dropped while no terminal had the USB port open (the boot banner). "esp-hal" in a test's name is the shared `machine.py`'s label: here it's the board's own pin function (`pin_toggle`).
+
+</details>
 
 Next: files in the internal flash, then I2C, SPI, UART, PWM, ADC, `Pin.irq`, `Timer`, `WDT` (it can't be stopped
 once started on this chip) and the `mic` module on this chip's ADC.
