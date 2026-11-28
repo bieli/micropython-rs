@@ -54,8 +54,24 @@ class FileCommandError(Exception):
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Changes here don't reach the firmware: a commit that touched only these
 # doesn't make the board's firmware out of date
-NOT_FIRMWARE = ("tests/", "examples/", "fuzz/", ".github/", "docs/",
-                "micropython-esp32/tools/", "micropython-esp32/scripts/")
+NOT_FIRMWARE = ("tests/", "examples/", "fuzz/", ".github/", "docs/")
+# Each board's own firmware folder; another board's changes don't make this
+# one's firmware old. Its tools/ and scripts/ aren't firmware either. The
+# frozen modules in micropython-esp32/modules/ are built into every board's.
+FIRMWARE_DIRS = ("micropython-esp32", "micropython-mg24", "micropython-nrf52")
+SHARED_MODULES = "micropython-esp32/modules/"
+
+
+def affects_firmware(path, own_dir):
+    """Whether a change to `path` reaches the firmware built in `own_dir`."""
+    if path.endswith(".md") or path.startswith(NOT_FIRMWARE):
+        return False
+    if path.startswith(SHARED_MODULES):
+        return True
+    for d in FIRMWARE_DIRS:
+        if path.startswith(d + "/"):
+            return d == own_dir and not path.startswith((d + "/tools/", d + "/scripts/"))
+    return True  # the interpreter, micropython-port, the workspace
 
 
 def git(*args):
@@ -128,7 +144,7 @@ def firmware_warning(info):
     if git("merge-base", "--is-ancestor", base, "HEAD") is None:
         return f"the board's firmware is from commit {commit}, which isn't part of this checkout's history (another branch?)"
     changed = (git("diff", "--name-only", base, "HEAD") or "").splitlines()
-    relevant = [f for f in changed if not f.endswith(".md") and not f.startswith(NOT_FIRMWARE)]
+    relevant = [f for f in changed if affects_firmware(f, firmware_dir(info))]
     if not relevant:
         return None
     count = git("rev-list", "--count", base + "..HEAD") or "some"

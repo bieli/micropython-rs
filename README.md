@@ -989,6 +989,23 @@ make size                      # flash and RAM use
 ../micropython-esp32/tools/mpy.py run myscript.py   # the same tools as the ESP32 boards (mpy.py, mpremote)
 ```
 
+The USB-C port is the board's SAMD11, a CMSIS-DAP debugger and a USB-serial bridge to the MG24's USART0 in one:
+
+```text
+$ lsusb
+Bus 001 Device 040: ID 2886:0062 Seeed Studio Seeed Studio XIAO MG24 (Sense) CMSIS-DAP
+$ journalctl -k
+usb 1-4: New USB device found, idVendor=2886, idProduct=0062, bcdDevice= 1.00
+usb 1-4: Product: Seeed Studio XIAO MG24 (Sense) CMSIS-DAP
+usb 1-4: Manufacturer: Seeed Studio
+hid-generic 0003:2886:0062.001B: input,hidraw1: USB HID v1.11 Device [Seeed Studio XIAO MG24 (Sense) CMSIS-DAP]
+cdc_acm 1-4:1.2: ttyACM1: USB ACM device
+$ lsusb -v -d 2886:0062                   # (excerpt)
+  bcdUSB 2.10, bDeviceClass 239 Miscellaneous Device, MaxPower 500mA, 4 interfaces:
+  HID "CMSIS-DAP v1 Adapter" (EP 1 IN, EP 2 OUT); vendor-specific CMSIS-DAP v2 (EP 3 OUT, EP 4 IN);
+  CDC (EP 5 IN); CDC Data (EP 6 IN, EP 7 OUT): the console, /dev/ttyACM*
+```
+
 What works now:
 
 * The REPL and raw REPL on the USB serial port (USART0 at 115200, bytes received by interrupt, Ctrl-C stops a
@@ -1022,7 +1039,8 @@ What works now:
   PWM output that had it, and a soft reset releases every bus and PWM output.
 
 `machine.bench()` at 78 MHz: 56.7 M i32 adds/s, 36.7 M f32 multiplies/s (hardware FPU), 130 MiB/s RAM writes,
-7.6 M GPIO toggles/s; Python for loops 11.1 k/s, function calls 4.8 k/s (twice the 38 MHz figures).
+7.6 M GPIO toggles/s; Python for loops 11.3 k/s, function calls 4.8 k/s (twice the 38 MHz figures); every test,
+next to the nRF52840: [the Arm boards side by side](#the-arm-boards-side-by-side-machinebench).
 
 Not every peripheral reaches every port on this chip: TIMER2/4 and EUSART0 only ports A and B, TIMER3 and I2C1 only
 C and D. The firmware picks what reaches the pins: an I²C bus on two port C/D pins (D0-D7, D18; the default D4/D5) is
@@ -1132,27 +1150,50 @@ Checked on the board: the 13 REPL checks, typing (10 lines, nothing lost), Ctrl-
 minutes idle, 10 resets in a row and repeated `make flash` without touching the board, `sleep(1.5)` = 1501 ms, pins
 (output read back, pull-up, P0.18 RST refused).
 
-`machine.bench()` at 64 MHz:
-
-| Test | nRF52840 (64 MHz) |
-|---|---|
-| native i32 add / mul / div (Mop/s) | 45.96 / 24.07 / 6.02 |
-| native i64 add / mul / div (Mop/s) | 26.6 / 13.66 / 0.22 |
-| native count leading zeros (Mop/s) | 18.05 |
-| native f32 add / mul / div (Mop/s) | 26.76 / 29.74 / 4.21 |
-| native f32 sqrt / sin (Mop/s) | 0.66 / 0.03 |
-| native f64 add / mul / div / sqrt / sin (Mop/s) | 0.36 / 0.45 / 0.34 / 0.11 / 0.01 |
-| native RAM write / read / copy (MiB/s) | 85.9 / 76.3 / 58.0 |
-| native flash read, cached (MiB/s) | 62.0 |
-| native GPIO toggle (function / register), read (M/s) | 8.03 / 14.22, 12.03 |
-| Python for loop / int math / float math (k/s) | 7.6 / 5.2 / 5.8 |
-| Python function call / list append / dict set (k/s) | 3.3 / 5.0 / 2.9 |
-| Python str format / pin_write / Pin.value (k/s) | 2.8 / 2.6 / 0.8 |
-
-f32 sqrt runs in software (the FPU has one, but `libm`'s doesn't use it); doubles are software on this FPU.
+`machine.bench()` at 64 MHz: 46 M i32 adds/s, 29.7 M f32 multiplies/s, 86 MiB/s RAM writes, 14.2 M GPIO
+toggles/s; Python for loops 7.6 k/s: [the Arm boards side by side](#the-arm-boards-side-by-side-machinebench).
 
 Next: files in the internal flash, then I2C, SPI, UART, PWM, ADC, `Pin.irq`, `Timer`, `WDT` (it can't be stopped
 once started on this chip) and the `mic` module on this chip's ADC.
+
+#### The Arm boards side by side (`machine.bench()`)
+
+Both measured on 2026-11-28 with the same firmware code (`machine.bench(True)`, full build, 32-bit floats). Per MHz:
+the rate divided by the clock, so the cores compare apart from their clocks.
+
+| Test | XIAO MG24: EFR32MG24, Cortex-M33, 78 MHz | per MHz | nice!nano: nRF52840, Cortex-M4F, 64 MHz | per MHz |
+|---|---|---|---|---|
+| native i32 add (Mop/s) | 56.73 | 0.73 | 45.96 | 0.72 |
+| native i32 mul (Mop/s) | 22.29 | 0.29 | 24.07 | 0.38 |
+| native i32 div (Mop/s) | 7.34 | 0.094 | 6.02 | 0.094 |
+| native i64 add / mul (Mop/s) | 32.84 / 17.33 | 0.42 / 0.22 | 26.6 / 13.66 | 0.42 / 0.21 |
+| native i64 div (Mop/s) | 0.27 | 0.0035 | 0.22 | 0.0034 |
+| native count leading zeros (Mop/s) | 22.29 | 0.29 | 18.05 | 0.28 |
+| native f32 add / mul (Mop/s) | 39.0 / 36.7 | 0.50 / 0.47 | 26.76 / 29.74 | 0.42 / 0.46 |
+| native f32 div (Mop/s) | 5.2 | 0.067 | 4.21 | 0.066 |
+| native f32 sqrt / sin (Mop/s) | 0.71 / 0.04 | 0.009 / 0.0005 | 0.66 / 0.03 | 0.010 / 0.0005 |
+| native f64 add / mul / div (Mop/s) | 0.52 / 0.6 / 0.43 | | 0.36 / 0.45 / 0.34 | |
+| native f64 sqrt / sin (Mop/s) | 0.16 / 0.02 | | 0.11 / 0.01 | |
+| native RAM write / read / copy (MiB/s) | 129.9 / 117.7 / 75.9 | 1.67 / 1.51 / 0.97 | 85.9 / 76.3 / 58.0 | 1.34 / 1.19 / 0.91 |
+| native flash read, cached (MiB/s) | 60.9 | 0.78 | 62.0 | 0.97 |
+| native GPIO toggle: function / register (M/s) | 7.61 / 7.61 | 0.098 | 8.03 / 14.22 | 0.13 / 0.22 |
+| native GPIO read, register (M/s) | 6.37 | 0.082 | 12.03 | 0.19 |
+| Python for loop (k/s) | 11.3 | 0.145 | 7.6 | 0.119 |
+| Python int math / float math (k/s) | 7.6 / 8.4 | 0.097 / 0.108 | 5.2 / 5.8 | 0.081 / 0.091 |
+| Python function call (k/s) | 4.8 | 0.062 | 3.3 | 0.052 |
+| Python list append / dict set (k/s) | 7.0 / 4.4 | 0.090 / 0.056 | 5.0 / 2.9 | 0.078 / 0.045 |
+| Python str format (k/s) | 4.1 | 0.053 | 2.8 | 0.044 |
+| Python pin_write / Pin.value (k/s) | 3.7 / 1.1 | 0.047 / 0.014 | 2.6 / 0.8 | 0.041 / 0.013 |
+
+What the numbers say:
+
+* The cores match cycle for cycle on integer adds, divides, 64-bit arithmetic and count leading zeros; the Cortex-M4F
+  multiplies faster per MHz here (0.38 vs 0.29 M per MHz), the Cortex-M33 adds floats faster.
+* The nRF52840's pins are about twice as fast per MHz (14.2 M register toggles/s at 64 MHz against 7.6 M at 78 MHz).
+* Per MHz the MG24 runs Python 13-24 % faster, and at its higher clock about 40-50 % faster in absolute terms (for loops
+  11.3 against 7.6 k/s).
+* On both, f32 `sqrt` and `sin` run in software (`libm`; the FPUs have a square root instruction that it doesn't
+  use), and doubles are software (single-precision FPUs).
 
 #### ESP32-S3 and ESP32-C3 (`CHIP=esp32s3`, `CHIP=esp32c3`)
 
