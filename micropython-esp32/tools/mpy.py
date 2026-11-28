@@ -81,7 +81,8 @@ def board_version(board):
 
 def firmware_dir(info):
     """The folder whose Makefile builds the board's firmware."""
-    return "micropython-mg24" if info and info.get("chip") == "mg24" else "micropython-esp32"
+    chip = info.get("chip") if info else None
+    return {"mg24": "micropython-mg24", "nrf52840": "micropython-nrf52"}.get(chip, "micropython-esp32")
 
 
 def flash_command(info):
@@ -89,8 +90,8 @@ def flash_command(info):
     `firmware_dir`)."""
     if info is None:
         return ("make flash [CHIP=esp32s3|esp32c3] [FEATURES=tft,wifi]  (the options it was built with;\n"
-                "    a XIAO MG24: make flash, from micropython-mg24/)")
-    if info.get("chip") == "mg24":
+                "    a XIAO MG24: make flash, from micropython-mg24/; an nRF52840: from micropython-nrf52/)")
+    if info.get("chip") in ("mg24", "nrf52840"):
         # Its Makefile: 32-bit floats by default (the FPU is single precision)
         parts = ["make flash"]
         if info.get("level", "full") != "full":

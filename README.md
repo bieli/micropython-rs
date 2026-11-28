@@ -1065,6 +1065,95 @@ about 250 ms (the first call waits). A quiet room: about 7 mV rms.
 What's left: low-power sleep modes (EM2/EM4). Not planned: Bluetooth, Thread and Zigbee (they need Silicon Labs'
 closed C stacks).
 
+#### nice!nano v2 / SuperMini nRF52840 (Nordic nRF52840, Arm Cortex-M4F): in progress
+
+nRF52840 boards with the Adafruit nRF52 UF2 bootloader, in [`micropython-nrf52/`](micropython-nrf52): stable Rust, no
+probe; flashing is a copy of a UF2 file to the bootloader's USB drive. The board here was sold as a "XIAO nRF52840
+Sense" but is a nice!nano v2 clone (SuperMini; Pro Micro pins, no buttons, no sensors). Its bootloader says so:
+
+```text
+$ lsusb                                   # in the bootloader (RST shorted to GND twice)
+Bus 001 Device 050: ID 239a:00b3 Nice Keyboards nice!nano
+$ cat /media/$USER/NICENANO/INFO_UF2.TXT
+UF2 Bootloader 0.6.0 lib/nrfx (v2.0.0) lib/tinyusb (0.10.1-41-gdf0cda2d) lib/uf2 (remotes/origin/configupdate-9-gadbb8c7)
+Model: nice!nano
+Board-ID: nRF52840-nicenano
+SoftDevice: S140 version 6.1.1
+Date: Jun 19 2021
+
+$ lsusb                                   # running micropython-rs
+Bus 001 Device 019: ID 1209:0001 Generic pid.codes Test PID
+$ journalctl -k                           # (the serial number is the chip's FICR.DEVICEID)
+usb 1-1: New USB device found, idVendor=1209, idProduct=0001, bcdDevice= 0.10
+usb 1-1: Product: micropython-rs nRF52840
+usb 1-1: Manufacturer: micropython-rs
+cdc_acm 1-1:1.0: ttyACM0: USB ACM device
+$ lsusb -v -d 1209:0001                   # (excerpt)
+  bcdUSB 2.10, bDeviceClass 2 Communications, bMaxPacketSize0 64, MaxPower 100mA
+  interface 0: CDC (EP 1 IN, interrupt, 8 bytes); interface 1: CDC Data (EP 2 IN, EP 1 OUT, bulk, 64 bytes)
+```
+
+`1209:0001` is pid.codes' test ID (development and private use; a product would get its own PID).
+
+```bash
+rustup target add thumbv7em-none-eabihf
+cd micropython-nrf52
+make flash        # build, convert to UF2 (tools/uf2.py), restart the board into its bootloader, copy, wait for the port
+../micropython-esp32/tools/mpy.py run myscript.py   # the same tools as the other boards (mpy.py, mpremote)
+```
+
+* The flash keeps the bootloader's layout: MBR and the SoftDevice (Nordic's Bluetooth stack, kept, not used) below
+  0x26000, this firmware from 0x26000 (512 KB), the file system up to 0xF4000, the bootloader above (never written).
+* `make flash` restarts a running board into the bootloader with the "1200-baud touch" (the port opened at 1200 baud
+  and closed; `bootloader()` does the same from a script). The first time, short RST to GND twice quickly.
+* The console is the chip's own USB (CDC-ACM). Output goes out only while a terminal has the port open, as on
+  MicroPython's USB ports: press Enter for a prompt.
+* No debug probe, so the firmware keeps a **flight recorder**: short marks (boot stages, USB states, crashes) in a 4
+  KB page of its own flash, which the bootloader's drive reads back (`python3 tools/diag.py` after RST twice). A crash
+  is also printed at the next boot. If a PC starts enumerating the board but it isn't configured within 20 s, it
+  restarts into the bootloader by itself (a USB charger never starts enumerating, so a board on one keeps running).
+* `lscpu()`: nRF52840-AAD0, 64 MHz, timers on the 32 MHz crystal, 1 MiB flash, 256 KiB RAM, 109 KiB stack, 64 KiB
+  Python heap, the SoftDevice found in flash (S140 6.1.1), the NFC pins (D10, D16) as GPIO.
+
+Found while bringing up USB (each with the flight recorder; the last one by sampling the program counter from a
+higher-priority timer):
+
+* The USB regulator's "ready" bit (USBREGSTATUS bit 1) only comes once the USB peripheral is enabled: waiting for it
+  first meant no USB at all.
+* Enumeration needs the 32 MHz crystal running (the RC oscillator is up to 1.5 % off, USB allows 0.25 %): without
+  waiting for it, `device descriptor read/64, error -71`.
+* The bootloader's USB session leaves endpoint status bits set (EPSTATUS 0x90009): nrf-usbd's bus reset doesn't
+  clear them, and every reply on endpoint 0 was `WouldBlock`, so the PC's first request was never answered (`error
+  -110`). The firmware clears them at each bus reset.
+* SysTick, which ran the USB stack, is clocked by the CPU clock, which stops while the CPU sleeps (WFI): a REPL
+  waiting for input stopped USB until the board hung. A peripheral timer (TIMER1) runs it now.
+
+Checked on the board: the 13 REPL checks, typing (10 lines, nothing lost), Ctrl-C, paste mode, `mpy.py` exec/run, 3
+minutes idle, 10 resets in a row and repeated `make flash` without touching the board, `sleep(1.5)` = 1501 ms, pins
+(output read back, pull-up, P0.18 RST refused).
+
+`machine.bench()` at 64 MHz:
+
+| Test | nRF52840 (64 MHz) |
+|---|---|
+| native i32 add / mul / div (Mop/s) | 45.96 / 24.07 / 6.02 |
+| native i64 add / mul / div (Mop/s) | 26.6 / 13.66 / 0.22 |
+| native count leading zeros (Mop/s) | 18.05 |
+| native f32 add / mul / div (Mop/s) | 26.76 / 29.74 / 4.21 |
+| native f32 sqrt / sin (Mop/s) | 0.66 / 0.03 |
+| native f64 add / mul / div / sqrt / sin (Mop/s) | 0.36 / 0.45 / 0.34 / 0.11 / 0.01 |
+| native RAM write / read / copy (MiB/s) | 85.9 / 76.3 / 58.0 |
+| native flash read, cached (MiB/s) | 62.0 |
+| native GPIO toggle (function / register), read (M/s) | 8.03 / 14.22, 12.03 |
+| Python for loop / int math / float math (k/s) | 7.6 / 5.2 / 5.8 |
+| Python function call / list append / dict set (k/s) | 3.3 / 5.0 / 2.9 |
+| Python str format / pin_write / Pin.value (k/s) | 2.8 / 2.6 / 0.8 |
+
+f32 sqrt runs in software (the FPU has one, but `libm`'s doesn't use it); doubles are software on this FPU.
+
+Next: files in the internal flash, then I2C, SPI, UART, PWM, ADC, `Pin.irq`, `Timer`, `WDT` (it can't be stopped
+once started on this chip) and the `mic` module on this chip's ADC.
+
 #### ESP32-S3 and ESP32-C3 (`CHIP=esp32s3`, `CHIP=esp32c3`)
 
 The chip is a Cargo feature (`esp32`, the default, `esp32s3` or `esp32c3`) and a build target

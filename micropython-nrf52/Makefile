@@ -4,17 +4,23 @@
 #
 #   make flash        # build, convert to UF2, copy it to the board
 #   make build | uf2 | clippy | size
+#   make flash LEVEL=medium  # the interpreter's level: full (default), medium, minimal
+#   make flash FLOAT=64      # 64-bit floats (in software; the FPU is single precision)
 #
-# The bootloader's drive (NICENANO) must be there: on a board without a reset
-# button, short RST to GND twice quickly.
+# make flash restarts a board running this firmware into its bootloader
+# (the 1200-baud touch, tools/flash.py). The first time, or after a crash
+# before USB starts: short RST to GND twice quickly (no reset button).
 #
 # Needs: rustup target add thumbv7em-none-eabihf
 
 TARGET := thumbv7em-none-eabihf
 ELF    := target/$(TARGET)/release/micropython-nrf52
 UF2    := target/micropython-nrf52.uf2
-# Where the desktop mounts the bootloader's drive
-DRIVE  ?= /media/$(USER)/NICENANO
+
+LEVEL     ?= full
+FLOAT     ?= 32
+comma     := ,
+FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)
 
 GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='*' 2>/dev/null)
 
@@ -23,19 +29,16 @@ GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='
 all: flash
 
 build:
-	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo build --release
+	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo build --release $(FEATURES_FLAG)
 
 uf2: build
 	python3 tools/uf2.py $(ELF) $(UF2)
 
 flash: uf2
-	@test -f "$(DRIVE)/INFO_UF2.TXT" || { echo "No bootloader drive at $(DRIVE): short RST to GND twice quickly (or DRIVE=...)"; exit 1; }
-	cp $(UF2) "$(DRIVE)/"
-	sync
-	@echo "Copied; the bootloader writes it and starts the firmware."
+	python3 tools/flash.py $(UF2)
 
 clippy:
-	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo clippy --release -- -D warnings
+	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo clippy --release $(FEATURES_FLAG) -- -D warnings
 
 size: build
 	python3 tools/size.py $(ELF)
