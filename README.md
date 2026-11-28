@@ -1040,7 +1040,7 @@ What works now:
 
 `machine.bench()` at 78 MHz: 56.7 M i32 adds/s, 36.7 M f32 multiplies/s (hardware FPU), 130 MiB/s RAM writes,
 7.6 M GPIO toggles/s; Python for loops 11.3 k/s, function calls 4.8 k/s (twice the 38 MHz figures); every test,
-next to the nRF52840: [the Arm boards side by side](#the-arm-boards-side-by-side-machinebench).
+next to the other boards: [the boards side by side](#the-boards-side-by-side-machinebench).
 
 <details>
 <summary>Example output: <code>machine.lscpu(True)</code> and <code>machine.bench(True)</code> on the XIAO MG24</summary>
@@ -1223,7 +1223,7 @@ minutes idle, 10 resets in a row and repeated `make flash` without touching the 
 (output read back, pull-up, P0.18 RST refused).
 
 `machine.bench()` at 64 MHz: 46 M i32 adds/s, 29.7 M f32 multiplies/s, 86 MiB/s RAM writes, 14.2 M GPIO
-toggles/s; Python for loops 7.6 k/s: [the Arm boards side by side](#the-arm-boards-side-by-side-machinebench).
+toggles/s; Python for loops 7.6 k/s: [the boards side by side](#the-boards-side-by-side-machinebench).
 
 <details>
 <summary>Example output: <code>machine.lscpu(True)</code> and <code>machine.bench(True)</code> on the nRF52840 (nice!nano)</summary>
@@ -1301,44 +1301,61 @@ Captured 2026-11-28 (firmware cf60064; the MAC address, the chip's Bluetooth add
 Next: files in the internal flash, then I2C, SPI, UART, PWM, ADC, `Pin.irq`, `Timer`, `WDT` (it can't be stopped
 once started on this chip) and the `mic` module on this chip's ADC.
 
-#### The Arm boards side by side (`machine.bench()`)
+#### The boards side by side (`machine.bench()`)
 
-Both measured on 2026-11-28 with the same firmware code (`machine.bench(True)`, full build, 32-bit floats). Per MHz:
-the rate divided by the clock, so the cores compare apart from their clocks.
+Measured on 2026-11-28, each board with the firmware of this checkout's code (`machine.bench(True)`, full builds; the
+Arm boards with 32-bit floats, the ESP32 boards with Wi-Fi in the build and at their default 80 MHz, `CPU_MHZ`). In
+brackets: the rate per MHz (divided by the clock), so the cores compare apart from their clocks. The TTGO T-Display
+(ESP32) follows. The full outputs are in each board's section.
 
-| Test | XIAO MG24: EFR32MG24, Cortex-M33, 78 MHz | per MHz | nice!nano: nRF52840, Cortex-M4F, 64 MHz | per MHz |
+| Test | XIAO MG24: EFR32MG24, Cortex-M33, 78 MHz | nice!nano: nRF52840, Cortex-M4F, 64 MHz | XIAO ESP32-S3: Xtensa LX7, 80 MHz | ESP32-C3 Super Mini: RISC-V, 80 MHz |
 |---|---|---|---|---|
-| native i32 add (Mop/s) | 56.73 | 0.73 | 45.96 | 0.72 |
-| native i32 mul (Mop/s) | 22.29 | 0.29 | 24.07 | 0.38 |
-| native i32 div (Mop/s) | 7.34 | 0.094 | 6.02 | 0.094 |
-| native i64 add / mul (Mop/s) | 32.84 / 17.33 | 0.42 / 0.22 | 26.6 / 13.66 | 0.42 / 0.21 |
-| native i64 div (Mop/s) | 0.27 | 0.0035 | 0.22 | 0.0034 |
-| native count leading zeros (Mop/s) | 22.29 | 0.29 | 18.05 | 0.28 |
-| native f32 add / mul (Mop/s) | 39.0 / 36.7 | 0.50 / 0.47 | 26.76 / 29.74 | 0.42 / 0.46 |
-| native f32 div (Mop/s) | 5.2 | 0.067 | 4.21 | 0.066 |
-| native f32 sqrt / sin (Mop/s) | 0.71 / 0.04 | 0.009 / 0.0005 | 0.66 / 0.03 | 0.010 / 0.0005 |
-| native f64 add / mul / div (Mop/s) | 0.52 / 0.6 / 0.43 | | 0.36 / 0.45 / 0.34 | |
-| native f64 sqrt / sin (Mop/s) | 0.16 / 0.02 | | 0.11 / 0.01 | |
-| native RAM write / read / copy (MiB/s) | 129.9 / 117.7 / 75.9 | 1.67 / 1.51 / 0.97 | 85.9 / 76.3 / 58.0 | 1.34 / 1.19 / 0.91 |
-| native flash read, cached (MiB/s) | 60.9 | 0.78 | 62.0 | 0.97 |
-| native GPIO toggle: function / register (M/s) | 7.61 / 7.61 | 0.098 | 8.03 / 14.22 | 0.13 / 0.22 |
-| native GPIO read, register (M/s) | 6.37 | 0.082 | 12.03 | 0.19 |
-| Python for loop (k/s) | 11.3 | 0.145 | 7.6 | 0.119 |
-| Python int math / float math (k/s) | 7.6 / 8.4 | 0.097 / 0.108 | 5.2 / 5.8 | 0.081 / 0.091 |
-| Python function call (k/s) | 4.8 | 0.062 | 3.3 | 0.052 |
-| Python list append / dict set (k/s) | 7.0 / 4.4 | 0.090 / 0.056 | 5.0 / 2.9 | 0.078 / 0.045 |
-| Python str format (k/s) | 4.1 | 0.053 | 2.8 | 0.044 |
-| Python pin_write / Pin.value (k/s) | 3.7 / 1.1 | 0.047 / 0.014 | 2.6 / 0.8 | 0.041 / 0.013 |
+| native i32 add (Mop/s) | 56.73 (0.727) | 46.0 (0.719) | 53.33 (0.667) | 53.33 (0.667) |
+| native i32 mul (Mop/s) | 22.29 (0.286) | 24.09 (0.376) | 21.33 (0.267) | 30.48 (0.381) |
+| native i32 div (Mop/s) | 7.34 (0.0941) | 6.02 (0.0941) | 8.19 (0.102) | 3.88 (0.0485) |
+| native i64 add (Mop/s) | 32.84 (0.421) | 26.64 (0.416) | 10.49 (0.131) | 17.78 (0.222) |
+| native i64 mul (Mop/s) | 17.33 (0.222) | 13.67 (0.214) | 9.14 (0.114) | 6.81 (0.0851) |
+| native i64 div (Mop/s) | 0.27 (0.00346) | 0.22 (0.00344) | 0.61 (0.00762) | 0.37 (0.00462) |
+| native count leading zeros (Mop/s) | 22.29 (0.286) | 18.07 (0.282) | 22.86 (0.286) | 2.79 (0.0349) |
+| native f32 add (Mop/s) | 39.0 (0.5) | 24.25 (0.379) | 19.39 (0.242) | 0.85 (0.0106) |
+| native f32 mul (Mop/s) | 36.71 (0.471) | 29.77 (0.465) | 19.39 (0.242) | 0.62 (0.00775) |
+| native f32 div (Mop/s) | 5.2 (0.0667) | 4.22 (0.0659) | 1.55 (0.0194) | 0.41 (0.00512) |
+| native f32 sqrt (Mop/s) | 0.71 (0.0091) | 0.64 (0.01) | 0.59 (0.00737) | 0.26 (0.00325) |
+| native f32 sin (Mop/s) | 0.04 (<0.001) | 0.03 (<0.001) | 0.07 (<0.001) | 0.03 (<0.001) |
+| native f64 add (Mop/s) | 0.52 (0.00667) | 0.36 (0.00562) | 1.57 (0.0196) | 0.66 (0.00825) |
+| native f64 mul (Mop/s) | 0.6 (0.00769) | 0.45 (0.00703) | 0.83 (0.0104) | 0.35 (0.00437) |
+| native f64 div (Mop/s) | 0.43 (0.00551) | 0.33 (0.00516) | 0.18 (0.00225) | 0.21 (0.00262) |
+| native f64 sqrt (Mop/s) | 0.16 (0.00205) | 0.12 (0.00187) | 0.16 (0.002) | 0.13 (0.00163) |
+| native f64 sin (Mop/s) | 0.02 (<0.001) | 0.01 (<0.001) | 0.03 (<0.001) | 0.02 (<0.001) |
+| native RAM write (MiB/s) | 129.9 (1.67) | 86.2 (1.35) | 234.8 (2.94) | 149.9 (1.87) |
+| native RAM read (MiB/s) | 117.7 (1.51) | 76.4 (1.19) | 83.6 (1.04) | 121.1 (1.51) |
+| native RAM copy (MiB/s) | 75.9 (0.973) | 58.0 (0.906) | 118.4 (1.48) | 108.4 (1.35) |
+| native flash read, cached (MiB/s) | 60.9 (0.781) | 62.1 (0.97) | 83.1 (1.04) | 9.9 (0.124) |
+| native GPIO toggle, esp-hal (M/s) | 7.61 (0.0976) | 8.03 (0.125) | 3.18 (0.0398) | 5.38 (0.0673) |
+| native GPIO toggle, register (M/s) | 7.61 (0.0976) | 14.46 (0.226) | 10.16 (0.127) | 11.64 (0.146) |
+| native GPIO read, register (M/s) | 6.37 (0.0817) | 12.05 (0.188) | 5.12 (0.064) | 12.31 (0.154) |
+| Python for loop (k/s) | 11.3 (0.145) | 7.6 (0.119) | 13.3 (0.166) | 13.1 (0.164) |
+| Python int math (x*3+i)%k (k/s) | 7.6 (0.0974) | 5.2 (0.0813) | 9.2 (0.115) | 9.1 (0.114) |
+| Python float math y*a+b (k/s) | 8.4 (0.108) | 5.8 (0.0906) | 9.9 (0.124) | 9.5 (0.119) |
+| Python function call (k/s) | 4.8 (0.0615) | 3.3 (0.0516) | 5.6 (0.07) | 5.7 (0.0713) |
+| Python list append (k/s) | 7.0 (0.0897) | 5.0 (0.0781) | 8.1 (0.101) | 8.1 (0.101) |
+| Python dict set (k/s) | 4.4 (0.0564) | 3.0 (0.0469) | 4.6 (0.0575) | 4.1 (0.0512) |
+| Python str format (k/s) | 4.1 (0.0526) | 2.8 (0.0437) | 5.2 (0.065) | 2.3 (0.0287) |
+| Python pin_write (k/s) | 3.7 (0.0474) | 2.6 (0.0406) | 3.6 (0.045) | 3.5 (0.0437) |
+| Python Pin.value (k/s) | 1.1 (0.0141) | 0.8 (0.0125) | 1.1 (0.0138) | 0.9 (0.0112) |
 
 What the numbers say:
 
-* The cores match cycle for cycle on integer adds, divides, 64-bit arithmetic and count leading zeros; the Cortex-M4F
-  multiplies faster per MHz here (0.38 vs 0.29 M per MHz), the Cortex-M33 adds floats faster.
-* The nRF52840's pins are about twice as fast per MHz (14.2 M register toggles/s at 64 MHz against 7.6 M at 78 MHz).
-* Per MHz the MG24 runs Python 13-24 % faster, and at its higher clock about 40-50 % faster in absolute terms (for loops
-  11.3 against 7.6 k/s).
-* On both, f32 `sqrt` and `sin` run in software (`libm`; the FPUs have a square root instruction that it doesn't
-  use), and doubles are software (single-precision FPUs).
+* Integer adds take about a cycle each on every core (0.67-0.73 per MHz). The C3 has no count-leading-zeros
+  instruction (2.79 against about 22 M/s) and no FPU: its f32 add is 0.85 M/s against 19-39 M/s on the others.
+* Per MHz the ESP32 boards run Python fastest (for loops 0.16 per MHz against 0.15 on the MG24 and 0.12 on the
+  nRF52840); in absolute terms the S3 and C3 at 80 MHz and the MG24 at 78 MHz are close (13.3, 13.1 and 11.3 k/s), the
+  nRF52840 at 64 MHz behind (7.6 k/s).
+* Pins: the nRF52840 toggles a pin by register fastest (14.5 M/s at 64 MHz), then the C3 (11.6), the S3 (10.2) and the
+  MG24 (7.6).
+* RAM writes: the S3 is fastest (235 MiB/s at 80 MHz); flash reads through the cache are slowest on the C3 (9.9 MiB/s).
+* f32 `sqrt` and `sin` run in software everywhere (`libm`; the FPUs' square root instruction isn't used), and doubles
+  are software on all four (single-precision or no FPU).
 
 #### ESP32-S3 and ESP32-C3 (`CHIP=esp32s3`, `CHIP=esp32c3`)
 
@@ -1399,6 +1416,169 @@ entries (instead of 32 KB and 512); 10 000 rows of `[i, 'row %d' % i, {'v': i * 
 string and a 2 MB `bytes` object; scripts run as fast as with the internal heap (string formatting twice as fast: the
 heap rarely fills). A collection costs about 17 µs per live object (PSRAM is slower than internal RAM): 6 ms with 500,
 81 ms with 5000, 0.34 s with 20 000, 1 s with 40 000 live objects; `CPU_MHZ=240` shortens it.
+
+Both chips' USB port is their own USB-Serial/JTAG controller, the same on the S3 and the C3:
+
+```text
+$ lsusb
+Bus 001 Device 042: ID 303a:1001 Espressif USB JTAG/serial debug unit
+Bus 001 Device 041: ID 303a:1001 Espressif USB JTAG/serial debug unit
+$ journalctl -k                           # (its serial number is the chip's MAC address)
+usb 1-1: New USB device found, idVendor=303a, idProduct=1001, bcdDevice= 1.01
+usb 1-1: Product: USB JTAG/serial debug unit
+usb 1-1: Manufacturer: Espressif
+cdc_acm 1-1:1.0: ttyACM0: USB ACM device
+$ lsusb -v -d 303a:1001                   # (excerpt)
+  bcdUSB 2.00, bDeviceClass 239 Miscellaneous Device, MaxPower 500mA, 3 interfaces:
+  CDC (EP 2 IN); CDC Data (EP 1 OUT, EP 1 IN): the console, /dev/ttyACM*;
+  vendor-specific (EP 2 OUT, EP 3 IN): the JTAG debugger
+```
+
+<details>
+<summary>Example output: <code>machine.lscpu(True)</code> and <code>machine.bench(True)</code> on the XIAO ESP32-S3</summary>
+
+```text
+>>> import machine
+>>> machine.lscpu(True)
+Architecture:      xtensa
+Byte Order:        Little Endian
+CPU(s):            2
+Vendor ID:         Espressif
+Model name:        ESP32-S3
+CPU core:          Xtensa LX7
+Revision:          v0.2
+CPU MHz:           80
+CPU max MHz:       240
+Flags:             fpu wifi ble usb-jtag
+Flash size:        8 MiB
+SRAM size:         512 KiB
+PSRAM size:        8 MiB
+Stack size:        104 KiB
+Python heap size:  7424 KiB
+Python heap free:  7415 KiB
+Wi-Fi heap size:   72 KiB
+Wi-Fi heap free:   72 KiB
+MAC address:       xx:xx:xx:xx:xx:xx
+Board:             Seeed XIAO ESP32-S3 (or another ESP32-S3)
+Firmware:          0.1.0
+Commit:            664c4ca
+Build:             full wifi psram
+Uptime (ms):       11119
+Reset cause:       soft reset
+>>> machine.bench(True)
+test at 80 MHz                              speed
+native i32 add (Mop/s)                      53.33
+native i32 mul (Mop/s)                      21.33
+native i32 div (Mop/s)                       8.19
+native i64 add (Mop/s)                      10.49
+native i64 mul (Mop/s)                       9.14
+native i64 div (Mop/s)                       0.61
+native count leading zeros (Mop/s)          22.86
+native f32 add (Mop/s)                      19.39
+native f32 mul (Mop/s)                      19.39
+native f32 div (Mop/s)                       1.55
+native f32 sqrt (Mop/s)                      0.59
+native f32 sin (Mop/s)                       0.07
+native f64 add (Mop/s)                       1.57
+native f64 mul (Mop/s)                       0.83
+native f64 div (Mop/s)                       0.18
+native f64 sqrt (Mop/s)                      0.16
+native f64 sin (Mop/s)                       0.03
+native RAM write (MiB/s)                    234.8
+native RAM read (MiB/s)                      83.6
+native RAM copy (MiB/s)                     118.4
+native flash read, cached (MiB/s)            83.1
+native GPIO toggle, esp-hal (M/s)            3.18
+native GPIO toggle, register (M/s)          10.16
+native GPIO read, register (M/s)             5.12
+Python for loop (k/s)                        13.3
+Python int math (x*3+i)%k (k/s)               9.2
+Python float math y*a+b (k/s)                 9.9
+Python function call (k/s)                    5.6
+Python list append (k/s)                      8.1
+Python dict set (k/s)                         4.6
+Python str format (k/s)                       5.2
+Python pin_write (k/s)                        3.6
+Python Pin.value (k/s)                        1.1
+```
+
+Captured 2026-11-28 (`make flash CHIP=esp32s3 FEATURES=wifi,psram`, firmware 664c4ca; the MAC address left out). The same figures as with the firmware
+from 14 commits before. "esp-hal" in a test's name: the pin toggled through esp-hal's GPIO driver.
+
+</details>
+
+<details>
+<summary>Example output: <code>machine.lscpu(True)</code> and <code>machine.bench(True)</code> on the ESP32-C3 Super Mini</summary>
+
+```text
+>>> import machine
+>>> machine.lscpu(True)
+Architecture:      riscv32
+Byte Order:        Little Endian
+CPU(s):            1
+Vendor ID:         Espressif
+Model name:        ESP32-C3
+CPU core:          RISC-V RV32IMC
+Revision:          v0.4
+CPU MHz:           80
+CPU max MHz:       160
+Flags:             wifi ble usb-jtag
+Flash size:        4 MiB
+SRAM size:         400 KiB
+PSRAM size:        0 KiB
+Stack size:        84 KiB
+Python heap size:  32 KiB
+Python heap free:  23 KiB
+Wi-Fi heap size:   72 KiB
+Wi-Fi heap free:   72 KiB
+MAC address:       xx:xx:xx:xx:xx:xx
+Board:             ESP32-C3 Super Mini (or another ESP32-C3)
+Firmware:          0.1.0
+Commit:            664c4ca
+Build:             full wifi
+Uptime (ms):       54272
+Reset cause:       soft reset
+>>> machine.bench(True)
+test at 80 MHz                              speed
+native i32 add (Mop/s)                      53.33
+native i32 mul (Mop/s)                      30.48
+native i32 div (Mop/s)                       3.88
+native i64 add (Mop/s)                      17.78
+native i64 mul (Mop/s)                       6.81
+native i64 div (Mop/s)                       0.37
+native count leading zeros (Mop/s)           2.79
+native f32 add (Mop/s)                       0.85
+native f32 mul (Mop/s)                       0.62
+native f32 div (Mop/s)                       0.41
+native f32 sqrt (Mop/s)                      0.26
+native f32 sin (Mop/s)                       0.03
+native f64 add (Mop/s)                       0.66
+native f64 mul (Mop/s)                       0.35
+native f64 div (Mop/s)                       0.21
+native f64 sqrt (Mop/s)                      0.13
+native f64 sin (Mop/s)                       0.02
+native RAM write (MiB/s)                    149.9
+native RAM read (MiB/s)                     121.1
+native RAM copy (MiB/s)                     108.4
+native flash read, cached (MiB/s)             9.9
+native GPIO toggle, esp-hal (M/s)            5.38
+native GPIO toggle, register (M/s)          11.64
+native GPIO read, register (M/s)            12.31
+Python for loop (k/s)                        13.1
+Python int math (x*3+i)%k (k/s)               9.1
+Python float math y*a+b (k/s)                 9.5
+Python function call (k/s)                    5.7
+Python list append (k/s)                      8.1
+Python dict set (k/s)                         4.1
+Python str format (k/s)                       2.3
+Python pin_write (k/s)                        3.5
+Python Pin.value (k/s)                        0.9
+```
+
+Captured 2026-11-28 (`make flash CHIP=esp32c3 FEATURES=wifi`, firmware 664c4ca; the MAC address left out). The same figures as with the firmware
+from 14 commits before. "esp-hal" in a test's name: the pin toggled through esp-hal's GPIO driver.
+
+</details>
 
 Not there yet on the S3: its second core, and the TTGO's display build.
 
