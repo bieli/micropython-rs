@@ -1,14 +1,33 @@
-//! The RP2040's functions for scripts (`HardwareBridge`). Step 2: sleeps,
-//! ticks, the LED, reset and the bootloader; `machine` and `time` (the
-//! frozen modules from micropython-esp32/modules) come next.
+//! The RP2040's functions for scripts (`HardwareBridge`): the same names,
+//! arguments and constants as the other boards' (pin_mode, adc_read,
+//! i2c_scan, cpu_info, ...), so the frozen `machine` and `time` modules from
+//! micropython-esp32/modules run unchanged and scripts move between boards.
+//! The peripherals are in `hw` (registers); this file checks the arguments,
+//! keeps the timers and events, and the clock.
 
 use core::sync::atomic::Ordering;
 
-use embedded_hal::digital::OutputPin;
-use micropython_rs::{Arg, Error, HardwareBridge, HwFn};
-use rp2040_hal::gpio::{bank0::Gpio25, FunctionSioOutput, Pin, PullDown};
+use micropython_rs::{Arg, Error, HardwareBridge, HwFn, Module, Returns};
+use rp2040_hal::fugit::ExtU32;
+use rp2040_hal::Watchdog;
 
 use crate::clock;
+use crate::hw::{self, SoftI2c, SoftSpi};
+
+/// The default I2C pins (the Pico's I2C0: GP4 SDA, GP5 SCL).
+pub const I2C_SDA: i64 = 4;
+pub const I2C_SCL: i64 = 5;
+const I2C_DEFAULT_HZ: u32 = 100_000;
+/// The ADC's reference (the board's 3.3 V supply), mV.
+const ADC_REF_MV: i64 = 3300;
+/// The watchdog's longest timeout: its 24-bit counter counts down twice per
+/// microsecond (erratum RP2040-E1), as rp2040-hal handles it.
+const WDT_MAX_MS: i64 = 8_300;
+
+/// Event number of timer 0 (timer `i` is `TIMER_EVENT + i`); a pin's event
+/// is its number.
+const TIMER_EVENT: i64 = 100;
+const TIMERS: usize = 5;
 
 const FUNCTIONS: &[HwFn] = &[
     HwFn::new("sleep_ms", "ms", "Wait ms milliseconds"),
@@ -17,77 +36,904 @@ const FUNCTIONS: &[HwFn] = &[
     HwFn::new("ticks_ms", "", "Milliseconds since boot"),
     HwFn::new("ticks_us", "", "Microseconds since boot"),
     HwFn::new("ticks_diff", "new, old", "new - old"),
+    HwFn::new(
+        "pin_mode",
+        "pin, mode",
+        "mode: OUT, IN, IN_PULLUP, IN_PULLDOWN, OUT_OD, OUT_OD_PULLUP (GP0-15, 22, 25-28)",
+    ),
+    HwFn::new("pin_write", "pin, value", "Set an output pin to 0 or 1"),
+    HwFn::new("pin_read", "pin", "Read a pin: 0 or 1"),
+    HwFn::new("pin_toggle", "pin", "Invert an output pin"),
     HwFn::new("led_on", "", "The green LED on (GP25)"),
     HwFn::new("led_off", "", "The green LED off"),
+    HwFn::new(
+        "adc_read",
+        "pin",
+        "Raw 12-bit ADC value, 0-4095 for 0-3.3 V (GP26-29; 0-4 as ADC(0)-ADC(4), 4: the temperature sensor)",
+    ),
+    HwFn::with_args(
+        "adc_mv",
+        1,
+        2,
+        "pin, [samples]",
+        "Millivolts, averaged (default 16 samples)",
+    ),
+    HwFn::new("adc_vref", "", "The ADC's reference, mV (the 3.3 V supply)"),
+    HwFn::new("cpu_temp", "", "The chip's temperature sensor, tenths of a degree C"),
+    HwFn::new("pwm", "pin, freq, duty", "PWM output, duty in percent (0-100)"),
+    HwFn::new(
+        "pwm_u16",
+        "pin, freq, duty",
+        "PWM output, duty 0-65535 (the two pins of a slice, n and n+1, share the frequency)",
+    ),
+    HwFn::new("pwm_stop", "pin", "Stop PWM on a pin"),
+    HwFn::with_args(
+        "i2c_init",
+        2,
+        3,
+        "sda, scl, [freq]",
+        "Move the I2C bus (in software, any pins; default GP4 SDA, GP5 SCL at 100 kHz)",
+    ),
+    HwFn::new("i2c_probe", "addr", "True if a device answers at addr"),
+    HwFn::new("i2c_scan", "", "Addresses of the devices on the bus (bytes)").returning_bytes(),
+    HwFn::new("i2c_write", "addr, data", "Send bytes; returns how many"),
+    HwFn::new("i2c_read", "addr, n", "Receive n bytes").returning_bytes(),
+    HwFn::new(
+        "i2c_write_read",
+        "addr, data, n",
+        "Send, then receive n bytes (e.g. a register)",
+    )
+    .returning_bytes(),
+    HwFn::new("i2c_read_reg", "addr, reg", "Read one register byte"),
+    HwFn::new("i2c_read_reg16", "addr, reg", "Read a big-endian 16-bit register"),
+    HwFn::new("i2c_write_reg", "addr, reg, value", "Write one register byte"),
+    HwFn::new(
+        "pin_irq",
+        "pin, trigger",
+        "Pin interrupt events: 1 rising, 2 falling, 3 both, 0 off (use Pin.irq)",
+    ),
+    HwFn::new("timer_init", "id, period_us, periodic", "Timer events (use machine.Timer)"),
+    HwFn::new("timer_deinit", "id", "Stop a timer"),
+    HwFn::new("wdt_enable", "timeout_ms", "Reset the board unless fed in time (up to 8.3 s)"),
+    HwFn::new("wdt_feed", "", "Feed the watchdog"),
+    HwFn::new("wdt_disable", "", "Turn the watchdog off"),
+    HwFn::with_args(
+        "uart_init",
+        2,
+        3,
+        "tx, rx, [baud]",
+        "UART0 (TX GP0, 12 or 28) or UART1 (TX GP4 or 8), RX the next pin or -1 (default 115200 baud)",
+    ),
+    HwFn::new("uart_write", "data", "Send bytes or a str; returns how many"),
+    HwFn::with_args(
+        "uart_read",
+        0,
+        2,
+        "[n], [timeout_ms]",
+        "Up to n received bytes (default 64), waiting up to timeout_ms",
+    )
+    .returning_bytes(),
+    HwFn::new("uart_any", "", "Number of received bytes waiting"),
+    HwFn::with_args(
+        "spi_init",
+        3,
+        5,
+        "sck, mosi, miso, [khz], [mode]",
+        "SPI main in software on any free pins (machine.SPI(1): GP14 SCK, GP13 MOSI, GP12 MISO; 1000 kHz, mode 0); miso -1: none; CS: any pin_write",
+    ),
+    HwFn::new("spi_write", "data", "Send bytes"),
+    HwFn::new("spi_transfer", "data", "Send bytes, return the bytes received meanwhile").returning_bytes(),
+    HwFn::with_args("spi_read", 1, 2, "n, [fill]", "Receive n bytes (sending fill, default 0)").returning_bytes(),
     HwFn::new("reset", "", "Restart the board"),
     HwFn::new(
         "bootloader",
         "",
         "Restart into BOOTSEL (the boot ROM's USB drive and picotool, for make flash)",
     ),
+    HwFn::new("reset_cause", "", "PWRON_RESET, HARD_RESET, WDT_RESET, SOFT_RESET"),
+    HwFn::new("unique_id", "", "The flash chip's 64-bit unique ID (8 bytes)").returning_bytes(),
     HwFn::new("cpu_freq", "", "CPU clock in Hz"),
+    HwFn::with_args(
+        "rtc_set",
+        1,
+        2,
+        "seconds, [microseconds]",
+        "Set the clock: seconds since 2000-01-01 (UTC)",
+    ),
+    HwFn::new(
+        "cpu_info",
+        "",
+        "Chip, CPU, memory and build details as a dict (machine.lscpu())",
+    )
+    .returning_values(),
+    HwFn::with_args(
+        "cpu_bench",
+        1,
+        2,
+        "name, [pin]",
+        "A native speed test: operations, bytes or toggles per second (use machine.bench())",
+    ),
 ];
 
-pub type Led = Pin<Gpio25, FunctionSioOutput, PullDown>;
+/// MicroPython's `utime` (the frozen `time` module adds `mktime` on top).
+const TIME_MODULE: Module = Module {
+    name: "utime",
+    doc: "Delays, timestamps and the clock (MicroPython names)",
+    functions: &[
+        HwFn::new("sleep", "s", "Wait s seconds (a float: 0.5)"),
+        HwFn::new("sleep_ms", "ms", "Wait ms milliseconds"),
+        HwFn::new("sleep_us", "us", "Wait us microseconds"),
+        HwFn::new("ticks_ms", "", "Milliseconds since boot"),
+        HwFn::new("ticks_us", "", "Microseconds since boot"),
+        HwFn::new("ticks_diff", "new, old", "new - old"),
+        HwFn::new("ticks_add", "ticks, delta", "ticks + delta"),
+        HwFn::new("time", "", "Seconds since 2000-01-01 (UTC), from the clock"),
+        HwFn::new("time_ns", "", "Nanoseconds since 2000-01-01 (UTC)"),
+        HwFn::with_args(
+            "gmtime",
+            0,
+            1,
+            "[secs]",
+            "(year, month, mday, hour, minute, second, weekday, yearday)",
+        )
+        .returning_values(),
+        HwFn::with_args(
+            "localtime",
+            0,
+            1,
+            "[secs]",
+            "The same as gmtime: the board has no time zone",
+        )
+        .returning_values(),
+        HwFn::new(
+            "_mktime",
+            "year, month, mday, hour, minute, second",
+            "Seconds since 2000 (time.mktime takes the tuple)",
+        ),
+    ],
+    constants: &[],
+};
 
-pub struct Board {
-    led: Led,
+const CONSTANTS: &[(&str, i64)] = &[
+    ("OUT", hw::OUT),
+    ("IN", hw::IN),
+    ("IN_PULLUP", hw::IN_PULLUP),
+    ("IN_PULLDOWN", hw::IN_PULLDOWN),
+    ("OUT_OD", hw::OUT_OD),
+    ("OUT_OD_PULLUP", hw::OUT_OD_PULLUP),
+    ("HIGH", 1),
+    ("LOW", 0),
+    ("PWRON_RESET", hw::PWRON_RESET),
+    ("HARD_RESET", hw::HARD_RESET),
+    ("WDT_RESET", hw::WDT_RESET),
+    ("DEEPSLEEP_RESET", 4),
+    ("SOFT_RESET", hw::SOFT_RESET),
+    ("LED", hw::LED as i64),
+    ("I2C_SDA", I2C_SDA),
+    ("I2C_SCL", I2C_SCL),
+    // The W5500's pins (SPI0), for reference (scripts can't take them)
+    ("W5500_MISO", 16),
+    ("W5500_CS", 17),
+    ("W5500_SCK", 18),
+    ("W5500_MOSI", 19),
+    ("W5500_RST", 20),
+    ("W5500_INT", 21),
+];
+
+/// Python modules built into the firmware: micropython-esp32's `machine`
+/// and `time`, on the same functions.
+pub static FROZEN_MODULES: &[(&str, &str)] = &[
+    (
+        "machine",
+        include_str!("../../micropython-esp32/modules/machine.py"),
+    ),
+    (
+        "time",
+        include_str!("../../micropython-esp32/modules/time.py"),
+    ),
+];
+
+/// The longest frozen module's text (in flash): `bench`'s flash read test.
+pub fn frozen_text() -> &'static str {
+    FROZEN_MODULES
+        .iter()
+        .map(|&(_, text)| text)
+        .max_by_key(|text| text.len())
+        .unwrap_or("")
 }
 
-impl Board {
-    pub fn new(led: Led) -> Self {
-        Self { led }
-    }
+/// A software timer: `Timer.init(period=..., mode=...)`.
+#[derive(Clone, Copy)]
+struct SoftTimer {
+    /// Microseconds since boot when it fires next.
+    next_us: u64,
+    period_us: u64,
+    periodic: bool,
+}
 
-    /// Waits `us`: Ctrl-C on the console stops it.
-    fn sleep_us(&mut self, us: u64) -> Result<(), Error> {
-        let until = clock::now_us().saturating_add(us);
-        while clock::now_us() < until {
-            if micropython_port::ABORT.load(Ordering::Relaxed) {
-                return Err(Error::Interrupted);
-            }
-        }
-        Ok(())
-    }
+pub struct Board {
+    watchdog: Watchdog,
+    reset_cause: i64,
+    timers: [Option<SoftTimer>; TIMERS],
+    /// The interpreter has a handler and isn't running it (`set_events`).
+    events_on: bool,
+    /// Pins whose interrupt fired, not handed to the interpreter yet.
+    pending_pins: u32,
+    /// The wall clock: microseconds since 2000-01-01 at boot (`rtc_set`).
+    wall_offset_us: i64,
+    /// The end of a sleep an event stopped (`resume_sleep` goes on to it).
+    sleep_until: Option<u64>,
+    i2c: Option<SoftI2c>,
+    spi: Option<SoftSpi>,
+    uart: Option<usize>,
 }
 
 fn non_negative(v: i64) -> Result<u64, Error> {
     u64::try_from(v).map_err(|_| Error::ValueError)
 }
 
+fn i2c_addr(v: i64) -> Result<u8, Error> {
+    u8::try_from(v)
+        .ok()
+        .filter(|a| *a < 0x80)
+        .ok_or(Error::ValueError)
+}
+
+fn byte(v: i64) -> Result<u8, Error> {
+    u8::try_from(v).map_err(|_| Error::ValueError)
+}
+
+fn hz(v: i64) -> Result<u32, Error> {
+    u32::try_from(v)
+        .ok()
+        .filter(|f| *f > 0)
+        .ok_or(Error::ValueError)
+}
+
+/// MicroPython's timer ids: 0-3 and -1 (slot 4), as on the other boards.
+fn timer_slot(id: i64) -> Result<usize, Error> {
+    match id {
+        0..=3 => Ok(id as usize),
+        -1 => Ok(4),
+        _ => Err(Error::ValueError),
+    }
+}
+
+impl Board {
+    pub fn new(watchdog: Watchdog) -> Self {
+        Self {
+            watchdog,
+            reset_cause: hw::reset_cause_at_boot(),
+            timers: [None; TIMERS],
+            events_on: false,
+            pending_pins: 0,
+            wall_offset_us: 0,
+            sleep_until: None,
+            i2c: None,
+            spi: None,
+            uart: None,
+        }
+    }
+
+    fn wall_us(&self) -> i64 {
+        self.wall_offset_us + clock::now_us() as i64
+    }
+
+    fn event_waiting(&self, now_us: u64) -> bool {
+        self.pending_pins != 0
+            || hw::irq_waiting()
+            || self.timers.iter().flatten().any(|t| now_us >= t.next_us)
+    }
+
+    /// Waits until `until` (microseconds since boot): Ctrl-C stops it, an
+    /// event that's due stops it with `Error::Pending` (the interpreter runs
+    /// the callback, then `resume_sleep` goes on to the same end).
+    fn sleep_until_us(&mut self, until: u64) -> Result<(), Error> {
+        self.sleep_until = None;
+        loop {
+            if micropython_port::ABORT.load(Ordering::Relaxed) {
+                return Err(Error::Interrupted);
+            }
+            let now = clock::now_us();
+            if now >= until {
+                return Ok(());
+            }
+            if self.events_on && self.event_waiting(now) {
+                self.sleep_until = Some(until);
+                let left_ms = (until - now).div_ceil(1000);
+                return Err(Error::Pending(left_ms.min(u32::MAX as u64) as u32));
+            }
+        }
+    }
+
+    fn sleep_ms(&mut self, ms: i64) -> Result<(), Error> {
+        self.sleep_until_us(clock::now_us().saturating_add(non_negative(ms)?.saturating_mul(1000)))
+    }
+
+    fn i2c(&mut self) -> Result<&SoftI2c, Error> {
+        if self.i2c.is_none() {
+            let (sda, scl) = (hw::pin(I2C_SDA)?, hw::pin(I2C_SCL)?);
+            self.i2c = Some(SoftI2c::new(sda, scl, I2C_DEFAULT_HZ, crate::cpu_hz())?);
+        }
+        Ok(self.i2c.as_ref().unwrap())
+    }
+
+    fn spi(&self) -> Result<&SoftSpi, Error> {
+        self.spi.as_ref().ok_or(Error::IoError)
+    }
+
+    fn uart(&self) -> Result<usize, Error> {
+        self.uart.ok_or(Error::IoError)
+    }
+}
+
 impl HardwareBridge for Board {
     fn call_args(&mut self, name: &str, args: &[Arg<'_>]) -> Result<Option<i64>, Error> {
         let int = |i: usize| args[i].int();
         match name {
-            "sleep_ms" | "delay_ms" => self
-                .sleep_us(non_negative(int(0)?)?.saturating_mul(1000))
-                .map(|()| None),
-            "sleep_us" => self.sleep_us(non_negative(int(0)?)?).map(|()| None),
+            "sleep_ms" | "delay_ms" => self.sleep_ms(int(0)?).map(|()| None),
+            "sleep_us" => {
+                let us = non_negative(int(0)?)?;
+                // Short ones busily, without the event checks of a sleep
+                if us < 10_000 {
+                    clock::delay_us(us);
+                    return Ok(None);
+                }
+                self.sleep_until_us(clock::now_us() + us).map(|()| None)
+            }
             "ticks_ms" => Ok(Some(clock::now_ms() as i64)),
             "ticks_us" => Ok(Some(clock::now_us() as i64)),
             "ticks_diff" => Ok(Some(int(0)?.wrapping_sub(int(1)?))),
-            "led_on" => {
-                let _ = self.led.set_high();
+            "pin_mode" => hw::pin_mode(hw::pin(int(0)?)?, int(1)?).map(|()| None),
+            "pin_write" => {
+                hw::pin_write(hw::pin(int(0)?)?, int(1)? != 0);
                 Ok(None)
             }
-            "led_off" => {
-                let _ = self.led.set_low();
+            "pin_read" => Ok(Some(hw::get(hw::pin(int(0)?)?) as i64)),
+            "pin_toggle" => {
+                hw::pin_toggle(hw::pin(int(0)?)?);
+                Ok(None)
+            }
+            "led_on" | "led_off" => {
+                hw::pin_mode(hw::LED, hw::OUT)?;
+                hw::set(hw::LED, name == "led_on");
+                Ok(None)
+            }
+            "adc_read" => Ok(Some(hw::adc_read(hw::adc_channel(int(0)?)?) as i64)),
+            "adc_mv" => {
+                let channel = hw::adc_channel(int(0)?)?;
+                let samples = match args.get(1) {
+                    Some(n) => n.int()?,
+                    None => 16,
+                };
+                if !(1..=1024).contains(&samples) {
+                    return Err(Error::ValueError);
+                }
+                let sum: i64 = (0..samples).map(|_| hw::adc_read(channel) as i64).sum();
+                Ok(Some(
+                    (sum * ADC_REF_MV + samples * 4095 / 2) / (samples * 4095),
+                ))
+            }
+            "adc_vref" => Ok(Some(ADC_REF_MV)),
+            "cpu_temp" => Ok(Some(hw::temp_decidegrees())),
+            "pwm" | "pwm_u16" => {
+                let p = hw::pin(int(0)?)?;
+                let duty = int(2)?;
+                let duty_u16 = if name == "pwm" {
+                    if !(0..=100).contains(&duty) {
+                        return Err(Error::ValueError);
+                    }
+                    duty * 65535 / 100
+                } else {
+                    duty
+                };
+                let duty_u16 = u32::try_from(duty_u16).map_err(|_| Error::ValueError)?;
+                hw::pwm(p, hz(int(1)?)?, duty_u16, crate::cpu_hz()).map(|()| None)
+            }
+            "pwm_stop" => {
+                hw::pwm_stop(hw::pin(int(0)?)?);
+                Ok(None)
+            }
+            "i2c_init" => {
+                let (sda, scl) = (hw::pin(int(0)?)?, hw::pin(int(1)?)?);
+                let freq = match args.get(2) {
+                    Some(f) => hz(f.int()?)?,
+                    None => I2C_DEFAULT_HZ,
+                };
+                if let Some(old) = self.i2c.take() {
+                    old.release();
+                }
+                self.i2c = Some(SoftI2c::new(sda, scl, freq, crate::cpu_hz())?);
+                Ok(None)
+            }
+            "i2c_probe" => {
+                let addr = i2c_addr(int(0)?)?;
+                Ok(Some(self.i2c()?.xfer(addr, &[], &mut []).is_ok() as i64))
+            }
+            "i2c_write" => {
+                let (addr, data) = (i2c_addr(int(0)?)?, args[1].bytes()?);
+                self.i2c()?.xfer(addr, data, &mut [])?;
+                Ok(Some(data.len() as i64))
+            }
+            "i2c_read_reg" => {
+                let (addr, reg) = (i2c_addr(int(0)?)?, byte(int(1)?)?);
+                let mut b = [0u8];
+                self.i2c()?.xfer(addr, &[reg], &mut b)?;
+                Ok(Some(b[0] as i64))
+            }
+            "i2c_read_reg16" => {
+                let (addr, reg) = (i2c_addr(int(0)?)?, byte(int(1)?)?);
+                let mut b = [0u8; 2];
+                self.i2c()?.xfer(addr, &[reg], &mut b)?;
+                Ok(Some(u16::from_be_bytes(b) as i64))
+            }
+            "i2c_write_reg" => {
+                let (addr, reg, value) = (i2c_addr(int(0)?)?, byte(int(1)?)?, byte(int(2)?)?);
+                self.i2c()?.xfer(addr, &[reg, value], &mut [])?;
+                Ok(None)
+            }
+            "pin_irq" => {
+                let p = hw::pin(int(0)?)?;
+                hw::pin_irq(p, int(1)?)?;
+                self.pending_pins &= !(1 << p);
+                Ok(None)
+            }
+            "timer_init" => {
+                let slot = timer_slot(int(0)?)?;
+                let period_us = non_negative(int(1)?)?.max(1);
+                self.timers[slot] = Some(SoftTimer {
+                    next_us: clock::now_us() + period_us,
+                    period_us,
+                    periodic: int(2)? != 0,
+                });
+                Ok(None)
+            }
+            "timer_deinit" => {
+                self.timers[timer_slot(int(0)?)?] = None;
+                Ok(None)
+            }
+            "wdt_enable" => {
+                let ms = int(0)?;
+                if !(1..=WDT_MAX_MS).contains(&ms) {
+                    return Err(Error::ValueError);
+                }
+                hw::wdt_armed();
+                self.watchdog.start((ms as u32 * 1000).micros());
+                Ok(None)
+            }
+            "wdt_feed" => {
+                self.watchdog.feed();
+                Ok(None)
+            }
+            "wdt_disable" => {
+                self.watchdog.disable();
+                Ok(None)
+            }
+            "uart_init" => {
+                let (id, tx, rx) = hw::uart_for(int(0)?, int(1)?)?;
+                let baud = match args.get(2) {
+                    Some(b) => hz(b.int()?)?,
+                    None => 115_200,
+                };
+                if let Some(old) = self.uart.take() {
+                    hw::uart_off(old);
+                }
+                hw::uart_init(id, tx, rx, baud, crate::cpu_hz())?;
+                self.uart = Some(id);
+                Ok(None)
+            }
+            "uart_write" => {
+                let data = args[0].bytes()?;
+                hw::uart_write(self.uart()?, data);
+                Ok(Some(data.len() as i64))
+            }
+            "uart_any" => Ok(Some(hw::uart_any(self.uart()?) as i64)),
+            "spi_init" => {
+                let (sck, mosi) = (hw::pin(int(0)?)?, hw::pin(int(1)?)?);
+                let miso = match int(2)? {
+                    -1 => None,
+                    m => Some(hw::pin(m)?),
+                };
+                let khz = match args.get(3) {
+                    Some(k) => hz(k.int()?)?,
+                    None => 1000,
+                };
+                let mode = match args.get(4) {
+                    Some(m) => u32::try_from(m.int()?).map_err(|_| Error::ValueError)?,
+                    None => 0,
+                };
+                if let Some(old) = self.spi.take() {
+                    old.release();
+                }
+                self.spi = Some(SoftSpi::new(
+                    sck,
+                    mosi,
+                    miso,
+                    khz.saturating_mul(1000),
+                    mode,
+                    crate::cpu_hz(),
+                )?);
+                Ok(None)
+            }
+            "spi_write" => {
+                let data = args[0].bytes()?;
+                self.spi()?.transfer(Some(data), None, data.len(), 0);
                 Ok(None)
             }
             "reset" => {
                 crate::usb::flush(50);
-                cortex_m::peripheral::SCB::sys_reset()
+                hw::soft_reset()
             }
             "bootloader" => {
                 crate::usb::flush(50);
                 crate::usb::enter_bootloader()
             }
+            "reset_cause" => Ok(Some(self.reset_cause)),
             "cpu_freq" => Ok(Some(crate::cpu_hz() as i64)),
+            "rtc_set" => {
+                let us = match args.get(1) {
+                    Some(us) => us.int()?,
+                    None => 0,
+                };
+                let wall = int(0)?
+                    .checked_mul(1_000_000)
+                    .and_then(|s| s.checked_add(us))
+                    .ok_or(Error::ValueError)?;
+                self.wall_offset_us = wall - clock::now_us() as i64;
+                Ok(None)
+            }
+            "cpu_bench" => {
+                let test = args[0].str()?;
+                if test.starts_with("gpio") {
+                    let n = args.get(1).ok_or(Error::TypeError)?.int()?;
+                    let p = hw::pin(n)?;
+                    hw::pin_mode(p, hw::OUT)?;
+                    let r = crate::bench::gpio(p, test).ok_or(Error::ValueError);
+                    hw::set(p, false); // it ends low
+                    return r.map(Some);
+                }
+                crate::bench::run(test).map(Some).ok_or(Error::ValueError)
+            }
             _ => Err(Error::UnknownIdentifier),
         }
     }
 
+    fn call_bytes(&mut self, name: &str, args: &[Arg<'_>], out: &mut [u8]) -> Result<usize, Error> {
+        let int = |i: usize| args[i].int();
+        match name {
+            "unique_id" => {
+                out[..8].copy_from_slice(&hw::flash_unique_id());
+                Ok(8)
+            }
+            "uart_read" => {
+                let id = self.uart()?;
+                let n = match args.first() {
+                    Some(n) => (non_negative(n.int()?)? as usize).min(out.len()),
+                    None => 64.min(out.len()),
+                };
+                let timeout = match args.get(1) {
+                    Some(t) => non_negative(t.int()?)?,
+                    None => 0,
+                };
+                let until = clock::now_us() + timeout * 1000;
+                let mut got = 0;
+                loop {
+                    while got < n {
+                        match hw::uart_read(id) {
+                            Some(b) => {
+                                out[got] = b;
+                                got += 1;
+                            }
+                            None => break,
+                        }
+                    }
+                    if got == n || clock::now_us() >= until {
+                        return Ok(got);
+                    }
+                    if micropython_port::ABORT.load(Ordering::Relaxed) {
+                        return Err(Error::Interrupted);
+                    }
+                }
+            }
+            "spi_transfer" => {
+                let data = args[0].bytes()?;
+                let n = data.len().min(out.len());
+                self.spi()?
+                    .transfer(Some(&data[..n]), Some(&mut out[..n]), n, 0);
+                Ok(n)
+            }
+            "spi_read" => {
+                let n = (non_negative(int(0)?)? as usize).min(out.len());
+                let fill = match args.get(1) {
+                    Some(f) => byte(f.int()?)?,
+                    None => 0,
+                };
+                self.spi()?.transfer(None, Some(&mut out[..n]), n, fill);
+                Ok(n)
+            }
+            "i2c_scan" => {
+                let bus = self.i2c()?;
+                let mut n = 0;
+                for addr in 0x08..0x78u8 {
+                    if n < out.len() && bus.xfer(addr, &[], &mut []).is_ok() {
+                        out[n] = addr;
+                        n += 1;
+                    }
+                }
+                Ok(n)
+            }
+            "i2c_read" => {
+                let addr = i2c_addr(int(0)?)?;
+                let n = (non_negative(int(1)?)? as usize).min(out.len());
+                self.i2c()?.xfer(addr, &[], &mut out[..n])?;
+                Ok(n)
+            }
+            "i2c_write_read" => {
+                let (addr, data) = (i2c_addr(int(0)?)?, args[1].bytes()?);
+                let n = (non_negative(int(2)?)? as usize).min(out.len());
+                self.i2c()?.xfer(addr, data, &mut out[..n])?;
+                Ok(n)
+            }
+            _ => Err(Error::UnknownIdentifier),
+        }
+    }
+
+    fn call_values(
+        &mut self,
+        module: Option<&str>,
+        name: &str,
+        args: &[Arg<'_>],
+        out: &mut Returns<'_>,
+    ) -> Result<(), Error> {
+        match (module, name) {
+            (None, "cpu_info") => cpu_info(self.reset_cause, out),
+            (Some("utime"), "gmtime" | "localtime") => {
+                let secs = match args.first() {
+                    Some(arg) => arg.int()?,
+                    None => self.wall_us().div_euclid(1_000_000),
+                };
+                let t = micropython_rs::calendar::gmtime(secs);
+                out.begin_tuple()?;
+                for v in [
+                    t.year, t.month, t.mday, t.hour, t.minute, t.second, t.weekday, t.yearday,
+                ] {
+                    out.int(v)?;
+                }
+                out.end()
+            }
+            _ => Err(Error::UnknownIdentifier),
+        }
+    }
+
+    fn call_module(
+        &mut self,
+        _module: &str,
+        name: &str,
+        args: &[Arg<'_>],
+    ) -> Result<Option<i64>, Error> {
+        let int = |i: usize| args[i].int();
+        match name {
+            "sleep" => {
+                let s = args[0].float()?;
+                if !(0.0..=4.0e6).contains(&s) {
+                    return Err(Error::ValueError);
+                }
+                self.sleep_ms((s * 1000.0) as i64).map(|()| None)
+            }
+            "ticks_add" => Ok(Some(int(0)?.wrapping_add(int(1)?))),
+            "time" => Ok(Some(self.wall_us().div_euclid(1_000_000))),
+            "time_ns" => Ok(Some(self.wall_us().saturating_mul(1000))),
+            "_mktime" => Ok(Some(micropython_rs::calendar::mktime(
+                int(0)?,
+                int(1)?,
+                int(2)?,
+                int(3)?,
+                int(4)?,
+                int(5)?,
+            ))),
+            // sleep_ms, sleep_us, ticks_ms, ticks_us, ticks_diff
+            _ => self.call_args(name, args),
+        }
+    }
+
+    /// The next event: a pin first, then a timer that's due (a periodic one
+    /// is set to fire again; one that fell behind skips the missed periods).
+    fn poll_event(&mut self) -> Option<i64> {
+        self.pending_pins |= hw::irq_take();
+        if self.pending_pins != 0 {
+            let pin = self.pending_pins.trailing_zeros();
+            self.pending_pins &= !(1 << pin);
+            return Some(pin as i64);
+        }
+        let now = clock::now_us();
+        for (i, slot) in self.timers.iter_mut().enumerate() {
+            let Some(timer) = slot else { continue };
+            if now < timer.next_us {
+                continue;
+            }
+            if timer.periodic {
+                timer.next_us += timer.period_us;
+                if timer.next_us <= now {
+                    timer.next_us = now + timer.period_us;
+                }
+            } else {
+                *slot = None;
+            }
+            return Some(TIMER_EVENT + i as i64);
+        }
+        None
+    }
+
+    fn set_events(&mut self, on: bool) {
+        self.events_on = on;
+    }
+
+    /// Goes on to the end of the sleep an event stopped.
+    fn resume_sleep(&mut self, remaining_ms: u32) -> Result<(), Error> {
+        let until = self
+            .sleep_until
+            .take()
+            .unwrap_or_else(|| clock::now_us() + remaining_ms as u64 * 1000);
+        self.sleep_until_us(until)
+    }
+
+    /// A soft reset: no more pin interrupts, timers, buses and PWM from the
+    /// last session (the watchdog keeps running, as in MicroPython).
+    fn soft_reset(&mut self) {
+        hw::irq_reset();
+        hw::pwm_reset();
+        if let Some(i2c) = self.i2c.take() {
+            i2c.release();
+        }
+        if let Some(spi) = self.spi.take() {
+            spi.release();
+        }
+        if let Some(id) = self.uart.take() {
+            hw::uart_off(id);
+        }
+        self.timers = [None; TIMERS];
+        self.events_on = false;
+        self.pending_pins = 0;
+        self.sleep_until = None;
+    }
+
     fn functions(&self) -> &[HwFn] {
         FUNCTIONS
+    }
+
+    fn modules(&self) -> &[Module] {
+        &[TIME_MODULE]
+    }
+
+    fn constants(&self) -> &[(&'static str, i64)] {
+        CONSTANTS
+    }
+}
+
+/// `cpu_info()`: what `machine.lscpu()` shows, with the other boards' keys
+/// (sizes in bytes); `machine.py` fills in the Python heap.
+fn cpu_info(reset_cause: i64, out: &mut Returns<'_>) -> Result<(), Error> {
+    use core::fmt::Write;
+    let mut id = Text::<24>::new();
+    for b in hw::flash_unique_id() {
+        let _ = write!(id, "{:02x}", b);
+    }
+    let jedec = hw::flash_jedec_id();
+    let mut flash = Text::<40>::new();
+    let _ = write!(
+        flash,
+        "JEDEC {:06x}, QSPI, XIP with a 16 KB cache",
+        jedec & 0xFF_FFFF
+    );
+    let mut build = Text::<32>::new();
+    let level = if cfg!(feature = "minimal") {
+        "minimal"
+    } else if cfg!(feature = "medium") {
+        "medium"
+    } else {
+        "full"
+    };
+    let _ = write!(
+        build,
+        "{}{}",
+        level,
+        if cfg!(feature = "float32") {
+            " float32"
+        } else {
+            ""
+        }
+    );
+    let reset = match reset_cause {
+        hw::PWRON_RESET => "power on",
+        hw::WDT_RESET => "watchdog",
+        hw::SOFT_RESET => "soft reset",
+        _ => "RUN pin, debugger or a reboot from BOOTSEL",
+    };
+    let mut temp = Text::<16>::new();
+    let t = hw::temp_decidegrees();
+    let _ = write!(temp, "{}.{} C", t / 10, (t % 10).abs());
+    let text = |out: &mut Returns<'_>, key: &str, value: &str| -> Result<(), Error> {
+        out.str(key)?;
+        out.str(value)
+    };
+    let int = |out: &mut Returns<'_>, key: &str, value: i64| -> Result<(), Error> {
+        out.str(key)?;
+        out.int(value)
+    };
+    out.begin_dict()?;
+    text(out, "Architecture", "armv6-m")?;
+    text(out, "Byte Order", "Little Endian")?;
+    int(out, "CPU(s)", 2)?;
+    text(out, "Vendor ID", "Raspberry Pi")?;
+    text(out, "Model name", "RP2040")?;
+    text(
+        out,
+        "CPU core",
+        "Arm Cortex-M0+ (two; one runs the interpreter)",
+    )?;
+    int(out, "CPU MHz", (crate::cpu_hz() / 1_000_000) as i64)?;
+    int(out, "CPU max MHz", 133)?;
+    text(out, "Clock source", "12 MHz crystal, PLL")?;
+    text(
+        out,
+        "Flags",
+        "pio usb ethernet(w5500) (no FPU, hardware divider in SIO)",
+    )?;
+    int(out, "Flash size", 2 * 1024 * 1024)?;
+    text(out, "Flash", flash.as_str())?;
+    int(out, "SRAM size", 264 * 1024)?;
+    int(out, "PSRAM size", 0)?;
+    int(out, "Stack size", crate::stack_size() as i64)?;
+    for key in ["Python heap size", "Python heap free"] {
+        out.str(key)?;
+        out.none()?;
+    }
+    text(out, "Unique ID", id.as_str())?;
+    text(out, "Board", "WIZnet W5500-EVB-Pico")?;
+    text(out, "Temperature", temp.as_str())?;
+    text(out, "Firmware", crate::VERSION)?;
+    text(out, "Commit", crate::COMMIT)?;
+    text(out, "Build", build.as_str())?;
+    int(out, "Uptime (ms)", clock::now_ms() as i64)?;
+    text(out, "Reset cause", reset)?;
+    let mut regs = Text::<120>::new();
+    // SAFETY: written once at boot
+    let raw = unsafe { *core::ptr::addr_of!(hw::RESET_RAW) };
+    for (i, r) in raw.iter().enumerate() {
+        let _ = write!(regs, "{}{:x}", if i == 0 { "" } else { " " }, r);
+    }
+    text(out, "Reset registers", regs.as_str())?;
+    int(out, "Console bytes lost", crate::usb::dropped() as i64)?;
+    out.end()
+}
+
+/// A small text buffer on the stack, for `write!`.
+struct Text<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Text<N> {
+    fn new() -> Self {
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> core::fmt::Write for Text<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len + s.len();
+        self.buf
+            .get_mut(self.len..end)
+            .ok_or(core::fmt::Error)?
+            .copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
     }
 }

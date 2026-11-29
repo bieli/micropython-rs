@@ -22,7 +22,6 @@ pub fn now_ms() -> u64 {
 }
 
 /// Waits `us` busily.
-#[allow(dead_code)] // the pin and bus code (step 3)
 pub fn delay_us(us: u64) {
     let until = now_us().saturating_add(us);
     while now_us() < until {}

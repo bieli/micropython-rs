@@ -255,7 +255,6 @@ fn count_dropped() {
 }
 
 /// Output bytes dropped (no terminal open, or one that stopped reading).
-#[allow(dead_code)] // lscpu (step 3)
 pub fn dropped() -> usize {
     DROPPED.load(Ordering::Relaxed)
 }

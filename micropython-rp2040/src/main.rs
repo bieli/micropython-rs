@@ -10,8 +10,11 @@
 #![no_std]
 #![no_main]
 
+mod bench;
 mod board;
 mod clock;
+mod flash;
+mod hw;
 mod usb;
 
 use core::mem::MaybeUninit;
@@ -73,7 +76,7 @@ fn take_memory() -> Memory {
             modules: &mut *core::ptr::addr_of_mut!(MODULES),
             stmt_cache: &mut *core::ptr::addr_of_mut!(STMT_CACHE),
             func_slots: &mut *core::ptr::addr_of_mut!(FUNCS),
-            frozen: &[],
+            frozen: board::FROZEN_MODULES,
         }
     }
 }
@@ -290,8 +293,10 @@ fn main() -> ! {
     // The microsecond counter (`clock` reads its registers); kept for good
     let _timer = hal::Timer::new(dp.TIMER, &mut dp.RESETS, &clocks);
     let sio = hal::Sio::new(dp.SIO);
-    let pins = hal::gpio::Pins::new(dp.IO_BANK0, dp.PADS_BANK0, sio.gpio_bank0, &mut dp.RESETS);
-    let led: board::Led = pins.gpio25.into_push_pull_output();
+    // IO_BANK0 and PADS_BANK0 out of reset (`hw` drives the pins by their
+    // registers from here on); the LED an output, off
+    let _pins = hal::gpio::Pins::new(dp.IO_BANK0, dp.PADS_BANK0, sio.gpio_bank0, &mut dp.RESETS);
+    let _ = hw::pin_mode(hw::LED, hw::OUT);
     usb::init(
         dp.USBCTRL_REGS,
         dp.USBCTRL_DPRAM,
@@ -306,7 +311,7 @@ fn main() -> ! {
         out.write_str(msg);
         out.write_str("\n");
     }
-    let mut hw = board::Board::new(led);
+    let mut hw = board::Board::new(watchdog);
     micropython_port::run::<Rp2040Port, _, _, micropython_rs::flatfs::RamFlash<'static>>(
         &mut out,
         &mut hw,

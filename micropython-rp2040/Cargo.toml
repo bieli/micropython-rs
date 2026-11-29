@@ -23,6 +23,8 @@ micropython-port = { path = "../micropython-port" }
 # The console is the chip's own USB: a CDC-ACM serial port
 usb-device = "0.3.2"
 usbd-serial = "0.2.2"
+# sqrt/sin for the float speed tests (machine.bench)
+libm = "0.2"
 
 [features]
 # The interpreter's level (as in the other firmware): full, medium or

@@ -489,6 +489,7 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embedded-hal 1.0.0",
+ "libm",
  "micropython-port",
  "micropython-rs",
  "rp2040-boot2",
