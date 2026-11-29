@@ -1,0 +1,30 @@
+[package]
+name = "micropython-rp2040"
+version = "0.1.0"
+edition = "2021"
+authors = ["Marcin Bielak <marcin.bieli+github+micropython-rs@gmail.com>"]
+license = "Apache-2.0"
+description = "micropython-rs firmware for RP2040 boards (WIZnet W5500-EVB-Pico: RP2040 + W5500 Ethernet)"
+
+[dependencies]
+cortex-m = "0.7.7"
+# The startup code and link.x (memory/memory.x gives the memory map)
+cortex-m-rt = "0.7.5"
+# The chip's HAL: clocks, pins, timer, USB, ...; its spinlock-based
+# critical sections (two cores)
+rp2040-hal = { version = "0.12.0", features = ["rt", "critical-section-impl"] }
+# The second-stage bootloader in the flash's first 256 bytes: sets up the
+# W25Q080-compatible QSPI flash for execute-in-place
+rp2040-boot2 = "0.3.0"
+embedded-hal = "1.0.0"
+
+[profile.release]
+debug = true
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"

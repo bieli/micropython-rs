@@ -1,0 +1,5 @@
+[build]
+# Cortex-M0+ (no FPU, no divide instruction: the RP2040's SIO has a divider)
+target = "thumbv6m-none-eabi"
+# cortex-m-rt's linker script; build.rs puts memory/memory.x on its search path
+rustflags = ["-C", "link-arg=-Tlink.x"]
