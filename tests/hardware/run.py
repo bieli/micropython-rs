@@ -56,6 +56,9 @@ USB_IDS = {
     "2886:0062": "Seeed XIAO MG24 (SAMD11 CMSIS-DAP)",
     "1209:0001": "nRF52840 (micropython-rs USB)",
     "239a:00b3": "nRF52840 in its UF2 bootloader",
+    "2e8a:000a": "RP2040 (micropython-rs USB; W5500-EVB-Pico)",
+    "2e8a:0005": "RP2040 running MicroPython",
+    "2e8a:0003": "RP2040 in BOOTSEL (boot ROM)",
 }
 
 # Firmware too old to answer #@version: with --flash, the build for its USB ID
@@ -76,6 +79,8 @@ CHIPS = {
     "nrf52840": dict(pins=[8, 6, 17, 20], adc=[2, 29, 31], bad_pin=18, loopback=False),
     # NodeMCU D1, D2, D5, D6, D7; A0; GPIO6 is the flash's clock
     "esp8266": dict(pins=[5, 4, 14, 12, 13], adc=[0], bad_pin=6, loopback=False),
+    # W5500-EVB-Pico: GP2-5 free; GP26-28 ADC; GP17 is the W5500's chip select
+    "rp2040": dict(pins=[2, 3, 4, 5], adc=[26, 27, 28], bad_pin=17, loopback=False),
 }
 
 # Conformance scripts and what they need from the build

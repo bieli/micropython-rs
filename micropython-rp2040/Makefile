@@ -4,6 +4,8 @@
 #
 #   make flash        # build, convert to UF2, get the board into BOOTSEL, write it
 #   make build | uf2 | clippy | size
+#   make flash LEVEL=medium  # the interpreter's level: full (default), medium, minimal
+#   make flash FLOAT=32      # 32-bit floats (64-bit by default: no FPU, software either way)
 #
 # Needs: rustup target add thumbv6m-none-eabi; picotool (on $PATH, $PICOTOOL
 # or ~/apps/picotool).
@@ -12,6 +14,11 @@ TARGET := thumbv6m-none-eabi
 ELF    := target/$(TARGET)/release/micropython-rp2040
 UF2    := target/micropython-rp2040.uf2
 
+LEVEL     ?= full
+FLOAT     ?= 64
+comma     := ,
+FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)
+
 GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='*' 2>/dev/null)
 
 .PHONY: all build uf2 flash clippy size clean
@@ -19,7 +26,7 @@ GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='
 all: flash
 
 build:
-	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo build --release
+	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo build --release $(FEATURES_FLAG)
 
 uf2: build
 	python3 tools/uf2.py $(ELF) $(UF2)
@@ -28,7 +35,7 @@ flash: uf2
 	python3 tools/flash.py $(UF2)
 
 clippy:
-	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo clippy --release -- -D warnings
+	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo clippy --release $(FEATURES_FLAG) -- -D warnings
 
 clean:
 	cargo clean

@@ -17,6 +17,21 @@ rp2040-hal = { version = "0.12.0", features = ["rt", "critical-section-impl"] }
 # W25Q080-compatible QSPI flash for execute-in-place
 rp2040-boot2 = "0.3.0"
 embedded-hal = "1.0.0"
+micropython-rs = { path = "..", default-features = false }
+# The board-independent REPL, raw REPL and #@ file commands
+micropython-port = { path = "../micropython-port" }
+# The console is the chip's own USB: a CDC-ACM serial port
+usb-device = "0.3.2"
+usbd-serial = "0.2.2"
+
+[features]
+# The interpreter's level (as in the other firmware): full, medium or
+# minimal. No FPU: floats are software either way, so 64-bit (CPython's)
+default = ["full"]
+full = ["micropython-rs/full"]
+medium = ["micropython-rs/medium"]
+minimal = ["micropython-rs/minimal"]
+float32 = ["micropython-rs/float32"]
 
 [profile.release]
 debug = true
