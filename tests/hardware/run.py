@@ -222,7 +222,9 @@ def harness(info, port, chip):
     return text
 
 
-RESULT = re.compile(r"^@@ (PASS|FAIL|SKIP) (.+?) :: (.*)$")
+# The detail may be empty: the line is stripped first, so "name :: " is
+# "name ::" then (such checks were dropped without a word before)
+RESULT = re.compile(r"^@@ (PASS|FAIL|SKIP) (.+?) ::(?: (.*))?$")
 
 
 def parse_results(text):
@@ -230,7 +232,7 @@ def parse_results(text):
     for line in text.splitlines():
         m = RESULT.match(line.strip())
         if m:
-            found.append((m.group(1), m.group(2), m.group(3)))
+            found.append((m.group(1), m.group(2), m.group(3) or ""))
     return found
 
 
