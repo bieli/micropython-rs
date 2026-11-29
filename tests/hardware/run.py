@@ -36,6 +36,9 @@ import subprocess
 import sys
 import time
 
+# No __pycache__ next to tools/mpy.py or here
+sys.dont_write_bytecode = True
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "micropython-esp32", "tools"))
@@ -67,7 +70,8 @@ DEFAULT_FLASH = {
 CHIPS = {
     "esp32": dict(pins=[25, 26, 27, 32, 33], adc=[34, 36, 39], bad_pin=6, loopback=False),
     "esp32s3": dict(pins=[1, 2, 3, 4, 5], adc=[1, 2, 3], bad_pin=26, loopback=False),
-    "esp32c3": dict(pins=[2, 4, 5, 10], adc=[0, 1, 3], bad_pin=12, loopback=False),
+    # (GPIO2 is a strapping pin, held high on the Super Mini: its pull-down reads 1)
+    "esp32c3": dict(pins=[4, 5, 10], adc=[0, 1, 3], bad_pin=12, loopback=False),
     "mg24": dict(pins=[33, 34, 35, 38], adc=[33, 34, 35], bad_pin=1, loopback=True),
     "nrf52840": dict(pins=[8, 6, 17, 20], adc=[2, 29, 31], bad_pin=18, loopback=False),
 }
@@ -108,10 +112,14 @@ def find_ports():
 
 
 def open_board(port, attempts=30):
-    """mpy.Board on `port`, retrying while udev grants access."""
+    """mpy.Board on `port`, retrying while udev grants access. Writes time
+    out after 5 s: a board whose firmware is stuck doesn't read its input,
+    and a USB-Serial/JTAG or CDC port then blocks a write forever."""
     for k in range(attempts):
         try:
-            return mpy.Board(port, 115200)
+            board = mpy.Board(port, 115200)
+            board.serial.write_timeout = 5
+            return board
         except Exception:
             if k == attempts - 1:
                 raise
@@ -241,9 +249,12 @@ def test_board(port, info, args, log):
 
     # Host-side: the REPL, typing, a reset
     if wanted("host"):
-        for name, status, detail in host_tests.run_all(port, slow=args.slow, destructive=args.destructive,
-                                                        open_board=open_board, log=log):
-            add("host", status, name, detail)
+        try:
+            for name, status, detail in host_tests.run_all(port, slow=args.slow, destructive=args.destructive,
+                                                            open_board=open_board, log=log):
+                add("host", status, name, detail)
+        except Exception as e:
+            add("host", "FAIL", "host tests", "%s: %s" % (type(e).__name__, e))
 
     # Conformance: tests/cpython scripts on the board
     for name, needs in CONFORMANCE.items():

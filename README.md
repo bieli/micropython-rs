@@ -2846,11 +2846,28 @@ A feature the build doesn't have is a SKIP with the reason, not a FAIL. A board 
 top-level `try:` blocks (flat: some builds allow only a few nested calls, see below), and `--only <name>` runs it alone.
 Each script runs in a fresh session (a soft reset first, which skips `main.py`) and is stopped after 2 minutes.
 
-On the TTGO T-Display (`FEATURES=tft,vga`): 68 passed, 0 failed, 6 skipped (no jumpers for the loopbacks, no `mic` or
-`imu`, no Wi-Fi in that build, the watchdog without `--destructive`) in 74 s. What the suite found on its first runs:
+Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
+
+| Board | Build | Passed | Failed | Skipped | Time |
+|---|---|---|---|---|---|
+| TTGO T-Display (ESP32) | `tft,vga` | 68 | 0 | 6 | 74 s |
+| XIAO ESP32-S3 | `wifi,psram` | 67 | 0 | 7 | 54 s |
+| ESP32-C3 Super Mini | `wifi` | 67 | 0 | 7 | 55 s |
+| XIAO MG24 (Sense) | default | 72 | 0 | 5 | 55 s |
+| nice!nano (nRF52840) | default | 50 | 0 | 18 | 51 s |
+
+The skips are what a build doesn't have: the loopbacks without a jumper (only the MG24 routes TX and RX to one pin),
+the other boards' modules (`display`, `vga`, `mic`, `imu`, Wi-Fi), 64-bit floats on the Arm boards, and on the
+nRF52840 its ADC, PWM, I2C, timers and file system (not written yet). With `--destructive`, the watchdog reset passed
+on the TTGO, the S3 and the MG24 (the nRF52840 has no watchdog yet: a SKIP). What the suite found on its first runs:
 
 * `vga.deinit()` left the pins routed to I2S: `Pin(25)` then read back 0 whatever was written. It now gives them back
   as plain GPIO.
+* A board whose firmware is stuck (it doesn't read its console) blocked the run forever: a USB port then blocks
+  every write. Writes now time out after 5 s, and the board is reported. Seen once on the ESP32-C3 after it was
+  plugged in, on older firmware; a reset over USB-JTAG brought it back, a later plug-in didn't repeat it.
+* On the ESP32-C3 Super Mini, GPIO2 (a strapping pin) is held high on the board: its pull-down reads 1. The tests
+  use GPIO4, 5 and 10 there.
 * The TTGO build with VGA allows only 4 nested Python calls at the top level (74 KB of stack; a top-level statement
   takes about 43 KB, a call several KB, and creating an object counts twice: the class and `__init__`). Scripts that
   nest deeper get `RecursionError`; the tests are written flat for it.

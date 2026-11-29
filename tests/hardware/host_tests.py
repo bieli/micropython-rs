@@ -10,7 +10,7 @@ import serial
 def _open(port):
     for k in range(30):
         try:
-            return serial.Serial(port, 115200, timeout=0.1)
+            return serial.Serial(port, 115200, timeout=0.1, write_timeout=5)
         except Exception:
             if k == 29:
                 raise
@@ -131,6 +131,18 @@ def _reset_and_back(port, open_board, code, wait=1.5, timeout=25):
     raise TimeoutError("the board didn't come back (%s)" % last)
 
 
+def _has(port, open_board, name):
+    """Whether the board's build has the function `name`."""
+    b = open_board(port)
+    try:
+        b.enter_raw()
+        out, err = b.execute("try:\n    %s\n    print('yes')\nexcept NameError:\n    print('no')" % name, stream=False)
+        b.exit_raw()
+        return b"yes" in out
+    finally:
+        b.serial.close()
+
+
 def run_all(port, slow, destructive, open_board, log):
     """(name, 'PASS'|'FAIL'|'SKIP', detail) for every host test."""
     results = []
@@ -147,7 +159,9 @@ def run_all(port, slow, destructive, open_board, log):
                         "" if cause == 5 else "got %d" % cause))
     except Exception as e:
         results.append(("machine.reset(): the board comes back", "FAIL", str(e)))
-    if destructive:
+    if destructive and not _has(port, open_board, "wdt_feed"):
+        results.append(("watchdog reset", "SKIP", "no watchdog in this build (wdt_feed)"))
+    elif destructive:
         try:
             # A busy loop: sleep() feeds the watchdog on these boards
             cause = _reset_and_back(port, open_board,
