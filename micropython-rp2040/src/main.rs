@@ -15,6 +15,7 @@ mod board;
 mod clock;
 mod flash;
 mod hw;
+mod storage;
 mod usb;
 
 use core::mem::MaybeUninit;
@@ -312,11 +313,13 @@ fn main() -> ! {
         out.write_str("\n");
     }
     let mut hw = board::Board::new(watchdog);
-    micropython_port::run::<Rp2040Port, _, _, micropython_rs::flatfs::RamFlash<'static>>(
+    // main.py and other files, in the flash's second MB
+    let files = storage::mount().map(core::cell::RefCell::new);
+    micropython_port::run::<Rp2040Port, _, _, _>(
         &mut out,
         &mut hw,
         &BOOT_SCRIPT,
-        None,
+        files.as_ref(),
         take_memory(),
         None,
     )
