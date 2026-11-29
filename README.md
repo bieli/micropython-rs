@@ -1484,48 +1484,208 @@ Captured 2026-11-28 (firmware cf60064; the MAC address, the chip's Bluetooth add
 Next: files in the internal flash, then I2C, SPI, UART, PWM, ADC, `Pin.irq`, `Timer`, `WDT` (it can't be stopped
 once started on this chip) and the `mic` module on this chip's ADC.
 
+#### NodeMCU V3 (ESP8266EX, Xtensa LX106): in progress
+
+The ESP8266, in [`micropython-esp8266/`](micropython-esp8266). esp-hal and espflash don't support it any more, so the
+firmware is a Rust static library linked into an app of Espressif's ESP8266_RTOS_SDK v3.4 (FreeRTOS): the SDK starts
+the interpreter in a FreeRTOS task and gives it the hardware as small C functions (`sdk/main/main.c`, `hw.c`,
+`wifi.c`), the REPL is `micropython-port`'s, and `machine` and `time` are micropython-esp32's frozen modules on the
+same function names. A Docker image has the toolchains: the Rust ESP toolchain (target `xtensa-esp8266-none-elf`,
+`build-std` core), Espressif's LX106 GCC 8.4 and the SDK; esptool.py flashes over the board's CH340.
+
+```text
+$ lsusb
+Bus xxx Device xxx: ID 1a86:7523 QinHeng Electronics HL-340 USB-Serial adapter
+$ journalctl -k
+ch341 1-2:1.0: ch341-uart converter detected
+usb 1-2: ch341-uart converter now attached to ttyUSB0
+```
+
+```bash
+cd micropython-esp8266
+make image                 # the Docker image, once (about 3.7 GB)
+make flash                 # build and flash (PORT=/dev/ttyUSB0); the console is 115200 8N1
+make flash FEATURES=wifi   # the experimental Wi-Fi build (below)
+../micropython-esp32/tools/mpy.py --port /dev/ttyUSB0 run myscript.py   # the same tools as the other boards
+```
+
+Before the first flash, keep the board's old firmware: `esptool.py read_flash 0 0x400000 backup.bin`
+(`write_flash 0 backup.bin` puts it back).
+
+| NodeMCU | D0 | D1 | D2 | D3 | D4 | D5 | D6 | D7 | D8 | A0 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| GPIO | 16 | 5 | 4 | 0 | 2 | 14 | 12 | 13 | 15 | ADC (`ADC(0)`, `adc_read(0)`) |
+
+`machine.D1` etc. name them; I2C defaults to D2 (SDA) and D1 (SCL), SPI(1) to D5, D7, D6 (SCK, MOSI, MISO). GPIO1 and
+3 (the console) and 6-11 (the flash) are refused (`ValueError`). What's different from the other boards:
+
+* GPIO0-15 have pull-ups, no pull-downs; GPIO16 (D0) only a pull-down, no open drain, no interrupt.
+* A0 is the only ADC input: 10 bits for 0-1.0 V at the chip (`adc_mv` reports the chip's millivolts, `adc_vref()`
+  1000); NodeMCU boards divide A0 by 3.2 in front of it (0-3.2 V there).
+* PWM: the SDK's (software, on a timer): up to 8 pins, one frequency for all (10 Hz-50 kHz).
+* SPI is in software on any pins (MicroPython's `SoftSPI`); I2C is the SDK's (bit-banged, about 100 kHz).
+* UART1 only transmits, on GPIO2 (D4, the LED): `UART(1, 115200, tx=2, rx=-1)`. UART0 is the REPL.
+* Files: the core library's flat file system on a 1 MB partition of the 4 MB flash (`sdk/partitions.csv`: 32 files
+  of up to 32 KB); `main.py` runs at boot, `mpy.py put` of 27 KB takes 5.7 s.
+* The watchdog: the SDK feeds the hardware one from FreeRTOS's idle task, which a busy script starves; the console's
+  reader task feeds it instead, and stops when a script's `WDT` isn't fed in time (then `reset_cause()` is
+  `WDT_RESET`). `machine.reset()` leaves a word in RTC memory, so the next boot reports `SOFT_RESET` (the chip
+  records `esp_restart()` as a reset-pin reset).
+
+Memory is what this chip is short of: 96 KB of data RAM (DRAM) and the instruction RAM left over from the code, about
+20 KB that takes only 32-bit accesses. The interpreter (15 KB) lives on its task's 52 KB stack, which allows four
+nested Python calls (a call costs 4-6 KB of stack here; `RecursionError` beyond, with an 8 KB margin); the object heap
+(20 KB) is in IRAM, where the SDK's LoadStoreError handler completes byte and 16-bit accesses (measured: no slower
+than a heap in DRAM). 80 function slots fit (`import machine` and `time` take 54); about 6 KB of DRAM stays free.
+
+Found while bringing it up:
+
+* Starting a session took two extra copies of the interpreter's memory on the stack: `new_interpreter` returned the
+  struct (a copy of its 15-27 KB, on every board) and `from_parts` built its arrays in 8.6 KB of temporaries. On the
+  ESP8266 that overflowed a 24 KB stack into the task's control block (a crash in FreeRTOS's lists later). Both are
+  gone for every board (`repl::run` builds the struct in place, the arrays come from constants).
+* A function kept a 96-byte copy of the parser and eight `&str` names: 200 bytes each, and `import machine` needs 54
+  of them. They now keep where their body starts and the names as offsets (116 bytes): every board saves 8 KB.
+* The code runs from flash through a 16 KB cache: QIO at 80 MHz (the board's original firmware ran QIO) instead of
+  DIO at 40 MHz made loops 2.9 times faster, and running above the idle task 1.5 times more.
+* A sleep that callbacks interrupt resumes to its original end (a 10 ms timer fired 69-90 times in `sleep_ms(500)`:
+  each callback's time was added).
+* On this laptop's Linux the CH340's driver (`ch341`) sometimes replays the last USB packet of a closed port when it's
+  opened again (at 830 KB/s, 72 times what 115200 baud carries) and once in a while loses a packet of a reply. It
+  looks like a firmware bug and isn't: the board answers in between. `mpy.py` retries entering the raw REPL.
+
+**Wi-Fi (`FEATURES=wifi`, experimental).** The `wifi_*` functions of the other boards over the SDK's Wi-Fi and lwIP:
+station (scan, connect, `STAT_*` codes, ifconfig, RSSI), access point and NTP. Checked on the board: connected
+(DHCP address, gateway, DNS, -70 dBm), 16 networks scanned, the clock set from pool.ntp.org, the access point at
+192.168.4.1 next to the station; a wrong password ends in `STAT_WRONG_PASSWORD`, an unknown network in
+`STAT_NO_AP_FOUND`. But the radio takes about 31 KB of the DRAM while starting (28 KB connected), so this build gives
+the interpreter a 32 KB stack (top-level code only, no nested calls) and builds in only `time`: importing `machine`
+or `network` needs about 33 KB of stack. Scripts call `wifi_active(1)`, `wifi_connect(ssid, key)`,
+`wifi_ifconfig()`, `wifi_ntp(host)` and the pin functions themselves. Making both fit needs the interpreter's own
+stack use cut first.
+
+`machine.bench()` at 160 MHz: 106 M i32 adds/s, 3.9 M f32 adds/s (no FPU), 296 MiB/s RAM writes, 5.0 M GPIO
+toggles/s; Python for loops 3.8 k/s: [the boards side by side](#the-boards-side-by-side-machinebench).
+
+<details>
+<summary>Example output: <code>machine.lscpu(True)</code> and <code>machine.bench(True, gpio=5)</code> on the NodeMCU V3</summary>
+
+```text
+>>> import machine
+>>> machine.lscpu(True)
+Architecture:      xtensa-lx106
+Byte Order:        Little Endian
+CPU(s):            1
+Vendor ID:         Espressif
+Model name:        ESP8266EX
+CPU core:          Tensilica Xtensa LX106
+CPU MHz:           160
+CPU max MHz:       160
+Clock source:      26 MHz crystal
+Flags:             wifi (no FPU, no divider)
+Flash size:        4 MiB
+Flash mode:        QIO, 80 MHz (16 KB cache)
+SRAM size:         160 KiB
+PSRAM size:        0 KiB
+Stack size:        52 KiB
+Free DRAM:         5948
+Python heap size:  20 KiB
+Python heap free:  11 KiB
+MAC address:       xx:xx:xx:xx:xx:xx
+Board:             NodeMCU V3 (ESP-12, CH340)
+SDK:               ESP8266_RTOS_SDK v3.4
+Firmware:          0.1.0
+Commit:            4e11c13
+Build:             full
+Uptime (ms):       37639
+Reset cause:       soft reset (machine.reset)
+Console bytes lost: 0
+>>> machine.bench(True, gpio=5)
+test at 160 MHz                             speed
+native i32 add (Mop/s)                     106.29
+native i32 mul (Mop/s)                      20.84
+native i32 div (Mop/s)                       1.02
+native i64 add (Mop/s)                       20.6
+native i64 mul (Mop/s)                       2.12
+native i64 div (Mop/s)                       0.21
+native count leading zeros (Mop/s)          43.73
+native f32 add (Mop/s)                       3.91
+native f32 mul (Mop/s)                       1.86
+native f32 div (Mop/s)                       0.52
+native f32 sqrt (Mop/s)                      0.15
+native f32 sin (Mop/s)                       0.09
+native f64 add (Mop/s)                       3.26
+native f64 mul (Mop/s)                       0.93
+native f64 div (Mop/s)                       0.25
+native f64 sqrt (Mop/s)                      0.04
+native f64 sin (Mop/s)                       0.05
+native RAM write (MiB/s)                    296.1
+native RAM read (MiB/s)                     172.7
+native RAM copy (MiB/s)                     182.0
+native flash read, cached (MiB/s)            45.1
+native GPIO toggle, esp-hal (M/s)            2.28
+native GPIO toggle, register (M/s)           4.98
+native GPIO read, register (M/s)             7.41
+Python for loop (k/s)                         3.8
+Python int math (x*3+i)%k (k/s)               2.2
+Python float math y*a+b (k/s)                 2.5
+Python function call (k/s)                    1.2
+Python list append (k/s)                      1.7
+Python dict set (k/s)                         1.6
+Python str format (k/s)                       1.0
+Python pin_write (k/s)                        1.0
+Python Pin.value (k/s)                        0.3
+```
+
+Captured 2026-11-28 (lscpu on firmware 4e11c13, bench on the same code a commit before; the MAC address left out).
+"Free DRAM" is what the regular build leaves for the SDK. "esp-hal" in a test's name is the shared `machine.py`'s
+label: here it's the SDK's `gpio_set_level`.
+
+</details>
+
 #### The boards side by side (`machine.bench()`)
 
 Measured on 2026-11-28, each board with the firmware of this checkout's code (`machine.bench(True)`, full builds; the
 Arm boards with 32-bit floats, the ESP32 boards with Wi-Fi in the build and at their default 80 MHz, `CPU_MHZ`; the
-TTGO, which has no LED for the pin tests, with `bench(True, gpio=25)`). In brackets: the rate per MHz (divided by the
+TTGO, which has no LED for the pin tests, with `bench(True, gpio=25)`; the NodeMCU at its 160 MHz, the regular build
+(no Wi-Fi, 64-bit floats), with `bench(True, gpio=5)`). In brackets: the rate per MHz (divided by the
 clock), so the cores compare apart from their clocks. The full outputs are in each board's section.
 
-| Test | XIAO MG24: EFR32MG24, Cortex-M33, 78 MHz | nice!nano: nRF52840, Cortex-M4F, 64 MHz | TTGO T-Display: ESP32, Xtensa LX6, 80 MHz | XIAO ESP32-S3: Xtensa LX7, 80 MHz | ESP32-C3 Super Mini: RISC-V, 80 MHz |
-|---|---|---|---|---|---|
-| native i32 add (Mop/s) | 56.73 (0.727) | 46.0 (0.719) | 49.23 (0.615) | 53.33 (0.667) | 53.33 (0.667) |
-| native i32 mul (Mop/s) | 22.29 (0.286) | 24.09 (0.376) | 19.39 (0.242) | 21.33 (0.267) | 30.48 (0.381) |
-| native i32 div (Mop/s) | 7.34 (0.0941) | 6.02 (0.0941) | 8.09 (0.101) | 8.19 (0.102) | 3.88 (0.0485) |
-| native i64 add (Mop/s) | 32.84 (0.421) | 26.64 (0.416) | 10.32 (0.129) | 10.49 (0.131) | 17.78 (0.222) |
-| native i64 mul (Mop/s) | 17.33 (0.222) | 13.67 (0.214) | 8.89 (0.111) | 9.14 (0.114) | 6.81 (0.0851) |
-| native i64 div (Mop/s) | 0.27 (0.00346) | 0.22 (0.00344) | 0.6 (0.0075) | 0.61 (0.00762) | 0.37 (0.00462) |
-| native count leading zeros (Mop/s) | 22.29 (0.286) | 18.07 (0.282) | 21.33 (0.267) | 22.86 (0.286) | 2.79 (0.0349) |
-| native f32 add (Mop/s) | 39.0 (0.5) | 24.25 (0.379) | 18.28 (0.229) | 19.39 (0.242) | 0.85 (0.0106) |
-| native f32 mul (Mop/s) | 36.71 (0.471) | 29.77 (0.465) | 18.28 (0.229) | 19.39 (0.242) | 0.62 (0.00775) |
-| native f32 div (Mop/s) | 5.2 (0.0667) | 4.22 (0.0659) | 0.46 (0.00575) | 1.55 (0.0194) | 0.41 (0.00512) |
-| native f32 sqrt (Mop/s) | 0.71 (0.0091) | 0.64 (0.01) | 0.53 (0.00663) | 0.59 (0.00737) | 0.26 (0.00325) |
-| native f32 sin (Mop/s) | 0.04 (<0.001) | 0.03 (<0.001) | 0.07 (<0.001) | 0.07 (<0.001) | 0.03 (<0.001) |
-| native f64 add (Mop/s) | 0.52 (0.00667) | 0.36 (0.00562) | 1.62 (0.0203) | 1.57 (0.0196) | 0.66 (0.00825) |
-| native f64 mul (Mop/s) | 0.6 (0.00769) | 0.45 (0.00703) | 0.81 (0.0101) | 0.83 (0.0104) | 0.35 (0.00437) |
-| native f64 div (Mop/s) | 0.43 (0.00551) | 0.33 (0.00516) | 0.16 (0.002) | 0.18 (0.00225) | 0.21 (0.00262) |
-| native f64 sqrt (Mop/s) | 0.16 (0.00205) | 0.12 (0.00187) | 0.16 (0.002) | 0.16 (0.002) | 0.13 (0.00163) |
-| native f64 sin (Mop/s) | 0.02 (<0.001) | 0.01 (<0.001) | 0.03 (<0.001) | 0.03 (<0.001) | 0.02 (<0.001) |
-| native RAM write (MiB/s) | 129.9 (1.67) | 86.2 (1.35) | 235.3 (2.94) | 234.8 (2.94) | 149.9 (1.87) |
-| native RAM read (MiB/s) | 117.7 (1.51) | 76.4 (1.19) | 63.9 (0.799) | 83.6 (1.04) | 121.1 (1.51) |
-| native RAM copy (MiB/s) | 75.9 (0.973) | 58.0 (0.906) | 118.7 (1.48) | 118.4 (1.48) | 108.4 (1.35) |
-| native flash read, cached (MiB/s) | 60.9 (0.781) | 62.1 (0.97) | 51.8 (0.647) | 83.1 (1.04) | 9.9 (0.124) |
-| native GPIO toggle, esp-hal (M/s) | 7.61 (0.0976) | 8.03 (0.125) | 3.62 (0.0452) | 3.18 (0.0398) | 5.38 (0.0673) |
-| native GPIO toggle, register (M/s) | 7.61 (0.0976) | 14.46 (0.226) | 9.7 (0.121) | 10.16 (0.127) | 11.64 (0.146) |
-| native GPIO read, register (M/s) | 6.37 (0.0817) | 12.05 (0.188) | 7.44 (0.093) | 5.12 (0.064) | 12.31 (0.154) |
-| Python for loop (k/s) | 11.3 (0.145) | 7.6 (0.119) | 11.5 (0.144) | 13.3 (0.166) | 13.1 (0.164) |
-| Python int math (x*3+i)%k (k/s) | 7.6 (0.0974) | 5.2 (0.0813) | 8.1 (0.101) | 9.2 (0.115) | 9.1 (0.114) |
-| Python float math y*a+b (k/s) | 8.4 (0.108) | 5.8 (0.0906) | 8.7 (0.109) | 9.9 (0.124) | 9.5 (0.119) |
-| Python function call (k/s) | 4.8 (0.0615) | 3.3 (0.0516) | 4.9 (0.0613) | 5.6 (0.07) | 5.7 (0.0713) |
-| Python list append (k/s) | 7.0 (0.0897) | 5.0 (0.0781) | 6.5 (0.0813) | 8.1 (0.101) | 8.1 (0.101) |
-| Python dict set (k/s) | 4.4 (0.0564) | 3.0 (0.0469) | 4.1 (0.0512) | 4.6 (0.0575) | 4.1 (0.0512) |
-| Python str format (k/s) | 4.1 (0.0526) | 2.8 (0.0437) | 2.4 (0.03) | 5.2 (0.065) | 2.3 (0.0287) |
-| Python pin_write (k/s) | 3.7 (0.0474) | 2.6 (0.0406) | 2.9 (0.0362) | 3.6 (0.045) | 3.5 (0.0437) |
-| Python Pin.value (k/s) | 1.1 (0.0141) | 0.8 (0.0125) | 0.9 (0.0112) | 1.1 (0.0138) | 0.9 (0.0112) |
+| Test | XIAO MG24: EFR32MG24, Cortex-M33, 78 MHz | nice!nano: nRF52840, Cortex-M4F, 64 MHz | TTGO T-Display: ESP32, Xtensa LX6, 80 MHz | XIAO ESP32-S3: Xtensa LX7, 80 MHz | ESP32-C3 Super Mini: RISC-V, 80 MHz | NodeMCU V3: ESP8266EX, Xtensa LX106, 160 MHz |
+|---|---|---|---|---|---|---|
+| native i32 add (Mop/s) | 56.73 (0.727) | 46.0 (0.719) | 49.23 (0.615) | 53.33 (0.667) | 53.33 (0.667) | 106.29 (0.664) |
+| native i32 mul (Mop/s) | 22.29 (0.286) | 24.09 (0.376) | 19.39 (0.242) | 21.33 (0.267) | 30.48 (0.381) | 20.84 (0.13) |
+| native i32 div (Mop/s) | 7.34 (0.0941) | 6.02 (0.0941) | 8.09 (0.101) | 8.19 (0.102) | 3.88 (0.0485) | 1.02 (0.00638) |
+| native i64 add (Mop/s) | 32.84 (0.421) | 26.64 (0.416) | 10.32 (0.129) | 10.49 (0.131) | 17.78 (0.222) | 20.6 (0.129) |
+| native i64 mul (Mop/s) | 17.33 (0.222) | 13.67 (0.214) | 8.89 (0.111) | 9.14 (0.114) | 6.81 (0.0851) | 2.12 (0.0133) |
+| native i64 div (Mop/s) | 0.27 (0.00346) | 0.22 (0.00344) | 0.6 (0.0075) | 0.61 (0.00762) | 0.37 (0.00462) | 0.21 (0.00131) |
+| native count leading zeros (Mop/s) | 22.29 (0.286) | 18.07 (0.282) | 21.33 (0.267) | 22.86 (0.286) | 2.79 (0.0349) | 43.73 (0.273) |
+| native f32 add (Mop/s) | 39.0 (0.5) | 24.25 (0.379) | 18.28 (0.229) | 19.39 (0.242) | 0.85 (0.0106) | 3.91 (0.0244) |
+| native f32 mul (Mop/s) | 36.71 (0.471) | 29.77 (0.465) | 18.28 (0.229) | 19.39 (0.242) | 0.62 (0.00775) | 1.86 (0.0116) |
+| native f32 div (Mop/s) | 5.2 (0.0667) | 4.22 (0.0659) | 0.46 (0.00575) | 1.55 (0.0194) | 0.41 (0.00512) | 0.52 (0.00325) |
+| native f32 sqrt (Mop/s) | 0.71 (0.0091) | 0.64 (0.01) | 0.53 (0.00663) | 0.59 (0.00737) | 0.26 (0.00325) | 0.15 (<0.001) |
+| native f32 sin (Mop/s) | 0.04 (<0.001) | 0.03 (<0.001) | 0.07 (<0.001) | 0.07 (<0.001) | 0.03 (<0.001) | 0.09 (<0.001) |
+| native f64 add (Mop/s) | 0.52 (0.00667) | 0.36 (0.00562) | 1.62 (0.0203) | 1.57 (0.0196) | 0.66 (0.00825) | 3.26 (0.0204) |
+| native f64 mul (Mop/s) | 0.6 (0.00769) | 0.45 (0.00703) | 0.81 (0.0101) | 0.83 (0.0104) | 0.35 (0.00437) | 0.93 (0.00581) |
+| native f64 div (Mop/s) | 0.43 (0.00551) | 0.33 (0.00516) | 0.16 (0.002) | 0.18 (0.00225) | 0.21 (0.00262) | 0.25 (0.00156) |
+| native f64 sqrt (Mop/s) | 0.16 (0.00205) | 0.12 (0.00187) | 0.16 (0.002) | 0.16 (0.002) | 0.13 (0.00163) | 0.04 (<0.001) |
+| native f64 sin (Mop/s) | 0.02 (<0.001) | 0.01 (<0.001) | 0.03 (<0.001) | 0.03 (<0.001) | 0.02 (<0.001) | 0.05 (<0.001) |
+| native RAM write (MiB/s) | 129.9 (1.67) | 86.2 (1.35) | 235.3 (2.94) | 234.8 (2.94) | 149.9 (1.87) | 296.1 (1.85) |
+| native RAM read (MiB/s) | 117.7 (1.51) | 76.4 (1.19) | 63.9 (0.799) | 83.6 (1.04) | 121.1 (1.51) | 172.7 (1.08) |
+| native RAM copy (MiB/s) | 75.9 (0.973) | 58.0 (0.906) | 118.7 (1.48) | 118.4 (1.48) | 108.4 (1.35) | 182 (1.14) |
+| native flash read, cached (MiB/s) | 60.9 (0.781) | 62.1 (0.97) | 51.8 (0.647) | 83.1 (1.04) | 9.9 (0.124) | 45.1 (0.282) |
+| native GPIO toggle, esp-hal (M/s) | 7.61 (0.0976) | 8.03 (0.125) | 3.62 (0.0452) | 3.18 (0.0398) | 5.38 (0.0673) | 2.28 (0.0142) |
+| native GPIO toggle, register (M/s) | 7.61 (0.0976) | 14.46 (0.226) | 9.7 (0.121) | 10.16 (0.127) | 11.64 (0.146) | 4.98 (0.0311) |
+| native GPIO read, register (M/s) | 6.37 (0.0817) | 12.05 (0.188) | 7.44 (0.093) | 5.12 (0.064) | 12.31 (0.154) | 7.41 (0.0463) |
+| Python for loop (k/s) | 11.3 (0.145) | 7.6 (0.119) | 11.5 (0.144) | 13.3 (0.166) | 13.1 (0.164) | 3.8 (0.0238) |
+| Python int math (x*3+i)%k (k/s) | 7.6 (0.0974) | 5.2 (0.0813) | 8.1 (0.101) | 9.2 (0.115) | 9.1 (0.114) | 2.2 (0.0138) |
+| Python float math y*a+b (k/s) | 8.4 (0.108) | 5.8 (0.0906) | 8.7 (0.109) | 9.9 (0.124) | 9.5 (0.119) | 2.5 (0.0156) |
+| Python function call (k/s) | 4.8 (0.0615) | 3.3 (0.0516) | 4.9 (0.0613) | 5.6 (0.07) | 5.7 (0.0713) | 1.2 (0.0075) |
+| Python list append (k/s) | 7.0 (0.0897) | 5.0 (0.0781) | 6.5 (0.0813) | 8.1 (0.101) | 8.1 (0.101) | 1.7 (0.0106) |
+| Python dict set (k/s) | 4.4 (0.0564) | 3.0 (0.0469) | 4.1 (0.0512) | 4.6 (0.0575) | 4.1 (0.0512) | 1.6 (0.01) |
+| Python str format (k/s) | 4.1 (0.0526) | 2.8 (0.0437) | 2.4 (0.03) | 5.2 (0.065) | 2.3 (0.0287) | 1 (0.00625) |
+| Python pin_write (k/s) | 3.7 (0.0474) | 2.6 (0.0406) | 2.9 (0.0362) | 3.6 (0.045) | 3.5 (0.0437) | 1 (0.00625) |
+| Python Pin.value (k/s) | 1.1 (0.0141) | 0.8 (0.0125) | 0.9 (0.0112) | 1.1 (0.0138) | 0.9 (0.0112) | 0.3 (0.00187) |
 
 What the numbers say:
 
@@ -1540,7 +1700,12 @@ What the numbers say:
 * RAM writes: the ESP32 and the S3 are fastest (235 MiB/s at 80 MHz); flash reads through the cache are slowest on
   the C3 (9.9 MiB/s).
 * f32 `sqrt` and `sin` run in software everywhere (`libm`; the FPUs' square root instruction isn't used), and doubles
-  are software on all five (single-precision or no FPU).
+  are software on all six (single-precision or no FPU).
+* The ESP8266 adds integers as fast per MHz as the others (0.664), at twice their clock, but has no FPU (f32 add 3.9
+  M/s) and no divider (i32 div 1.0 M/s); its RAM is the fastest of all (296 MiB/s writes). Python runs 3-4 times
+  slower than on the 80 MHz ESP32 boards (for loops 3.8 k/s, 0.024 per MHz): the interpreter runs from flash
+  through a 16 KB cache (the ESP32 keeps its hot loop in IRAM, which the ESP8266 hasn't room for), so most of a
+  loop pass is cache misses.
 
 #### ESP32-S3 and ESP32-C3 (`CHIP=esp32s3`, `CHIP=esp32c3`)
 
@@ -2331,7 +2496,7 @@ Python heap size:  32 KiB
 Python heap free:  15 KiB
 Wi-Fi heap size:   72 KiB
 Wi-Fi heap free:   72 KiB
-MAC address:       34:b7:da:f8:c7:dc
+MAC address:       xx:xx:xx:xx:xx:xx
 Board:             ESP32-C3 Super Mini (or another ESP32-C3)
 Firmware:          0.1.0
 Build:             full wifi
@@ -2739,7 +2904,7 @@ Chip type:         esp32 (revision v1.1)
 Crystal frequency: 40 MHz
 Flash size:        16MB
 Features:          WiFi, BT, Dual Core, 240MHz, VRef calibration in efuse, Coding Scheme None
-MAC address:       f8:b3:b7:a1:7f:8c
+MAC address:       xx:xx:xx:xx:xx:xx
 App/part. size:    83,344/16,384,000 bytes, 0.51%
 [00:00:02] [========================================]       2/2       0x10000  Verifying... OK!                                                                                       [2026-11-22T12:53:40Z INFO ] Flashing has completed!
 Commands:
@@ -2823,7 +2988,7 @@ help() lists functions. Ctrl-C stops a script, Ctrl-D soft resets, Ctrl-E pastes
 ## Hardware regression tests
 
 [`tests/hardware/`](tests/hardware) tests every feature on every connected board: the ESP32 (TTGO T-Display), the
-ESP32-S3 and ESP32-C3, the XIAO MG24 and the nRF52840. One command finds the boards by their USB IDs, asks each what
+ESP32-S3 and ESP32-C3, the XIAO MG24, the nRF52840 and the ESP8266 (NodeMCU V3). One command finds the boards by their USB IDs, asks each what
 it is (`#@version`: chip, build features, float size, commit), optionally reflashes it with its own build options, runs
 the tests and writes a report:
 
@@ -2860,11 +3025,13 @@ Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
 | ESP32-C3 Super Mini | `wifi` | 67 | 0 | 7 | 55 s |
 | XIAO MG24 (Sense) | default | 72 | 0 | 5 | 55 s |
 | nice!nano (nRF52840) | default | 50 | 0 | 18 | 51 s |
+| NodeMCU V3 (ESP8266) | default | 65 | 0 | 9 | 64 s |
 
 The skips are what a build doesn't have: the loopbacks without a jumper (only the MG24 routes TX and RX to one pin),
 the other boards' modules (`display`, `vga`, `mic`, `imu`, Wi-Fi), 64-bit floats on the Arm boards, and on the
-nRF52840 its ADC, PWM, I2C, timers and file system (not written yet). With `--destructive`, the watchdog reset passed
-on the TTGO, the S3 and the MG24 (the nRF52840 has no watchdog yet: a SKIP). What the suite found on its first runs:
+nRF52840 its ADC, PWM, I2C, timers and file system (not written yet), on the ESP8266 the pull-down (GPIO0-15 have
+none). With `--destructive`, the watchdog reset passed on the TTGO, the S3, the MG24 and the ESP8266 (the nRF52840 has
+no watchdog yet: a SKIP). The ESP8266's row was measured later the same day, when that board was added. What the suite found on its first runs:
 
 * `vga.deinit()` left the pins routed to I2S: `Pin(25)` then read back 0 whatever was written. It now gives them back
   as plain GPIO.
@@ -2873,6 +3040,8 @@ on the TTGO, the S3 and the MG24 (the nRF52840 has no watchdog yet: a SKIP). Wha
   plugged in, on older firmware; a reset over USB-JTAG brought it back, a later plug-in didn't repeat it.
 * On the ESP32-C3 Super Mini, GPIO2 (a strapping pin) is held high on the board: its pull-down reads 1. The tests
   use GPIO4, 5 and 10 there.
+* On the ESP8266, a sleep that timer callbacks interrupted resumed with the time left before them: a 10 ms timer
+  fired 69-90 times in `sleep_ms(500)` (40-65 expected). The sleep now ends at its original end.
 * The TTGO build with VGA allows only 4 nested Python calls at the top level (74 KB of stack; a top-level statement
   takes about 43 KB, a call several KB, and creating an object counts twice: the class and `__init__`). Scripts that
   nest deeper get `RecursionError`; the tests are written flat for it.

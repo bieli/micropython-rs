@@ -25,7 +25,10 @@ REPO     := $(abspath ..)
 CACHE    := $(abspath rust/target/cargo-registry)
 APP      := sdk/build/micropython-esp8266.bin
 GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='*' 2>/dev/null)
-DOCKER   := docker run --rm -v "$(REPO)":/workspace -v "$(CACHE)":/home/esp/.cargo/registry \
+# Extra `docker run` options. CI, whose checkout isn't owned by the image's user:
+#   DOCKER_FLAGS="--user root -e RUSTUP_HOME=/home/esp/.rustup -e CARGO_HOME=/home/esp/.cargo"
+DOCKER_FLAGS ?=
+DOCKER   := docker run --rm $(DOCKER_FLAGS) -v "$(REPO)":/workspace -v "$(CACHE)":/home/esp/.cargo/registry \
             -e MPY_GIT_COMMIT="$(GIT_COMMIT)" -w /workspace/micropython-esp8266 $(IMAGE)
 
 .PHONY: all image build flash monitor clean

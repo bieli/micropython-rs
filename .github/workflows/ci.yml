@@ -188,6 +188,42 @@ jobs:
           python3 tools/fw_report.py target/${{ matrix.target || format('xtensa-{0}-none-elf', matrix.chip || 'esp32') }}/release/micropython-esp32 \
             --min-stack-kb ${{ matrix.min_stack || 128 }} --max-frame-kb 32 --markdown | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The ESP8266 firmware (NodeMCU V3): a Rust static library in an
+  # ESP8266_RTOS_SDK app, both built in micropython-esp8266/docker's image
+  # (the Rust ESP toolchain, LX106 GCC, the SDK): the regular build and the
+  # experimental Wi-Fi one, with their memory use
+  esp8266:
+    name: ESP8266 firmware (NodeMCU V3), regular and Wi-Fi builds
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Check formatting
+        run: rustfmt --edition 2021 --check micropython-esp8266/rust/src/*.rs micropython-esp8266/rust/build.rs
+
+      - name: Build the Docker image (toolchains and the SDK)
+        working-directory: micropython-esp8266
+        run: make image
+
+      - name: Build the firmware (regular, then FEATURES=wifi)
+        working-directory: micropython-esp8266
+        shell: bash
+        run: |
+          FLAGS="--user root -e RUSTUP_HOME=/home/esp/.rustup -e CARGO_HOME=/home/esp/.cargo"
+          size() {
+            docker run --rm -v "$PWD/..":/workspace micropython-rs/esp8266-build:v1 \
+              xtensa-lx106-elf-size -A /workspace/micropython-esp8266/sdk/build/micropython-esp8266.elf \
+              | grep -E "^\.(iram0\.text|iram0\.bss|dram0\.data|dram0\.bss|flash\.text|flash\.rodata) "
+          }
+          make build DOCKER_FLAGS="$FLAGS"
+          echo "### ESP8266 regular build" >> "$GITHUB_STEP_SUMMARY"
+          size | tee -a "$GITHUB_STEP_SUMMARY"
+          make build FEATURES=wifi DOCKER_FLAGS="$FLAGS"
+          echo "### ESP8266 FEATURES=wifi build" >> "$GITHUB_STEP_SUMMARY"
+          size | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Random scripts through the whole interpreter (fuzz/fuzz_targets/eval.rs):
   # no panic, hang or native stack overflow in 5 minutes
   fuzz:
