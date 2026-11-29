@@ -11,3 +11,10 @@ CONFIG_LOG_DEFAULT_LEVEL_WARN=y
 # The partition table with the files' partition (partitions.csv)
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# RAM for Wi-Fi (the `wifi` feature) and the interpreter: WPA3 off (its
+# task stack is 5 KB instead of 2), the radio's settings in RAM, not NVS,
+# 4 sockets, and a smaller esp_timer task (nothing here uses its callbacks)
+# CONFIG_ESP8266_WIFI_ENABLE_WPA3_SAE is not set
+# CONFIG_ESP8266_WIFI_NVS_ENABLED is not set
+CONFIG_LWIP_MAX_SOCKETS=4
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2048

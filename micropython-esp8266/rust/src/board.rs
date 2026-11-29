@@ -45,7 +45,33 @@ const ADC_FULL_MV: i64 = 1000;
 const TIMER_EVENT: i64 = 100;
 const TIMERS: usize = 5;
 
-const FUNCTIONS: &[HwFn] = &[
+/// The board's functions, and with the `wifi` feature the wifi_* ones.
+#[cfg(not(feature = "wifi"))]
+const FUNCTIONS: &[HwFn] = BOARD_FUNCTIONS;
+#[cfg(feature = "wifi")]
+const FUNCTIONS: &[HwFn] = &concat::<{ BOARD_FUNCTIONS.len() + crate::wifi::FUNCTIONS.len() }>(
+    BOARD_FUNCTIONS,
+    crate::wifi::FUNCTIONS,
+);
+
+/// `a` then `b`, as one array (for a table built from two at compile time).
+#[cfg(feature = "wifi")]
+const fn concat<const N: usize>(a: &[HwFn], b: &[HwFn]) -> [HwFn; N] {
+    let mut out = [a[0]; N];
+    let mut i = 0;
+    while i < a.len() {
+        out[i] = a[i];
+        i += 1;
+    }
+    let mut j = 0;
+    while j < b.len() {
+        out[a.len() + j] = b[j];
+        j += 1;
+    }
+    out
+}
+
+const BOARD_FUNCTIONS: &[HwFn] = &[
     HwFn::new("sleep_ms", "ms", "Wait ms milliseconds"),
     HwFn::new("sleep_us", "us", "Wait us microseconds"),
     HwFn::new("delay_ms", "ms", "Same as sleep_ms"),
@@ -240,7 +266,9 @@ const CONSTANTS: &[(&str, i64)] = &[
 ];
 
 /// Python modules built into the firmware: micropython-esp32's `machine`
-/// and `time`, on the same functions.
+/// and `time`, on the same functions. The experimental Wi-Fi build has only
+/// `time`: importing `machine` (or `network`) needs more stack than it has.
+#[cfg(not(feature = "wifi"))]
 pub static FROZEN_MODULES: &[(&str, &str)] = &[
     (
         "machine",
@@ -251,6 +279,11 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
         include_str!("../../../micropython-esp32/modules/time.py"),
     ),
 ];
+#[cfg(feature = "wifi")]
+pub static FROZEN_MODULES: &[(&str, &str)] = &[(
+    "time",
+    include_str!("../../../micropython-esp32/modules/time.py"),
+)];
 
 /// The longest frozen module's text (in flash): `bench`'s flash read test.
 pub fn frozen_text() -> &'static str {
@@ -396,6 +429,10 @@ fn timer_slot(id: i64) -> Result<usize, Error> {
 
 impl HardwareBridge for Board {
     fn call_args(&mut self, name: &str, args: &[Arg<'_>]) -> Result<Option<i64>, Error> {
+        #[cfg(feature = "wifi")]
+        if let Some(r) = crate::wifi::call_args(name, args) {
+            return r;
+        }
         let int = |i: usize| args[i].int();
         match name {
             "sleep_ms" | "delay_ms" => self.sleep_ms(int(0)?).map(|()| None),
@@ -616,6 +653,10 @@ impl HardwareBridge for Board {
     }
 
     fn call_bytes(&mut self, name: &str, args: &[Arg<'_>], out: &mut [u8]) -> Result<usize, Error> {
+        #[cfg(feature = "wifi")]
+        if let Some(r) = crate::wifi::call_bytes(name, out) {
+            return r;
+        }
         let int = |i: usize| args[i].int();
         match name {
             "unique_id" => {
@@ -679,6 +720,12 @@ impl HardwareBridge for Board {
         args: &[Arg<'_>],
         out: &mut Returns<'_>,
     ) -> Result<(), Error> {
+        #[cfg(feature = "wifi")]
+        if module.is_none() {
+            if let Some(r) = crate::wifi::call_values(name, out) {
+                return r;
+            }
+        }
         match (module, name) {
             (None, "cpu_info") => cpu_info(out),
             (Some("utime"), "gmtime" | "localtime") => {

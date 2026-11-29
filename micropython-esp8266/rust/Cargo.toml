@@ -24,6 +24,8 @@ full = ["micropython-rs/full"]
 medium = ["micropython-rs/medium"]
 minimal = ["micropython-rs/minimal"]
 float32 = ["micropython-rs/float32"]
+# Wi-Fi: network.WLAN (station and access point) and ntptime, over the SDK
+wifi = []
 
 [profile.release]
 opt-level = "s"

@@ -116,6 +116,8 @@ def flash_command(info):
             parts.append("LEVEL=" + info["level"])
         if info.get("float") == "32":
             parts.append("FLOAT=32")
+        if info.get("features"):
+            parts.append("FEATURES=" + info["features"])
         return " ".join(parts)
     if info.get("chip") in ("mg24", "nrf52840"):
         # Its Makefile: 32-bit floats by default (the FPU is single precision)

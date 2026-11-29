@@ -329,8 +329,7 @@ int mp_uart1_init(int baud) {
     };
     if (uart_param_config(UART_NUM_1, &c) != ESP_OK) return ERR_IO;
     if (!uart1_ready) {
-        // (a TX buffer, as for UART0: see main.c)
-        if (uart_driver_install(UART_NUM_1, 256, 512, 0, NULL, 0) != ESP_OK) return ERR_IO;
+        if (uart_driver_install(UART_NUM_1, 256, 0, 0, NULL, 0) != ESP_OK) return ERR_IO;
         uart1_ready = 1;
     }
     return 0;

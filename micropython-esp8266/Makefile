@@ -7,6 +7,7 @@
 #   make flash                 # build, flash over the CH340 (PORT=/dev/ttyUSB0)
 #   make flash LEVEL=medium    # the interpreter's level: full (default), medium, minimal
 #   make flash FLOAT=32        # 32-bit floats (64-bit by default: no FPU, software either way)
+#   make flash FEATURES=wifi   # Wi-Fi (network, ntptime): a smaller stack, fewer nested calls
 #   make build | monitor | clean
 #
 # Needs: Docker, esptool (pip install esptool), pyserial.
@@ -16,8 +17,9 @@ PORT     ?= /dev/ttyUSB0
 BAUD     ?= 460800
 LEVEL    ?= full
 FLOAT    ?= 64
+FEATURES ?=
 comma    := ,
-FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)
+FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)$(if $(FEATURES),$(comma)$(FEATURES))
 # The repository (the Rust crate's path dependencies live there)
 REPO     := $(abspath ..)
 CACHE    := $(abspath rust/target/cargo-registry)

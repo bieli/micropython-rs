@@ -25,10 +25,11 @@
 #include "esp_heap_caps.h"
 #include "esp_task_wdt.h"
 
-// The interpreter's stack, in bytes (FreeRTOS takes bytes on this port)
-#define MPY_STACK (52 * 1024)
-// The interpreter's object heap, in IRAM (see mpy_task)
-#define MPY_HEAP (20 * 1024)
+// The interpreter's stack and object heap in bytes (FreeRTOS takes bytes
+// on this port), from the Rust side: they depend on its features (Wi-Fi)
+extern const unsigned MPY_STACK_BYTES, MPY_HEAP_BYTES;
+#define MPY_STACK MPY_STACK_BYTES
+#define MPY_HEAP MPY_HEAP_BYTES
 
 void rust_main(unsigned stack_bytes, unsigned char *heap, unsigned heap_bytes);
 void rust_rx(const unsigned char *data, int len);
@@ -74,7 +75,9 @@ static void rx_task(void *arg) {
 // code (the only region with MALLOC_CAP_EXEC): the SDK's LoadStoreError
 // handler completes byte and 16-bit loads and stores there, slower, which
 // leaves the byte-accessible DRAM to the stack and to Wi-Fi
-static void mpy_task(void *heap) { rust_main(MPY_STACK, heap, heap ? MPY_HEAP : 0); }
+static unsigned heap_bytes;
+
+static void mpy_task(void *heap) { rust_main(MPY_STACK, heap, heap ? heap_bytes : 0); }
 
 void app_main(void) {
     mp_reset_cause_init();
@@ -89,12 +92,19 @@ void app_main(void) {
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
     };
     uart_param_config(UART_NUM_0, &uart);
-    // With a TX buffer: without one, this driver sent its last FIFO fill
-    // again and again after some writes (the banner's last 27 bytes, for
-    // good, at the line's full speed)
-    uart_driver_install(UART_NUM_0, 1024, 512, 0, NULL, 0);
-    xTaskCreate(rx_task, "mpy_rx", 1536, NULL, 6, NULL);
-    void *heap = heap_caps_malloc(MPY_HEAP, MALLOC_CAP_EXEC);
+    // A small RX buffer: the reader task moves the bytes on to the Rust
+    // side's 1 KB ring at once; no TX buffer: writes wait for the FIFO
+    uart_driver_install(UART_NUM_0, 256, 0, 0, NULL, 0);
+    xTaskCreate(rx_task, "mpy_rx", 1280, NULL, 6, NULL);
+    // As much of the IRAM as is left (it depends on the build: Wi-Fi's code
+    // takes some), up to MPY_HEAP, less a little for the allocator
+    unsigned iram = heap_caps_get_free_size(MALLOC_CAP_EXEC);
+    heap_bytes = iram > 512 ? (iram - 256) & ~7u : 0;
+    if (heap_bytes > MPY_HEAP) heap_bytes = MPY_HEAP;
+    void *heap = NULL;
+    while (heap_bytes >= 4096 && !(heap = heap_caps_malloc(heap_bytes, MALLOC_CAP_EXEC))) {
+        heap_bytes -= 512;
+    }
     if (!heap) {
         printf("micropython-rs: no IRAM for the object heap\n");
     }

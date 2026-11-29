@@ -10,6 +10,8 @@ mod board;
 mod console;
 mod storage;
 pub mod sys;
+#[cfg(feature = "wifi")]
+mod wifi;
 
 use core::fmt::Write;
 use core::mem::MaybeUninit;
@@ -29,13 +31,44 @@ pub const COMMIT: &str = env!("MPY_GIT_COMMIT");
 // on its task's stack, which takes most of the DRAM: every Python call costs
 // 4-6 KB of it. The object heap is in IRAM (sdk/main/main.c), these in DRAM.
 
-/// The source text of the REPL's lines and of pasted or raw-REPL scripts.
-const ARENA_SIZE: usize = 6 * 1024;
-const MODULE_MEMORY_SIZE: usize = 4 * 1024;
-const STMT_CACHE_SLOTS: usize = 8;
-/// `def` functions and lambdas alive at once (112 bytes each): `import
-/// machine` and `import time` take 54.
-const FUNC_SLOTS: usize = 80;
+/// The interpreter's stack and object heap, in bytes, for the SDK side
+/// (sdk/main/main.c creates the task and allocates the heap in IRAM, as
+/// much of it as the build leaves, up to this).
+#[no_mangle]
+pub static MPY_STACK_BYTES: u32 = mem::STACK;
+#[no_mangle]
+pub static MPY_HEAP_BYTES: u32 = 20 * 1024;
+
+/// The regular build: four nested Python calls, `import machine` and files.
+#[cfg(not(feature = "wifi"))]
+mod mem {
+    pub const STACK: u32 = 52 * 1024;
+    /// The source text of the REPL's lines and of pasted or raw-REPL scripts.
+    pub const ARENA: usize = 6 * 1024;
+    pub const MODULES: usize = 4 * 1024;
+    pub const STMT_CACHE_SLOTS: usize = 8;
+    /// `def` functions and lambdas alive at once (116 bytes each): `import
+    /// machine` and `import time` take 54.
+    pub const FUNC_SLOTS: usize = 80;
+}
+
+/// The experimental Wi-Fi build: the radio and lwIP take about 31 KB of the
+/// 96 KB of DRAM while starting (28 KB connected), so the interpreter gets
+/// a 32 KB stack (top-level code; importing `machine` or `network` needs
+/// about 33 KB, so they aren't built in) and small tables.
+#[cfg(feature = "wifi")]
+mod mem {
+    pub const STACK: u32 = 32 * 1024;
+    pub const ARENA: usize = 2 * 1024;
+    pub const MODULES: usize = 1024;
+    pub const STMT_CACHE_SLOTS: usize = 2;
+    pub const FUNC_SLOTS: usize = 16;
+}
+
+const ARENA_SIZE: usize = mem::ARENA;
+const MODULE_MEMORY_SIZE: usize = mem::MODULES;
+const STMT_CACHE_SLOTS: usize = mem::STMT_CACHE_SLOTS;
+const FUNC_SLOTS: usize = mem::FUNC_SLOTS;
 
 static mut ARENA: [u8; ARENA_SIZE] = [0; ARENA_SIZE];
 static mut MODULES: [u8; MODULE_MEMORY_SIZE] = [0; MODULE_MEMORY_SIZE];
@@ -89,10 +122,12 @@ impl Port for Esp8266Port {
             "full"
         };
         let float = if cfg!(feature = "float32") { 32 } else { 64 };
+        let features = if cfg!(feature = "wifi") { "wifi" } else { "" };
         write!(
             out,
-            "chip=esp8266 level={} features= float={} mhz={}",
+            "chip=esp8266 level={} features={} float={} mhz={}",
             level,
+            features,
             float,
             sys::cpu_mhz()
         )
