@@ -1,0 +1,24 @@
+[package]
+name = "micropython-esp8266"
+version = "0.1.0"
+edition = "2021"
+authors = ["Marcin Bielak <marcin.bieli+github+micropython-rs@gmail.com>"]
+license = "Apache-2.0"
+description = "micropython-rs firmware for the ESP8266 (NodeMCU V3): a Rust library inside an ESP8266_RTOS_SDK app"
+
+# A static library: the SDK's app (sdk/) links it and calls rust_main()
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = true
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"

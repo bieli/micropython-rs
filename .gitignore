@@ -26,3 +26,10 @@ rustc-ice-*.txt
 # Hardware regression reports (tests/hardware/run.sh)
 tests/hardware/reports/
 tests/hardware/__pycache__/
+
+# ESP8266 build outputs (micropython-esp8266/Makefile): the SDK's build and
+# generated config, the Rust target
+micropython-esp8266/sdk/build/
+micropython-esp8266/sdk/sdkconfig
+micropython-esp8266/sdk/sdkconfig.old
+micropython-esp8266/rust/target/

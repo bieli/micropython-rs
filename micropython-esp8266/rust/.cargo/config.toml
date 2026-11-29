@@ -1,0 +1,6 @@
+[build]
+target = "xtensa-esp8266-none-elf"
+
+[unstable]
+# core only: memcpy and friends come from the SDK's C library
+build-std = ["core"]

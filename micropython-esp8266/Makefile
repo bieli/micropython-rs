@@ -1,0 +1,48 @@
+# micropython-rs firmware for the ESP8266 (NodeMCU V3): a Rust library
+# (rust/) linked into an ESP8266_RTOS_SDK app (sdk/), built inside Docker
+# (docker/Dockerfile: the Rust ESP toolchain, LX106 GCC, the SDK), flashed
+# with esptool.py (espflash no longer supports the ESP8266).
+#
+#   make image                 # build the Docker image once (about 3.7 GB)
+#   make flash                 # build, flash over the CH340 (PORT=/dev/ttyUSB0)
+#   make build | monitor | clean
+#
+# Needs: Docker, esptool (pip install esptool), pyserial.
+
+IMAGE    := micropython-rs/esp8266-build:v1
+PORT     ?= /dev/ttyUSB0
+BAUD     ?= 460800
+# The repository (the Rust crate's path dependencies live there)
+REPO     := $(abspath ..)
+CACHE    := $(abspath rust/target/cargo-registry)
+APP      := sdk/build/micropython-esp8266.bin
+GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='*' 2>/dev/null)
+DOCKER   := docker run --rm -v "$(REPO)":/workspace -v "$(CACHE)":/home/esp/.cargo/registry \
+            -e MPY_GIT_COMMIT="$(GIT_COMMIT)" -w /workspace/micropython-esp8266 $(IMAGE)
+
+.PHONY: all image build flash monitor clean
+
+all: flash
+
+image:
+	docker build -t $(IMAGE) docker/
+
+# The Rust library first, then the SDK app links it (defconfig once:
+# sdkconfig from sdkconfig.defaults)
+build:
+	mkdir -p $(CACHE)
+	$(DOCKER) bash -c "source /home/esp/export-esp.sh && cd rust && cargo build --release \
+		&& cd ../sdk && { [ -f sdkconfig ] || make defconfig > /dev/null; } && make -j8"
+
+flash: build
+	python3 -m esptool --chip esp8266 --port $(PORT) --baud $(BAUD) write_flash -z \
+		--flash_mode dio --flash_freq 40m --flash_size 4MB \
+		0x0 sdk/build/bootloader/bootloader.bin \
+		0x8000 sdk/build/partitions_singleapp.bin \
+		0x10000 $(APP)
+
+monitor:
+	python3 -m serial.tools.miniterm --raw $(PORT) 115200
+
+clean:
+	rm -rf rust/target/xtensa-esp8266-none-elf sdk/build sdk/sdkconfig sdk/sdkconfig.old

@@ -1,0 +1,4 @@
+# Espressif's Rust fork (in the Docker image): its LLVM has the ESP8266's
+# Xtensa LX106 (xtensa-esp8266-none-elf, built with -Zbuild-std)
+[toolchain]
+channel = "esp"
