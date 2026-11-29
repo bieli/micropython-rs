@@ -1,30 +1,99 @@
-// The ESP8266_RTOS_SDK side of micropython-rs: starts the Rust code in a
-// FreeRTOS task and gives it the hardware as small C functions (mp_*), so
-// the Rust side needs no bindings to the SDK's headers.
+// The ESP8266_RTOS_SDK side of micropython-rs: starts the interpreter (Rust,
+// rust_main) in a FreeRTOS task and gives it the hardware as small C
+// functions (mp_*), so the Rust side needs no bindings to the SDK's headers.
+//
+// The console is UART0 (the NodeMCU's CH340, 115200 8N1): a reader task
+// hands every received byte to Rust (rust_rx), which keeps them in a ring
+// and turns Ctrl-C into a stop request while a script runs.
+//
+// The interpreter's task runs just above the idle priority, so a script has
+// the CPU to itself (sharing it with the idle task tick by tick, whose hook
+// also sleeps until the next tick, made it 1.5 times slower). The SDK feeds
+// the watchdog from the idle task, which a busy script starves: the reader
+// task feeds it instead (every 20 ms), as MicroPython's VM does on this chip;
+// Ctrl-C stops a script that never ends. The reader and, later, Wi-Fi run
+// above the interpreter.
 #include <stdio.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "driver/uart.h"
 #include "esp_system.h"
+#include "esp_timer.h"
+#include "esp_clk.h"
+#include "esp_heap_caps.h"
+#include "esp_task_wdt.h"
 
-void rust_main(void);
+// The interpreter's stack, in bytes (FreeRTOS takes bytes on this port)
+#define MPY_STACK (52 * 1024)
+// The interpreter's object heap, in IRAM (see mpy_task)
+#define MPY_HEAP (20 * 1024)
+
+void rust_main(unsigned stack_bytes, unsigned char *heap, unsigned heap_bytes);
+void rust_rx(const unsigned char *data, int len);
 
 // The NodeMCU's blue LED: GPIO2, lit when low
 void mp_led(int on) { gpio_set_level(GPIO_NUM_2, on ? 0 : 1); }
 
-void mp_delay_ms(unsigned ms) { vTaskDelay(ms / portTICK_PERIOD_MS ? ms / portTICK_PERIOD_MS : 1); }
-
-void mp_write(const char *data, size_t len) {
-    fwrite(data, 1, len, stdout);
-    fflush(stdout);
+// Sleeps at least `ms` (a tick is 10 ms; shorter: one tick)
+void mp_delay_ms(unsigned ms) {
+    TickType_t ticks = ms / portTICK_PERIOD_MS;
+    vTaskDelay(ticks ? ticks : 1);
 }
 
-static void rust_task(void *arg) { rust_main(); }
+void mp_write(const char *data, size_t len) { uart_write_bytes(UART_NUM_0, data, len); }
+
+long long mp_ticks_us(void) { return esp_timer_get_time(); }
+
+void mp_restart(void) { esp_restart(); }
+
+// Free byte-accessible RAM (DRAM): the IRAM's 32-bit-only rest isn't usable
+// for most of what the SDK allocates
+unsigned mp_free_heap(void) { return heap_caps_get_free_size(MALLOC_CAP_8BIT); }
+
+// The fewest bytes the calling task's stack has had free
+unsigned mp_stack_low_water(void) { return uxTaskGetStackHighWaterMark(NULL); }
+
+unsigned mp_cpu_mhz(void) { return esp_clk_cpu_freq() / 1000000; }
+
+static void rx_task(void *arg) {
+    uint8_t buf[64];
+    for (;;) {
+        esp_task_wdt_reset();
+        int n = uart_read_bytes(UART_NUM_0, buf, sizeof buf, 20 / portTICK_PERIOD_MS);
+        if (n > 0) {
+            rust_rx(buf, n);
+        }
+    }
+}
+
+// The object heap lives in IRAM, the 32-bit-only memory left over from the
+// code (the only region with MALLOC_CAP_EXEC): the SDK's LoadStoreError
+// handler completes byte and 16-bit loads and stores there, slower, which
+// leaves the byte-accessible DRAM to the stack and to Wi-Fi
+static void mpy_task(void *heap) { rust_main(MPY_STACK, heap, heap ? MPY_HEAP : 0); }
 
 void app_main(void) {
     gpio_config_t led = {.pin_bit_mask = 1ULL << GPIO_NUM_2, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&led);
-    printf("micropython-rs ESP8266: free heap %u bytes\n", esp_get_free_heap_size());
-    xTaskCreate(rust_task, "micropython", 4096, NULL, 5, NULL);
+    mp_led(0);
+    uart_config_t uart = {
+        .baud_rate = 115200,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+    };
+    uart_param_config(UART_NUM_0, &uart);
+    uart_driver_install(UART_NUM_0, 1024, 0, 0, NULL, 0);
+    xTaskCreate(rx_task, "mpy_rx", 1536, NULL, 6, NULL);
+    void *heap = heap_caps_malloc(MPY_HEAP, MALLOC_CAP_EXEC);
+    if (!heap) {
+        printf("micropython-rs: no IRAM for the object heap\n");
+    }
+    if (xTaskCreate(mpy_task, "micropython", MPY_STACK, heap, tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+        printf("micropython-rs: no RAM for the interpreter's %u-byte stack (%u free)\n", MPY_STACK,
+               heap_caps_get_free_size(MALLOC_CAP_8BIT));
+    }
 }

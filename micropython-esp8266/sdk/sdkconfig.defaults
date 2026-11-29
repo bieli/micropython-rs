@@ -1,5 +1,8 @@
-# NodeMCU V3: 4 MB flash in DIO mode, the CPU at 160 MHz
+# NodeMCU V3: 4 MB flash in QIO mode at 80 MHz (the code runs from flash
+# through a 16 KB cache: misses cost half or less than in DIO at 40 MHz),
+# the CPU at 160 MHz
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
-CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_ESP8266_DEFAULT_CPU_FREQ_160=y
 CONFIG_CONSOLE_UART_BAUDRATE=115200

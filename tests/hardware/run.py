@@ -50,7 +50,7 @@ import host_tests  # noqa: E402
 # USB IDs of the boards' consoles
 USB_IDS = {
     "1a86:55d4": "ESP32 + CH9102 (TTGO T-Display)",
-    "1a86:7523": "ESP32 + CH340",
+    "1a86:7523": "CH340 (ESP32, or the ESP8266 NodeMCU)",
     "10c4:ea60": "ESP32 + CP210x",
     "303a:1001": "ESP32-S3/C3 USB-Serial/JTAG",
     "2886:0062": "Seeed XIAO MG24 (SAMD11 CMSIS-DAP)",
@@ -74,6 +74,8 @@ CHIPS = {
     "esp32c3": dict(pins=[4, 5, 10], adc=[0, 1, 3], bad_pin=12, loopback=False),
     "mg24": dict(pins=[33, 34, 35, 38], adc=[33, 34, 35], bad_pin=1, loopback=True),
     "nrf52840": dict(pins=[8, 6, 17, 20], adc=[2, 29, 31], bad_pin=18, loopback=False),
+    # NodeMCU D1, D2, D5, D6, D7; A0; GPIO6 is the flash's clock
+    "esp8266": dict(pins=[5, 4, 14, 12, 13], adc=[0], bad_pin=6, loopback=False),
 }
 
 # Conformance scripts and what they need from the build
@@ -190,7 +192,7 @@ def flash(port, info, log):
     """Reflashes the board with the firmware of its kind and build options."""
     folder = os.path.join(REPO, mpy.firmware_dir(info))
     cmd = mpy.flash_command(info)
-    if info.get("chip", "").startswith("esp32"):
+    if info.get("chip", "").startswith(("esp32", "esp8266")):
         cmd += " PORT=" + port
     log("  flashing: (cd %s && %s)" % (os.path.relpath(folder, REPO), cmd))
     r = subprocess.run(cmd, shell=True, cwd=folder, stdin=subprocess.DEVNULL,

@@ -11,6 +11,18 @@ description = "micropython-rs firmware for the ESP8266 (NodeMCU V3): a Rust libr
 crate-type = ["staticlib"]
 
 [dependencies]
+micropython-rs = { path = "../..", default-features = false }
+# The board-independent REPL, raw REPL and #@ file commands
+micropython-port = { path = "../../micropython-port" }
+
+[features]
+# The interpreter's level: full (default), medium or minimal. No FPU: floats
+# are software either way, so 64-bit (CPython's) by default
+default = ["full"]
+full = ["micropython-rs/full"]
+medium = ["micropython-rs/medium"]
+minimal = ["micropython-rs/minimal"]
+float32 = ["micropython-rs/float32"]
 
 [profile.release]
 opt-level = "s"

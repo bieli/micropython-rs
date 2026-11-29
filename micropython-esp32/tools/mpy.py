@@ -58,7 +58,7 @@ NOT_FIRMWARE = ("tests/", "examples/", "fuzz/", ".github/", "docs/")
 # Each board's own firmware folder; another board's changes don't make this
 # one's firmware old. Its tools/ and scripts/ aren't firmware either. The
 # frozen modules in micropython-esp32/modules/ are built into every board's.
-FIRMWARE_DIRS = ("micropython-esp32", "micropython-mg24", "micropython-nrf52")
+FIRMWARE_DIRS = ("micropython-esp32", "micropython-mg24", "micropython-nrf52", "micropython-esp8266")
 SHARED_MODULES = "micropython-esp32/modules/"
 
 
@@ -98,7 +98,8 @@ def board_version(board):
 def firmware_dir(info):
     """The folder whose Makefile builds the board's firmware."""
     chip = info.get("chip") if info else None
-    return {"mg24": "micropython-mg24", "nrf52840": "micropython-nrf52"}.get(chip, "micropython-esp32")
+    return {"mg24": "micropython-mg24", "nrf52840": "micropython-nrf52",
+            "esp8266": "micropython-esp8266"}.get(chip, "micropython-esp32")
 
 
 def flash_command(info):
@@ -106,7 +107,16 @@ def flash_command(info):
     `firmware_dir`)."""
     if info is None:
         return ("make flash [CHIP=esp32s3|esp32c3] [FEATURES=tft,wifi]  (the options it was built with;\n"
-                "    a XIAO MG24: make flash, from micropython-mg24/; an nRF52840: from micropython-nrf52/)")
+                "    a XIAO MG24: make flash, from micropython-mg24/; an nRF52840: from micropython-nrf52/;\n"
+                "    an ESP8266: from micropython-esp8266/)")
+    if info.get("chip") == "esp8266":
+        # Its Makefile: 64-bit floats by default, the CPU always at 160 MHz
+        parts = ["make flash"]
+        if info.get("level", "full") != "full":
+            parts.append("LEVEL=" + info["level"])
+        if info.get("float") == "32":
+            parts.append("FLOAT=32")
+        return " ".join(parts)
     if info.get("chip") in ("mg24", "nrf52840"):
         # Its Makefile: 32-bit floats by default (the FPU is single precision)
         parts = ["make flash"]

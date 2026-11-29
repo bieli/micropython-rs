@@ -367,6 +367,14 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         Self::from_parts(out, Some(hw))
     }
 
+    // The big arrays' initial values as constants: the struct literal then
+    // copies them from flash straight into the struct. As `[x; N]`
+    // expressions they were built in temporaries first (8.6 KB of stack on
+    // the ESP8266, more than a small stack has room for next to the struct)
+    const NO_VARS: [(&'a str, Value<'a>); MAX_VARS] = [("", Value::None); MAX_VARS];
+    const EMPTY_STACK: [Value<'a>; VALUE_STACK] = [Value::None; VALUE_STACK];
+    const NO_FUNCS: [Option<FuncDef<'a>>; INLINE_FUNCS] = [None; INLINE_FUNCS];
+
     // Out of line: the struct (27 KB on the ESP32 with the full level) is
     // then built directly where the caller keeps it, not in a temporary
     // that's copied over (which takes that much stack again)
@@ -375,7 +383,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         Self {
             out,
             hw,
-            vars: [("", Value::None); MAX_VARS],
+            vars: Self::NO_VARS,
             nvars: 0,
             frame_off: 0,
             global_decls: [""; MAX_GLOBAL_DECLS],
@@ -384,7 +392,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             globals_len: 0,
             call_depth: 0,
             nesting: 0,
-            funcs: FuncTable::Inline([None; INLINE_FUNCS]),
+            funcs: FuncTable::Inline(Self::NO_FUNCS),
             error_line: None,
             memory_error: Value::None,
             main_source: "",
@@ -397,7 +405,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             in_event: false,
             interactive: false,
             heap: Heap::new(&mut []),
-            stack: [Value::None; VALUE_STACK],
+            stack: Self::EMPTY_STACK,
             sp: 0,
             exc: Value::None,
             handling: Value::None,

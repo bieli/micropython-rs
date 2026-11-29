@@ -172,9 +172,14 @@ pub fn run<P: Port, O: Output, H: HardwareBridge, F: Flash>(
             Some(big) => (&mut big.heap[..], Some(&mut big.table[..])),
             None => (&mut heap[..], None),
         };
-        let mut vm = new_interpreter(
-            out,
-            hw,
+        // Built right here: `Interpreter::from_parts` (out of line) writes
+        // the struct straight into `vm`, and the setters change it in place.
+        // Returned from a helper instead, it would be copied into `vm`: its
+        // 15-27 KB twice on the stack while a session starts, which a small
+        // stack (the ESP8266's) must have room for
+        let mut vm = Interpreter::with_hardware(out, hw);
+        configure(
+            &mut vm,
             heap,
             files,
             module_memory,
@@ -214,15 +219,12 @@ pub fn run<P: Port, O: Output, H: HardwareBridge, F: Flash>(
     }
 }
 
-/// A new interpreter for a session. Out of line: building it takes a
-/// temporary copy of its 27 KB, which would otherwise stay in `run`'s frame,
-/// under every script, for good (here it's freed before the session runs).
-/// The REPL then only borrows it, so it isn't moved again.
+/// A new session's interpreter, set up in place. The REPL then only
+/// borrows it, so it isn't moved again.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn new_interpreter<'a, O: Output, H: HardwareBridge, F: Flash>(
-    out: &'a mut O,
-    hw: &'a mut H,
+fn configure<'a, O: Output, H: HardwareBridge, F: Flash>(
+    vm: &mut Interpreter<'a, O, H>,
     heap: &'a mut [u8],
     files: Option<&'a RefCell<FlatFs<F>>>,
     module_memory: &'a mut [u8],
@@ -230,8 +232,7 @@ fn new_interpreter<'a, O: Output, H: HardwareBridge, F: Flash>(
     func_slots: &'a mut [Option<FuncDef<'a>>],
     frozen: &'static [(&'static str, &'static str)],
     stack_floor: usize,
-) -> Interpreter<'a, O, H> {
-    let mut vm = Interpreter::with_hardware(out, hw);
+) {
     vm.set_heap(heap);
     vm.set_stmt_cache(stmt_cache);
     vm.set_func_slots(func_slots);
@@ -244,7 +245,6 @@ fn new_interpreter<'a, O: Output, H: HardwareBridge, F: Flash>(
     vm.set_abort_flag(&ABORT);
     // Deep recursion raises RecursionError instead of overflowing the stack
     vm.set_stack_floor(Some(stack_floor));
-    vm
 }
 
 #[derive(Clone, Copy)]

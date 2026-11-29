@@ -5,6 +5,8 @@
 #
 #   make image                 # build the Docker image once (about 3.7 GB)
 #   make flash                 # build, flash over the CH340 (PORT=/dev/ttyUSB0)
+#   make flash LEVEL=medium    # the interpreter's level: full (default), medium, minimal
+#   make flash FLOAT=32        # 32-bit floats (64-bit by default: no FPU, software either way)
 #   make build | monitor | clean
 #
 # Needs: Docker, esptool (pip install esptool), pyserial.
@@ -12,6 +14,10 @@
 IMAGE    := micropython-rs/esp8266-build:v1
 PORT     ?= /dev/ttyUSB0
 BAUD     ?= 460800
+LEVEL    ?= full
+FLOAT    ?= 64
+comma    := ,
+FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)
 # The repository (the Rust crate's path dependencies live there)
 REPO     := $(abspath ..)
 CACHE    := $(abspath rust/target/cargo-registry)
@@ -27,16 +33,16 @@ all: flash
 image:
 	docker build -t $(IMAGE) docker/
 
-# The Rust library first, then the SDK app links it (defconfig once:
-# sdkconfig from sdkconfig.defaults)
+# The Rust library first, then the SDK app links it (defconfig: sdkconfig
+# from sdkconfig.defaults, again whenever the defaults change)
 build:
 	mkdir -p $(CACHE)
-	$(DOCKER) bash -c "source /home/esp/export-esp.sh && cd rust && cargo build --release \
-		&& cd ../sdk && { [ -f sdkconfig ] || make defconfig > /dev/null; } && make -j8"
+	$(DOCKER) bash -c "source /home/esp/export-esp.sh && cd rust && cargo build --release $(FEATURES_FLAG) \
+		&& cd ../sdk && { [ sdkconfig -nt sdkconfig.defaults ] || { rm -f sdkconfig && make defconfig > /dev/null; }; } && make -j8"
 
 flash: build
 	python3 -m esptool --chip esp8266 --port $(PORT) --baud $(BAUD) write_flash -z \
-		--flash_mode dio --flash_freq 40m --flash_size 4MB \
+		--flash_mode keep --flash_freq keep --flash_size keep \
 		0x0 sdk/build/bootloader/bootloader.bin \
 		0x8000 sdk/build/partitions_singleapp.bin \
 		0x10000 $(APP)
