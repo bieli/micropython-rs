@@ -21,3 +21,19 @@ SECTIONS {
         KEEP(*(.boot2));
     } > BOOT2
 } INSERT BEFORE .text;
+
+/* The interpreter's hot loop (the core library's `iram` functions, in
+ * .rwtext): run from RAM, stored in flash after the read-only data; main.rs
+ * copies it at boot, before any of it runs. Calls between it and the code
+ * in flash (256 MB apart, beyond a Thumb BL) go through the linker's
+ * long-branch thunks. */
+SECTIONS {
+    .ram_text : ALIGN(4)
+    {
+        __sram_text = .;
+        *(.rwtext .rwtext.*);
+        . = ALIGN(4);
+        __eram_text = .;
+    } > RAM AT > FLASH
+    __siram_text = LOADADDR(.ram_text);
+} INSERT BEFORE .data;

@@ -884,6 +884,7 @@ fn cpu_info(reset_cause: i64, out: &mut Returns<'_>) -> Result<(), Error> {
     int(out, "SRAM size", 264 * 1024)?;
     int(out, "PSRAM size", 0)?;
     int(out, "Stack size", crate::stack_size() as i64)?;
+    int(out, "Code in RAM", crate::ram_text_size() as i64)?;
     for key in ["Python heap size", "Python heap free"] {
         out.str(key)?;
         out.none()?;

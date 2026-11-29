@@ -6,6 +6,7 @@
 #   make build | uf2 | clippy | size
 #   make flash LEVEL=medium  # the interpreter's level: full (default), medium, minimal
 #   make flash FLOAT=32      # 32-bit floats (64-bit by default: no FPU, software either way)
+#   make flash RAM_CODE=0    # the interpreter's hot loop from flash (default: from RAM)
 #
 # Needs: rustup target add thumbv6m-none-eabi; picotool (on $PATH, $PICOTOOL
 # or ~/apps/picotool).
@@ -16,8 +17,9 @@ UF2    := target/micropython-rp2040.uf2
 
 LEVEL     ?= full
 FLOAT     ?= 64
+RAM_CODE  ?= 1
 comma     := ,
-FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)
+FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)$(if $(filter 1,$(RAM_CODE)),$(comma)ram-code)
 
 GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='*' 2>/dev/null)
 

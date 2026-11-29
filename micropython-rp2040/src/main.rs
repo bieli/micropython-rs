@@ -273,8 +273,39 @@ static BOOT_SCRIPT: BootScript = BootScript {
     name: "scripts/boot.py",
 };
 
+extern "C" {
+    // memory/memory.x: the hot loop's place in RAM and its copy in flash
+    static mut __sram_text: u32;
+    static __eram_text: u32;
+    static __siram_text: u32;
+}
+
+/// Copies the interpreter's hot loop (.ram_text) from flash to RAM: first
+/// thing at boot, before any of it runs.
+fn load_ram_text() {
+    // SAFETY: the linker's symbols bound the section and its load image; the
+    // words are copied before the code in them is used
+    unsafe {
+        let dst = core::ptr::addr_of_mut!(__sram_text);
+        let end = core::ptr::addr_of!(__eram_text);
+        let src = core::ptr::addr_of!(__siram_text);
+        let words = (end as usize - dst as usize) / 4;
+        for i in 0..words {
+            dst.add(i).write_volatile(src.add(i).read_volatile());
+        }
+    }
+    cortex_m::asm::dsb();
+    cortex_m::asm::isb();
+}
+
+/// The hot loop's size in RAM, bytes (lscpu).
+pub fn ram_text_size() -> usize {
+    core::ptr::addr_of!(__eram_text) as usize - core::ptr::addr_of!(__sram_text) as usize
+}
+
 #[hal::entry]
 fn main() -> ! {
+    load_ram_text();
     stack_guard();
     let mut dp = pac::Peripherals::take().unwrap();
     let mut watchdog = hal::Watchdog::new(dp.WATCHDOG);

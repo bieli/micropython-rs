@@ -12,7 +12,7 @@ cortex-m = "0.7.7"
 cortex-m-rt = "0.7.5"
 # The chip's HAL: clocks, pins, timer, USB, ...; its spinlock-based
 # critical sections (two cores)
-rp2040-hal = { version = "0.12.0", features = ["rt", "critical-section-impl"] }
+rp2040-hal = { version = "0.12.0", features = ["rt", "critical-section-impl", "rom-func-cache"] }
 # The second-stage bootloader in the flash's first 256 bytes: sets up the
 # W25Q080-compatible QSPI flash for execute-in-place
 rp2040-boot2 = "0.3.0"
@@ -29,11 +29,20 @@ libm = "0.2"
 [features]
 # The interpreter's level (as in the other firmware): full, medium or
 # minimal. No FPU: floats are software either way, so 64-bit (CPython's)
-default = ["full"]
+default = ["full", "ram-code"]
 full = ["micropython-rs/full"]
 medium = ["micropython-rs/medium"]
 minimal = ["micropython-rs/minimal"]
-float32 = ["micropython-rs/float32"]
+# float32: the boot ROM's single-precision functions are off then
+# (rp2040-hal's disable-intrinsics, which also leaves integer division to
+# the compiler's routine): their multiply gets the sign of an infinity wrong
+# (-1.0 * inf was inf, float('-inf') inf). The ROM's doubles have the same
+# bug: rom-v2-intrinsics stays off, so 64-bit floats never use the ROM
+float32 = ["micropython-rs/float32", "rp2040-hal/disable-intrinsics"]
+# The interpreter's hot loop (lexer, parser, evaluator: the core's `iram`
+# functions, in .rwtext) runs from RAM, copied there at boot (memory.x,
+# main.rs), instead of from flash through the 16 KB XIP cache
+ram-code = ["micropython-rs/iram"]
 
 [profile.release]
 debug = true
