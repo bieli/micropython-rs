@@ -1,11 +1,14 @@
 //! micropython-rs on the ESP8266 (NodeMCU V3): a Rust library inside an
 //! ESP8266_RTOS_SDK app (sdk/), which starts `rust_main` in a FreeRTOS task
 //! and gives it the hardware through small C functions (sdk/main/main.c,
-//! `sys` here). The REPL is `micropython-port`'s.
+//! `sys` here). The REPL is `micropython-port`'s; `machine` and `time` are
+//! micropython-esp32's frozen modules over `board`'s functions.
 #![no_std]
 
+mod bench;
 mod board;
 mod console;
+pub mod sys;
 
 use core::fmt::Write;
 use core::mem::MaybeUninit;
@@ -18,53 +21,6 @@ use micropython_rs::{Output, StmtCache};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = env!("MPY_GIT_COMMIT");
 
-/// The SDK side's functions (sdk/main/main.c).
-pub mod sys {
-    extern "C" {
-        fn mp_write(data: *const u8, len: usize);
-        fn mp_delay_ms(ms: u32);
-        fn mp_ticks_us() -> i64;
-        fn mp_restart() -> !;
-        fn mp_free_heap() -> u32;
-        fn mp_stack_low_water() -> u32;
-        fn mp_cpu_mhz() -> u32;
-        fn mp_led(on: i32);
-    }
-
-    pub fn write(data: &[u8]) {
-        // SAFETY: the C side writes `len` bytes from `data` to UART0
-        unsafe { mp_write(data.as_ptr(), data.len()) }
-    }
-    pub fn delay_ms(ms: u32) {
-        // SAFETY: a FreeRTOS delay of the calling task
-        unsafe { mp_delay_ms(ms) }
-    }
-    pub fn ticks_us() -> u64 {
-        // SAFETY: reads the SDK's microsecond timer
-        unsafe { mp_ticks_us() as u64 }
-    }
-    pub fn restart() -> ! {
-        // SAFETY: esp_restart
-        unsafe { mp_restart() }
-    }
-    pub fn free_heap() -> u32 {
-        // SAFETY: a read of the SDK's heap statistics
-        unsafe { mp_free_heap() }
-    }
-    pub fn stack_low_water() -> u32 {
-        // SAFETY: FreeRTOS's high-water mark of the calling task
-        unsafe { mp_stack_low_water() }
-    }
-    pub fn cpu_mhz() -> u32 {
-        // SAFETY: a ROM function
-        unsafe { mp_cpu_mhz() }
-    }
-    pub fn led(on: bool) {
-        // SAFETY: GPIO2's level
-        unsafe { mp_led(on as i32) }
-    }
-}
-
 // ---- the REPL's memory -------------------------------------------------------
 //
 // The ESP8266 has 96 KB of data RAM (DRAM) and the IRAM left over from the
@@ -76,8 +32,9 @@ pub mod sys {
 const ARENA_SIZE: usize = 6 * 1024;
 const MODULE_MEMORY_SIZE: usize = 4 * 1024;
 const STMT_CACHE_SLOTS: usize = 8;
-/// `def` functions and lambdas alive at once (200 bytes each).
-const FUNC_SLOTS: usize = 32;
+/// `def` functions and lambdas alive at once (112 bytes each): `import
+/// machine` and `import time` take 54.
+const FUNC_SLOTS: usize = 80;
 
 static mut ARENA: [u8; ARENA_SIZE] = [0; ARENA_SIZE];
 static mut MODULES: [u8; MODULE_MEMORY_SIZE] = [0; MODULE_MEMORY_SIZE];
@@ -96,13 +53,19 @@ fn take_memory(heap: &'static mut [u8]) -> Memory {
             modules: &mut *core::ptr::addr_of_mut!(MODULES),
             stmt_cache: &mut *core::ptr::addr_of_mut!(STMT_CACHE),
             func_slots: &mut *core::ptr::addr_of_mut!(FUNCS),
-            frozen: &[],
+            frozen: board::FROZEN_MODULES,
         }
     }
 }
 
 /// The lowest stack address scripts may use (set by rust_main).
 static STACK_FLOOR: AtomicUsize = AtomicUsize::new(0);
+/// The interpreter's stack in bytes (set by rust_main; `lscpu()`).
+static STACK_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+pub fn stack_size() -> usize {
+    STACK_SIZE.load(Ordering::Relaxed)
+}
 /// Stack kept free below the floor: the interpreter checks the stack when
 /// a call starts, and a call path to the next check takes up to 9 KB (4 KB
 /// was measured not to be enough: 228 bytes were left). Interrupts have a
@@ -190,6 +153,7 @@ pub extern "C" fn rust_main(stack_bytes: u32, heap: *mut u8, heap_bytes: u32) ->
     let here = 0u32;
     let top = core::ptr::addr_of!(here) as usize;
     STACK_FLOOR.store(top - stack_bytes as usize + STACK_MARGIN, Ordering::Relaxed);
+    STACK_SIZE.store(stack_bytes as usize, Ordering::Relaxed);
     let heap: &'static mut [u8] = if heap.is_null() {
         &mut []
     } else {
@@ -197,7 +161,7 @@ pub extern "C" fn rust_main(stack_bytes: u32, heap: *mut u8, heap_bytes: u32) ->
         unsafe { core::slice::from_raw_parts_mut(heap, heap_bytes as usize) }
     };
     let mut out = Console;
-    let mut hw = board::Board;
+    let mut hw = board::Board::new();
     micropython_port::run::<Esp8266Port, _, _, micropython_rs::flatfs::RamFlash<'static>>(
         &mut out,
         &mut hw,

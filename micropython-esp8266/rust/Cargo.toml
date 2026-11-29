@@ -14,6 +14,7 @@ crate-type = ["staticlib"]
 micropython-rs = { path = "../..", default-features = false }
 # The board-independent REPL, raw REPL and #@ file commands
 micropython-port = { path = "../../micropython-port" }
+libm = "0.2"
 
 [features]
 # The interpreter's level: full (default), medium or minimal. No FPU: floats

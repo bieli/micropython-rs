@@ -52,8 +52,8 @@ use core::cmp::Ordering as CmpOrdering;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast_parser::{
-    BinOp, CmpOp, Code, Expr, Item, Parser, Stmt, Targets, MAX_CALL_ARGS, MAX_COMP_CLAUSES,
-    MAX_PARAMS, MAX_TARGETS, STAR_ARGS, STAR_KWARGS,
+    BinOp, CmpOp, Code, Expr, Item, Parser, ParserMark, Stmt, Targets, MAX_CALL_ARGS,
+    MAX_COMP_CLAUSES, MAX_PARAMS, MAX_TARGETS, STAR_ARGS, STAR_KWARGS,
 };
 use crate::heap::{Heap, Kind, ObjRef};
 use crate::{Arg, Error, FileSystem, HardwareBridge, HwFn, Module, NoHardware, Output};
@@ -208,11 +208,13 @@ const MAX_FILE_MODULES: usize = 8;
 pub struct FuncDef<'a> {
     /// The name, or for a lambda its source text (which identifies it).
     name: &'a str,
-    params: [&'a str; MAX_PARAMS],
+    /// The parameters' names, in the body's source: `offset << 8 | len`
+    /// (half the size of `&str`s: a firmware keeps up to 96 functions).
+    params: [u32; MAX_PARAMS],
     count: usize,
     /// Indentation of the `def` line; the body is indented deeper.
     indent: u32,
-    body: Parser<'a>,
+    body: ParserMark<'a>,
     /// A tuple of the default values of the last parameters, or `None`.
     defaults: Value<'a>,
     /// A lambda: `body` is at the start of its text, and the body is an
@@ -228,10 +230,31 @@ pub struct FuncDef<'a> {
     module: Value<'a>,
 }
 
-impl FuncDef<'_> {
+impl<'a> FuncDef<'a> {
     /// A `def` function at the top level, found by its name.
     fn named(&self) -> bool {
         !self.lambda && !self.method
+    }
+
+    /// The name of parameter `i`.
+    fn param(&self, i: usize) -> &'a str {
+        let p = self.params[i] as usize;
+        let src = self.body.source();
+        src.get(p >> 8..(p >> 8) + (p & 0xFF)).unwrap_or("")
+    }
+
+    /// `params` packed against `src`, which they're slices of (`TooComplex`
+    /// for a name over 255 bytes, or past the first 16 MB of the text).
+    fn pack_params(src: &str, params: &[&str]) -> Result<[u32; MAX_PARAMS], Error> {
+        let mut packed = [0u32; MAX_PARAMS];
+        for (slot, p) in packed.iter_mut().zip(params) {
+            let off = (p.as_ptr() as usize).wrapping_sub(src.as_ptr() as usize);
+            if off + p.len() > src.len() || p.len() > 0xFF || off >= 1 << 24 {
+                return Err(Error::TooComplex);
+            }
+            *slot = (off << 8 | p.len()) as u32;
+        }
+        Ok(packed)
     }
 }
 
@@ -1190,12 +1213,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     (true, Some(expr)) => self.eval_expr(code, expr)?,
                     _ => Value::None,
                 };
+                let body = parser.mark()?;
                 let func = FuncDef {
                     name,
-                    params,
+                    params: FuncDef::pack_params(body.source(), &params[..count])?,
                     count,
                     indent,
-                    body: *parser,
+                    body,
                     defaults,
                     lambda: false,
                     method: ctx.in_class || ctx.in_func || self.module_top,
@@ -2158,6 +2182,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         args: &[Value<'a>],
         kwargs: Kwargs<'_, 'a>,
     ) -> Result<Value<'a>, Error> {
+        // The body's parser, rebuilt where the `def` left it
+        let body = func.body.resume()?;
         let stack_base = self.sp;
         let bound = self.bind_args(&func, args, kwargs);
         let args = match bound {
@@ -2186,8 +2212,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
         // Offsets from `globals_len` stay valid when a global is inserted
         let base_off = self.nvars - self.globals_len;
-        for (&param, &val) in func.params[..func.count].iter().zip(args) {
-            if let Err(err) = self.push_var(param, val) {
+        for (i, &val) in args.iter().enumerate().take(func.count) {
+            if let Err(err) = self.push_var(func.param(i), val) {
                 self.nvars = self.globals_len + base_off;
                 return Err(err);
             }
@@ -2198,7 +2224,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         // The arguments are locals now
         self.sp = stack_base;
 
-        let mut parser = func.body;
+        let mut parser = body;
         let mut code = Code::new();
         let body_ctx = Ctx {
             in_loop: false,
@@ -2269,9 +2295,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             None
         };
         for &(key, v) in kwargs {
-            let found = func.params[..fixed]
-                .iter()
-                .position(|&p| self.str_of(key) == Some(p));
+            let found = (0..fixed).position(|i| self.str_of(key) == Some(func.param(i)));
             match (found, extra_kw) {
                 (Some(i), _) if set[i] => return Err(Error::TypeError), // multiple values
                 (Some(i), _) => {
@@ -2721,14 +2745,16 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             return Ok(Value::Func(i as u8));
         }
         let mut parser = Parser::new(src)?;
+        let body = parser.mark()?;
         let (params, count, star, _) = parser.parse_lambda_parts(&mut Code::new())?;
+        let params = FuncDef::pack_params(src, &params[..count])?;
         let slot = self.free_func_slot()?;
         self.funcs.slots_mut()[slot] = Some(FuncDef {
             name: src,
             params,
             count,
             indent: 0,
-            body: Parser::new(src)?,
+            body,
             defaults: Value::None,
             lambda: true,
             method: false,
@@ -3561,11 +3587,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             self.out.write_str("  ");
             self.out.write_str(func.name);
             self.out.write_str("(");
-            for (i, param) in func.params[..func.count].iter().enumerate() {
+            for i in 0..func.count {
                 if i > 0 {
                     self.out.write_str(", ");
                 }
-                self.out.write_str(param);
+                self.out.write_str(func.param(i));
             }
             self.out.write_str(")\n");
         }

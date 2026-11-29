@@ -95,7 +95,7 @@ pub enum Token<'a> {
 /// Tab stops for indentation, as in Python.
 const TAB_SIZE: u32 = 8;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lexer<'a> {
     src: &'a str,
     pos: usize,
@@ -133,6 +133,29 @@ impl<'a> Lexer<'a> {
             depth: 0,
             token_start: 0,
         }
+    }
+
+    /// A lexer about to read the token at byte `pos`, on line `line`, whose
+    /// line is indented `indent` columns, with `depth` brackets open
+    /// (`Parser::resume`): it then reads on as the lexer that read that
+    /// token the first time did.
+    pub(crate) const fn at(src: &'a str, pos: usize, line: u32, indent: u32, depth: u16) -> Self {
+        Self {
+            src,
+            pos,
+            line,
+            token_line: line,
+            at_line_start: false,
+            line_indent: indent,
+            token_indent: indent,
+            depth,
+            token_start: pos,
+        }
+    }
+
+    /// Brackets open (inside them, newlines don't end statements).
+    pub(crate) const fn depth(&self) -> u16 {
+        self.depth
     }
 
     /// Line (1-based) where the last token returned by `next_token` starts,

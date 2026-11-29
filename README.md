@@ -294,7 +294,10 @@ print('a', 'b', sep='-', end='!\n')                                         # a-
 
 How it works without a heap: the interpreter runs the source while parsing it and never builds a program in memory.
 A `while` loop keeps a copy of the parser (96 bytes) from its header and jumps back to it after each pass.
-A `def` stores a parser copy that points at its body. A block that doesn't run is still parsed, so syntax errors are always reported.
+A `def` stores where its body starts (a `ParserMark`: the source, the offset, line and indentation of its first
+token, 28 bytes on a 32-bit chip) and rebuilds the parser there for each call; its parameters' names are offsets into
+the same text. A function takes 116 bytes of the function table on a 32-bit chip (200 with a parser copy and `&str`
+names: 96 slots are 8 KB smaller). A block that doesn't run is still parsed, so syntax errors are always reported.
 The trade-off is speed: loop bodies are parsed again on every pass. The planned bytecode compiler will remove that cost.
 
 Limits (in `src/interpreter.rs`), for the `full` [feature level](#feature-levels) (`minimal` / `medium` in brackets):
@@ -579,8 +582,10 @@ defense (with Wi-Fi it's the one that stops deep recursion).
 
 The function table and the statement cache are statics of the firmware (`Interpreter::with_func_slots`,
 `with_stmt_cache`), not part of the `Interpreter` struct: the struct is 15 KB on the ESP32 instead of 30, and starting
-the REPL, which builds, moves and keeps it, needs about 40 KB of stack instead of 88 (`repl::run` 16 KB,
-`new_interpreter` 15 KB, `from_parts` 8.6 KB). Measured on the TTGO with Wi-Fi (`FEATURES=tft,wifi`): a top-level
+the REPL, which builds, moves and keeps it, needed about 40 KB of stack instead of 88 (`repl::run` 16 KB,
+`new_interpreter` 15 KB, `from_parts` 8.6 KB). Since then `repl::run` builds the struct in its own frame (a helper that
+returned it left a copy of it on the stack while a session started) and `from_parts` copies its big arrays from
+constants (`[x; N]` expressions were built in temporaries first): starting a session takes `run`'s 16 KB alone. Measured on the TTGO with Wi-Fi (`FEATURES=tft,wifi`): a top-level
 statement takes 37.6 KB of the 83.5 KB stack (before: 53.6 of 102 KB). A call with positional arguments only (most
 calls) copies them from the value stack instead of building `CallArgs` (room for 16 positional and 16 keyword
 arguments, 768 bytes) in a frame of its own: a Python call takes 5.5 KB of stack instead of 7.5, and 5 nested calls

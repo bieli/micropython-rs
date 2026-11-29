@@ -16,8 +16,14 @@ except Exception as e:
 
 try:
     up = Pin(PIN, Pin.IN, Pin.PULL_UP).value()
-    down = Pin(PIN, Pin.IN, Pin.PULL_DOWN).value()
-    check('Pin(%d) pull-up 1, pull-down 0' % PIN, (up, down) == (1, 0), str((up, down)))
+    if CHIP == 'esp8266':
+        # GPIO0-15 have no pull-down (GPIO16 has only that, and on many
+        # NodeMCUs it drives an LED)
+        check('Pin(%d) pull-up 1' % PIN, up == 1, str(up))
+        skip('pull-down', 'GPIO0-15 have none on the ESP8266')
+    else:
+        down = Pin(PIN, Pin.IN, Pin.PULL_DOWN).value()
+        check('Pin(%d) pull-up 1, pull-down 0' % PIN, (up, down) == (1, 0), str((up, down)))
 except Exception as e:
     done('pulls', e)
 

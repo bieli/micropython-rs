@@ -32,6 +32,8 @@
 
 void rust_main(unsigned stack_bytes, unsigned char *heap, unsigned heap_bytes);
 void rust_rx(const unsigned char *data, int len);
+void mp_wdt_check(void);
+void mp_reset_cause_init(void);
 
 // The NodeMCU's blue LED: GPIO2, lit when low
 void mp_led(int on) { gpio_set_level(GPIO_NUM_2, on ? 0 : 1); }
@@ -46,7 +48,6 @@ void mp_write(const char *data, size_t len) { uart_write_bytes(UART_NUM_0, data,
 
 long long mp_ticks_us(void) { return esp_timer_get_time(); }
 
-void mp_restart(void) { esp_restart(); }
 
 // Free byte-accessible RAM (DRAM): the IRAM's 32-bit-only rest isn't usable
 // for most of what the SDK allocates
@@ -60,6 +61,7 @@ unsigned mp_cpu_mhz(void) { return esp_clk_cpu_freq() / 1000000; }
 static void rx_task(void *arg) {
     uint8_t buf[64];
     for (;;) {
+        mp_wdt_check();
         esp_task_wdt_reset();
         int n = uart_read_bytes(UART_NUM_0, buf, sizeof buf, 20 / portTICK_PERIOD_MS);
         if (n > 0) {
@@ -75,6 +77,7 @@ static void rx_task(void *arg) {
 static void mpy_task(void *heap) { rust_main(MPY_STACK, heap, heap ? MPY_HEAP : 0); }
 
 void app_main(void) {
+    mp_reset_cause_init();
     gpio_config_t led = {.pin_bit_mask = 1ULL << GPIO_NUM_2, .mode = GPIO_MODE_OUTPUT};
     gpio_config(&led);
     mp_led(0);
@@ -86,7 +89,10 @@ void app_main(void) {
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
     };
     uart_param_config(UART_NUM_0, &uart);
-    uart_driver_install(UART_NUM_0, 1024, 0, 0, NULL, 0);
+    // With a TX buffer: without one, this driver sent its last FIFO fill
+    // again and again after some writes (the banner's last 27 bytes, for
+    // good, at the line's full speed)
+    uart_driver_install(UART_NUM_0, 1024, 512, 0, NULL, 0);
     xTaskCreate(rx_task, "mpy_rx", 1536, NULL, 6, NULL);
     void *heap = heap_caps_malloc(MPY_HEAP, MALLOC_CAP_EXEC);
     if (!heap) {

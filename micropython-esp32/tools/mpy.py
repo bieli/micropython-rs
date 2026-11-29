@@ -197,13 +197,22 @@ class Board:
                 raise TimeoutError(f"no {ending!r} from the board, got {data[-80:]!r}")
         return data
 
-    def enter_raw(self):
-        # Ctrl-C twice stops a running script, Ctrl-A enters the raw REPL
-        self.serial.write(b"\r\x03\x03")
-        time.sleep(0.2)
-        self.serial.reset_input_buffer()
-        self.serial.write(b"\r\x01")
-        self.read_until(RAW_PROMPT)
+    def enter_raw(self, attempts=3):
+        # Ctrl-C twice stops a running script, Ctrl-A enters the raw REPL. A
+        # prompt that doesn't come whole is asked for again: the CH340's Linux
+        # driver (ch341) sometimes loses a USB packet of a reply, and a
+        # reopened port can return the last session's packet again first
+        for attempt in range(attempts):
+            self.serial.write(b"\r\x03\x03")
+            time.sleep(0.2)
+            self.serial.reset_input_buffer()
+            self.serial.write(b"\r\x01")
+            try:
+                self.read_until(RAW_PROMPT, timeout=4.0 if attempt < attempts - 1 else 10.0)
+                return
+            except TimeoutError:
+                if attempt == attempts - 1:
+                    raise
 
     def exit_raw(self):
         self.serial.write(b"\r\x02")

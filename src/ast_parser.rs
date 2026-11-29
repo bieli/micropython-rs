@@ -551,7 +551,7 @@ pub fn clear_stmt_cache(cache: &mut [StmtCache<'_>]) {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
     current: Token<'a>,
@@ -568,7 +568,77 @@ pub struct Parser<'a> {
     depth: usize,
 }
 
+/// A parser's place, small enough to keep (a function's body: 28 bytes on
+/// a 32-bit chip instead of the parser's 96): `resume` rebuilds the parser
+/// there, by lexing its current token again.
+#[derive(Debug, Clone, Copy)]
+pub struct ParserMark<'a> {
+    src: &'a str,
+    /// Where the current token starts, its line and indentation.
+    start: u32,
+    line: u32,
+    indent: u32,
+    stmt_line: u32,
+    depth: u16,
+    /// Brackets open before the current token.
+    lexer_depth: u16,
+    after_semicolon: bool,
+}
+
+impl<'a> ParserMark<'a> {
+    /// The source text the parser reads.
+    pub const fn source(&self) -> &'a str {
+        self.src
+    }
+
+    /// The parser where `Parser::mark` was taken.
+    pub fn resume(&self) -> Result<Parser<'a>, Error> {
+        let mut lexer = Lexer::at(
+            self.src,
+            self.start as usize,
+            self.line,
+            self.indent,
+            self.lexer_depth,
+        );
+        let current = lexer.next_token()?;
+        Ok(Parser {
+            lexer,
+            current,
+            current_line: lexer.token_line(),
+            current_start: lexer.token_start(),
+            current_indent: lexer.token_indent(),
+            stmt_line: self.stmt_line,
+            after_semicolon: self.after_semicolon,
+            depth: self.depth as usize,
+        })
+    }
+}
+
 impl<'a> Parser<'a> {
+    /// This parser's place, to `resume` it later (`TooComplex` for a source
+    /// over 4 GB or nesting the parser can't have).
+    pub fn mark(&self) -> Result<ParserMark<'a>, Error> {
+        let too = |_| Error::TooComplex;
+        // The bracket the current token opened or closed isn't open yet, or still is
+        let lexer_depth = match self.current {
+            Token::LParen | Token::LBracket | Token::LBrace => self.lexer.depth().saturating_sub(1),
+            Token::RParen | Token::RBracket | Token::RBrace => self.lexer.depth().saturating_add(1),
+            _ => self.lexer.depth(),
+        };
+        let mark = ParserMark {
+            src: self.source(),
+            start: u32::try_from(self.current_start).map_err(too)?,
+            line: self.current_line,
+            indent: self.current_indent,
+            stmt_line: self.stmt_line,
+            depth: u16::try_from(self.depth).map_err(too)?,
+            lexer_depth,
+            after_semicolon: self.after_semicolon,
+        };
+        debug_assert!(mark.resume().is_ok_and(|p| p == *self), "{:?}", self);
+        Ok(mark)
+    }
+
     pub fn new(source: &'a str) -> Result<Self, Error> {
         let mut lexer = Lexer::new(source);
         // Line numbers of errors in the very first token are reported as line 1
