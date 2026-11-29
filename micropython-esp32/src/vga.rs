@@ -247,10 +247,22 @@ pub fn start() {
     }
 }
 
-/// Stops the output (the pins are left as they are).
+/// Stops the output and gives the pins back as plain GPIO inputs (a
+/// script's `Pin()` on one of them works again: found by the hardware
+/// regression tests, where a pin still routed to I2S read back 0).
 pub fn stop() {
-    // SAFETY: dropping the transfer stops the DMA and I2S1
-    unsafe { *core::ptr::addr_of_mut!(TRANSFER) = None };
+    if !running() {
+        return;
+    }
+    // SAFETY: dropping the transfer stops the DMA and I2S1; then each pad is
+    // reset to GPIO (Flex::new disconnects it from I2S1's signal)
+    unsafe {
+        *core::ptr::addr_of_mut!(TRANSFER) = None;
+        for p in PINS {
+            let mut pin = esp_hal::gpio::Flex::new(AnyPin::steal(p));
+            pin.set_output_enable(false);
+        }
+    }
     RUNNING.store(false, Ordering::Relaxed);
 }
 

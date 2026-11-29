@@ -5,7 +5,7 @@ EMBEDDED_ESP32 := riscv32imc-unknown-none-elf
 
 FILE ?= hello.py
 
-.PHONY: all check test coverage run build-embedded levels clean cpython-expected
+.PHONY: all check test coverage run build-embedded levels clean cpython-expected hwtest
 
 # Default target: run host tests, enforce coverage, and verify bare-metal compilation
 all: test coverage build-embedded
@@ -41,6 +41,11 @@ levels:
 		cargo test --no-default-features --features $$level && \
 		cargo build --lib --target $(EMBEDDED_ARM) --no-default-features --features $$level || exit 1; \
 	done
+
+# Hardware regression tests on every connected board (tests/hardware/run.sh):
+# make hwtest, make hwtest ARGS="--flash --slow"
+hwtest:
+	tests/hardware/run.sh $(ARGS)
 
 # Regenerate the expected output of the CPython conformance scripts (needs python3)
 cpython-expected:

@@ -2815,6 +2815,46 @@ help() lists functions. Ctrl-C stops a script, Ctrl-D soft resets, Ctrl-E pastes
 ```
 
 
+## Hardware regression tests
+
+[`tests/hardware/`](tests/hardware) tests every feature on every connected board: the ESP32 (TTGO T-Display), the
+ESP32-S3 and ESP32-C3, the XIAO MG24 and the nRF52840. One command finds the boards by their USB IDs, asks each what
+it is (`#@version`: chip, build features, float size, commit), optionally reflashes it with its own build options, runs
+the tests and writes a report:
+
+```bash
+tests/hardware/run.sh                      # every connected board; report in tests/hardware/reports/<date>/
+tests/hardware/run.sh --flash              # reflash each first (make flash with the board's own options)
+tests/hardware/run.sh --slow --destructive # more typing; a watchdog reset
+python3 tests/hardware/run.py --list       # just the boards found
+python3 tests/hardware/run.py --port /dev/ttyACM1 --only pins,files,closures
+make hwtest ARGS="--flash"                 # the same through make
+# a nightly run from cron:  0 2 * * * cd /path/to/micropython-rs && tests/hardware/run.sh --flash
+```
+
+Exit code 0 when everything passed, 1 when something failed, 2 when no board answered; `report.md`, `report.json`
+and `log.txt` in the report folder (`latest` links to the newest). Needs pyserial.
+
+| Part | What it checks |
+|---|---|
+| host ([`host_tests.py`](tests/hardware/host_tests.py)) | The REPL as a person uses it, over the serial port: the banner, a line, a `...` block, the up arrow, backspace, Ctrl-C (a line, an endless loop), paste mode, a traceback, Ctrl-D (13 checks); 10 lines of 120 characters typed at 4 ms per key; `machine.reset()` and the board coming back with `SOFT_RESET`; with `--destructive` a watchdog reset (`WDT_RESET`) |
+| conformance | [`tests/cpython/*.py`](tests/cpython) run on the board: its output must be CPython's (the `.out` files), where the build has what a script needs (64-bit floats, a file system) |
+| board ([`board/t_*.py`](tests/hardware/board)) | Run on the board after a small harness: `time` (sleeps, ticks, RTC, gmtime/mktime), `machine` (freq, IDs, reset cause, lscpu, a native benchmark), pins (output read back, pulls, refused pins), files, ADC, PWM (measured by the ADC on the MG24), I2C (a scan, an absent device), UART and SPI loopbacks on one pin (where the chip allows), timers and pin interrupts, memory (`MemoryError`, `RecursionError`, collection), and the board's own modules: `display`, `vga` (its timing measured on the pins), `mic`, `imu`, Wi-Fi |
+
+A feature the build doesn't have is a SKIP with the reason, not a FAIL. A board test prints one line per check,
+`@@ PASS|FAIL|SKIP name :: detail`; a new test is a `t_<name>.py` with `check(name, condition, detail)` calls in
+top-level `try:` blocks (flat: some builds allow only a few nested calls, see below), and `--only <name>` runs it alone.
+Each script runs in a fresh session (a soft reset first, which skips `main.py`) and is stopped after 2 minutes.
+
+On the TTGO T-Display (`FEATURES=tft,vga`): 68 passed, 0 failed, 6 skipped (no jumpers for the loopbacks, no `mic` or
+`imu`, no Wi-Fi in that build, the watchdog without `--destructive`) in 74 s. What the suite found on its first runs:
+
+* `vga.deinit()` left the pins routed to I2S: `Pin(25)` then read back 0 whatever was written. It now gives them back
+  as plain GPIO.
+* The TTGO build with VGA allows only 4 nested Python calls at the top level (74 KB of stack; a top-level statement
+  takes about 43 KB, a call several KB, and creating an object counts twice: the class and `__init__`). Scripts that
+  nest deeper get `RecursionError`; the tests are written flat for it.
+
 ## TODO list
 
 - [x] Zero-copy Lexer (print, strings, integers, comments)
