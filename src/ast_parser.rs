@@ -48,6 +48,8 @@ pub const MAX_IMPORTS: usize = 8;
 pub const MAX_EXPR_ITEMS: usize = 64;
 /// Maximum number of names on the left of `a, b = ...` or in `for a, b in`.
 pub const MAX_TARGETS: usize = 6;
+/// `for` clauses in one comprehension (`[... for a in x for b in y ...]`).
+pub const MAX_COMP_CLAUSES: usize = 4;
 /// Maximum number of links in a comparison chain (`a < b < c` has two).
 const MAX_CHAIN: usize = 16;
 /// Maximum nesting of parentheses / unary operators (bounds parser recursion).
@@ -177,15 +179,25 @@ pub enum Item<'a> {
     BuildTuple(u8),
     /// `{k: v, ...}`: pops `n` key/value pairs, pushes a new dict.
     BuildDict(u8),
-    /// A comprehension: `[a for targets in iter if cond]` or
-    /// `{a: b for targets in iter if cond}`. The header is followed by its
-    /// parts, each a complete expression of the given length: `a`, `b` (dict
-    /// only), `targets` `Ident` items, `iter`, `cond` (0 if there's no `if`).
+    /// A comprehension: `[a for targets in iter if cond ...]` or
+    /// `{a: b for targets in iter if cond ...}`. The header is followed by
+    /// its parts, each a complete expression of the given length: `a`, `b`
+    /// (dict only), `targets` `Ident` items, `iter`, `cond` (0 if there's no
+    /// `if`; several `if`s are one condition joined by `and`), then `more`
+    /// items of further `for` clauses (`CompFor`, nested inside this one).
     Comp {
         dict: bool,
         targets: u8,
         a: u8,
         b: u8,
+        iter: u8,
+        cond: u8,
+        more: u16,
+    },
+    /// A further `for targets in iter if cond` clause of a comprehension:
+    /// followed by `targets` `Ident` items, `iter` and `cond` (as `Comp`).
+    CompFor {
+        targets: u8,
         iter: u8,
         cond: u8,
     },
@@ -1262,17 +1274,11 @@ impl<'a> Parser<'a> {
         )
     }
 
-    /// The rest of a comprehension, at `for`: the element part(s) are
-    /// already in `code` from `start` (`a` and, for a dict, `b` items).
-    #[inline(never)]
-    fn parse_comprehension(
-        &mut self,
-        code: &mut Code<'a>,
-        start: usize,
-        dict: bool,
-        a: usize,
-    ) -> Result<(), Error> {
-        let b = code.len - start - a;
+    /// One `for targets in iter if cond ...` clause, at `for`: pushes the
+    /// targets' `Ident` items, `iter` and the condition (several `if`s joined
+    /// by `and`, as Python evaluates them); returns (targets, iter, cond).
+    fn parse_comp_clause(&mut self, code: &mut Code<'a>) -> Result<(u8, u8, u8), Error> {
+        let len = |n: usize| u8::try_from(n).map_err(|_| Error::TooComplex);
         self.advance()?; // 'for'
         let targets = self.parse_targets(Token::In)?;
         for &name in targets.names() {
@@ -1281,26 +1287,65 @@ impl<'a> Parser<'a> {
         self.expect(Token::In)?;
         let before_iter = code.len;
         self.nested(|p| p.parse_or(code))?;
-        let iter = code.len - before_iter;
-        let mut cond = 0;
+        let iter = len(code.len - before_iter)?;
+        let before_cond = code.len;
         if self.current == Token::If {
             self.advance()?;
-            let before = code.len;
             self.nested(|p| p.parse_or(code))?;
-            cond = code.len - before;
+            while self.current == Token::If {
+                self.advance()?;
+                let jump = code.push_jump(Item::AndJump { skip: 0 })?;
+                self.nested(|p| p.parse_or(code))?;
+                code.patch_skip(jump);
+            }
         }
-        if self.current == Token::For {
-            return Err(Error::InvalidSyntax); // one `for` per comprehension
+        Ok((targets.count as u8, iter, len(code.len - before_cond)?))
+    }
+
+    /// The rest of a comprehension, at `for`: the element part(s) are
+    /// already in `code` from `start` (`a` and, for a dict, `b` items).
+    /// Any number of `for` and `if` clauses (up to `MAX_COMP_CLAUSES` `for`s),
+    /// as in Python: `[(x, y) for x in a if x for y in b if y]`.
+    #[inline(never)]
+    fn parse_comprehension(
+        &mut self,
+        code: &mut Code<'a>,
+        start: usize,
+        dict: bool,
+        a: usize,
+    ) -> Result<(), Error> {
+        let len = |n: usize| u8::try_from(n).map_err(|_| Error::TooComplex);
+        let b = code.len - start - a;
+        let (targets, iter, cond) = self.parse_comp_clause(code)?;
+        let first_end = code.len;
+        let mut clauses = 1;
+        while self.current == Token::For {
+            clauses += 1;
+            if clauses > MAX_COMP_CLAUSES {
+                return Err(Error::TooComplex);
+            }
+            let clause_start = code.len;
+            let (t, i, c) = self.parse_comp_clause(code)?;
+            code.insert(
+                clause_start,
+                Item::CompFor {
+                    targets: t,
+                    iter: i,
+                    cond: c,
+                },
+            )?;
         }
+        let more = u16::try_from(code.len - first_end).map_err(|_| Error::TooComplex)?;
         code.insert(
             start,
             Item::Comp {
                 dict,
-                targets: targets.count as u8,
-                a: a as u8,
-                b: b as u8,
-                iter: iter as u8,
-                cond: cond as u8,
+                targets,
+                a: len(a)?,
+                b: len(b)?,
+                iter,
+                cond,
+                more,
             },
         )
     }

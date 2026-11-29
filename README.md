@@ -77,7 +77,7 @@ flags |= 1 << 3                   # bitwise & | ^ ~ << >> and augmented assignme
 | Area | Supported |
 |------|-----------|
 | Values | `int` (64-bit), `float` (64-bit), `str`, `bytes`, `bool` (`True`/`False`), `None`, `list`, `tuple`, `dict`, `range` |
-| Containers | `[1, 2]`, `(1, 2)`, `{'k': v}`, `x[i]`, `x[a:b]`, `x[k] = v`, `del x[k]`, `+`, `*`, `in`, `==`/`<`, comprehensions `[f(x) for x in it if c]` / `{k: v for ...}`, list methods `append extend insert pop remove index count clear reverse sort copy`, dict methods `get pop setdefault update keys values items clear copy` |
+| Containers | `[1, 2]`, `(1, 2)`, `{'k': v}`, `x[i]`, `x[a:b]`, `x[k] = v`, `del x[k]`, `+`, `*`, `in`, `==`/`<`, comprehensions `[f(x) for x in it if c]` / `{k: v for ...}` (several `for` and `if` clauses), list methods `append extend insert pop remove index count clear reverse sort copy`, dict methods `get pop setdefault update keys values items clear copy` |
 | Strings | Escapes (`'\n'`, `'\x41'`, `'\u263a'`), `+`, `*`, `len()`, `s[i]`, `s[a:b]`, `in` / `not in`, `str()`, `repr()`, `int(s, base)`, `ord()`, `chr()`, `s.encode()`, and methods `upper lower strip lstrip rstrip startswith endswith find count replace split join isdigit isalpha isalnum isspace isupper islower` |
 | Bytes | `b'...'` literals with escapes, `bytes()`, `bytes(n)`, `bytes(s, 'utf-8')`, `bytes([1, 2])` (any iterable of 0–255), `+`, `*`, `len()`, `b[i]` (an `int`), `b[a:b]`, `in`, `==`/`<`, `hex()`, `decode()`, `startswith endswith find` |
 | Modules | built in: `binascii` (`hexlify`, `unhexlify`), `os` (files), `sys` (`path`, `version`, `platform`, `exit()`, ...), `builtins`; plus the native modules of the firmware (e.g. `display`) |
@@ -444,8 +444,9 @@ x, y = y, x
   `Error::TypeError`, a missing key `Error::KeyError`.
 * Differences from CPython, to stay small: `d.keys()`, `d.values()`, `d.items()`, `enumerate()`, `zip()` and
   `reversed()` return lists, and a generator expression (`sum(x for x in a)`) is evaluated as a list. A
-  comprehension has one `for` (and optionally one `if`). Slices have no step (`a[::2]`). Containers nested more than
-  8 levels deep are printed as `[...]`.
+  comprehension has up to 4 `for` clauses, each with any number of `if`s (`[(x, y) for x in a if x for y in b if
+  y if x < y]`: the loops nest as in CPython; a fifth `for` is a `SyntaxError`). Slices have no step (`a[::2]`).
+  Containers nested more than 8 levels deep are printed as `[...]`.
 * All behaviour above (results and error kinds) is checked against CPython.
 
 **Memory.** A literal without escapes, and any slice of it, points into the script source and costs no memory.

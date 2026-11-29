@@ -52,8 +52,8 @@ use core::cmp::Ordering as CmpOrdering;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast_parser::{
-    BinOp, CmpOp, Code, Expr, Item, Parser, Stmt, Targets, MAX_CALL_ARGS, MAX_PARAMS, MAX_TARGETS,
-    STAR_ARGS, STAR_KWARGS,
+    BinOp, CmpOp, Code, Expr, Item, Parser, Stmt, Targets, MAX_CALL_ARGS, MAX_COMP_CLAUSES,
+    MAX_PARAMS, MAX_TARGETS, STAR_ARGS, STAR_KWARGS,
 };
 use crate::heap::{Heap, Kind, ObjRef};
 use crate::{Arg, Error, FileSystem, HardwareBridge, HwFn, Module, NoHardware, Output};
@@ -339,6 +339,27 @@ impl<'a, O: Output> Interpreter<'a, O, NoHardware> {
     pub fn new(out: &'a mut O) -> Self {
         Self::from_parts(out, None)
     }
+}
+
+/// One `for targets in iter if cond` clause of a comprehension, as
+/// `Interpreter::comprehension` reads it from the code.
+#[derive(Clone, Copy)]
+struct CompClause<'p, 'a> {
+    targets: Targets<'a>,
+    iter: &'p [Item<'a>],
+    cond: &'p [Item<'a>],
+}
+
+impl CompClause<'_, '_> {
+    const EMPTY: Self = Self {
+        targets: Targets {
+            names: [""; MAX_TARGETS],
+            count: 0,
+            unpack: false,
+        },
+        iter: &[],
+        cond: &[],
+    };
 }
 
 impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
@@ -2460,13 +2481,16 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     b,
                     iter,
                     cond,
+                    more,
                 } => {
                     let lens = [a, b, targets, iter, cond].map(|n| n as usize);
-                    let total: usize = lens.iter().sum();
+                    let total = lens.iter().sum::<usize>() + more as usize;
                     let parts = &items[i..i + total];
                     i += total;
                     self.comprehension(dict, parts, lens)?;
                 }
+                // Read by `comprehension` (never reached on its own)
+                Item::CompFor { .. } => return Err(Error::InvalidSyntax),
             }
         }
         Ok(())
@@ -2749,6 +2773,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     }
 
     /// Runs a comprehension (see `Item::Comp`) and pushes the new list/dict.
+    /// Its `for` clauses nest as loops, outermost first; each clause's
+    /// iterable is evaluated when its loop starts (so it can use the outer
+    /// loops' variables), and its condition filters before the inner ones.
     #[inline(never)]
     fn comprehension(
         &mut self,
@@ -2759,62 +2786,126 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         let [a, b, ntargets, iter, cond] = lens;
         let (elem, rest) = parts.split_at(a);
         let (value, rest) = rest.split_at(b);
-        let (target_items, rest) = rest.split_at(ntargets);
-        let (iter_items, cond_items) = rest.split_at(iter);
-
-        let mut targets = Targets {
-            names: [""; MAX_TARGETS],
-            count: ntargets,
-            unpack: ntargets > 1,
-        };
-        for (slot, item) in targets.names.iter_mut().zip(target_items) {
-            if let Item::Ident(name) = item {
-                *slot = name;
+        // The clauses: the first from the header, the others from `CompFor`s
+        let mut clauses = [CompClause::EMPTY; MAX_COMP_CLAUSES];
+        let mut n = 0;
+        let mut rest = rest;
+        let mut header = Some((ntargets, iter, cond));
+        while header.is_some() || !rest.is_empty() {
+            let (t, i, c) = match header.take() {
+                Some(h) => h,
+                None => match rest[0] {
+                    Item::CompFor {
+                        targets,
+                        iter,
+                        cond,
+                    } => {
+                        rest = &rest[1..];
+                        (targets as usize, iter as usize, cond as usize)
+                    }
+                    _ => return Err(Error::InvalidSyntax),
+                },
+            };
+            let clause = clauses.get_mut(n).ok_or(Error::TooComplex)?;
+            clause.targets.count = t;
+            clause.targets.unpack = t > 1;
+            for (slot, item) in clause.targets.names.iter_mut().zip(&rest[..t]) {
+                if let Item::Ident(name) = item {
+                    *slot = name;
+                }
             }
+            clause.iter = &rest[t..t + i];
+            clause.cond = &rest[t + i..t + i + c];
+            rest = &rest[t + i + c..];
+            n += 1;
         }
+        let clauses = &clauses[..n];
+
         let base = self.sp;
-        let it = self.eval_items(iter_items)?;
-        let it = self.iterable(it)?;
-        self.push(it)?;
         let result = self.new_container(if dict { Kind::Dict } else { Kind::List }, 0)?;
         self.push(Value::Obj(result))?;
         // Like Python 3, the loop variables don't leak: save what they were
-        // (kept on the stack, so the old values stay rooted)
-        let mut existed = [false; MAX_TARGETS];
-        for (k, &name) in targets.names().iter().enumerate() {
-            let old = self.get_scope_var(name);
-            existed[k] = old.is_ok();
-            self.push(old.unwrap_or(Value::None))?;
+        // (kept on the stack, so the old values stay rooted), each name once
+        let mut names = [""; MAX_COMP_CLAUSES * MAX_TARGETS];
+        let mut existed = [false; MAX_COMP_CLAUSES * MAX_TARGETS];
+        let mut count = 0;
+        for clause in clauses {
+            for &name in clause.targets.names() {
+                if !names[..count].contains(&name) {
+                    let old = self.get_scope_var(name);
+                    existed[count] = old.is_ok();
+                    self.push(old.unwrap_or(Value::None))?;
+                    names[count] = name;
+                    count += 1;
+                }
+            }
         }
-        let saved = self.sp - ntargets;
-        if !dict && targets.count == 1 && targets.unpack {
+        let saved = self.sp - count;
+
+        let outcome = self.comp_loop(clauses, 0, elem, value, dict, result);
+
+        // Restore (or remove) the loop variables
+        for k in 0..count {
+            if existed[k] {
+                self.set_var(names[k], self.stack[saved + k])?;
+            } else {
+                let _ = self.del_var(names[k]);
+            }
+        }
+        outcome?;
+        self.sp = base;
+        self.push(Value::Obj(result))
+    }
+
+    /// The loop of comprehension clause `level` and, inside it, the deeper
+    /// ones; the innermost adds the element to `result`.
+    #[inline(never)]
+    fn comp_loop(
+        &mut self,
+        clauses: &[CompClause<'_, 'a>],
+        level: usize,
+        elem: &[Item<'a>],
+        value: &[Item<'a>],
+        dict: bool,
+        result: ObjRef,
+    ) -> Result<(), Error> {
+        let clause = &clauses[level];
+        let mut targets = clause.targets;
+        // A lone target in parentheses is still one name, not an unpacking
+        if targets.count == 1 {
             targets.unpack = false;
         }
-
+        let base = self.sp;
+        let it = self.eval_items(clause.iter)?;
+        let it = self.iterable(it)?;
+        self.push(it)?; // rooted while the loop runs
         let mut state = 0;
         let outcome = loop {
-            // One pass: `Ok(false)` when the iterable is exhausted
             let pass = (|| {
                 let Some(item) = self.iter_next(it, &mut state)? else {
                     return Ok(false);
                 };
                 self.assign_targets(&targets, item)?;
-                if cond > 0 {
-                    let c = self.eval_items(cond_items)?;
+                if !clause.cond.is_empty() {
+                    let c = self.eval_items(clause.cond)?;
                     self.sp -= 1;
                     if !self.truthy(c) {
-                        return Ok(true);
+                        return self.tick().map(|()| true);
                     }
                 }
-                let top = self.sp;
-                let k = self.eval_items(elem)?;
-                if dict {
-                    let v = self.eval_items(value)?;
-                    self.dict_set(result, k, v)?;
+                if level + 1 < clauses.len() {
+                    self.comp_loop(clauses, level + 1, elem, value, dict, result)?;
                 } else {
-                    self.list_append(result, k)?;
+                    let top = self.sp;
+                    let k = self.eval_items(elem)?;
+                    if dict {
+                        let v = self.eval_items(value)?;
+                        self.dict_set(result, k, v)?;
+                    } else {
+                        self.list_append(result, k)?;
+                    }
+                    self.sp = top;
                 }
-                self.sp = top;
                 self.tick().map(|()| true)
             })();
             match pass {
@@ -2823,18 +2914,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Err(e) => break Err(e),
             }
         };
-
-        // Restore (or remove) the loop variables
-        for (k, &name) in targets.names().iter().enumerate() {
-            if existed[k] {
-                self.set_var(name, self.stack[saved + k])?;
-            } else {
-                let _ = self.del_var(name);
-            }
-        }
-        outcome?;
         self.sp = base;
-        self.push(Value::Obj(result))
+        outcome
     }
 
     /// Replaces the top two stack values with `lhs op rhs`.
@@ -4429,6 +4510,32 @@ print(fact(6), fib(6))
     }
 
     #[test]
+    fn test_comprehension_clause_limit() {
+        // Up to MAX_COMP_CLAUSES `for`s; one more is a SyntaxError (TooComplex)
+        assert_output(
+            "print(len([0 for a in 'ab' for b in 'ab' for c in 'ab' for d in 'ab']))",
+            "16\n",
+        );
+        let (err, _) =
+            run_err("[0 for a in 'a' for b in 'a' for c in 'a' for d in 'a' for e in 'a']");
+        assert_eq!(err, Error::TooComplex);
+        // `if` without a `for` before it, `for` with nothing after it: SyntaxErrors
+        for src in [
+            "[x if x for x in 'a']",
+            "[x for x in 'a' for]",
+            "[x for x in 'a' if]",
+        ] {
+            let err = run_err(src).0;
+            assert!(
+                matches!(err, Error::InvalidSyntax | Error::UnexpectedToken),
+                "{}: {:?}",
+                src,
+                err
+            );
+        }
+    }
+
+    #[test]
     fn test_memory_footprint() {
         // Documented in README: keep an eye on these when changing limits
         let interp = core::mem::size_of::<Interpreter<'_, MockOut, MockHardware>>();
@@ -5402,6 +5509,7 @@ print(outer(), count)
             case!("bytes", cfg!(feature = "stdlib")),
             case!("classes", medium),
             case!("closures", medium),
+            case!("comprehensions"),
             case!("containers"),
             case!("exceptions"),
             case!("files", cfg!(feature = "files")),
@@ -5476,7 +5584,8 @@ print(outer(), count)
             ("min([])", Error::ValueError),
             ("[x for x in 5]", Error::TypeError),
             ("for a, b in [1]:\n    pass", Error::TypeError),
-            ("[x for x in y for y in z]", Error::InvalidSyntax),
+            // As CPython: `y` isn't defined yet when the outer loop starts
+            ("[x for x in y for y in z]", Error::UnknownIdentifier),
             ("{1, 2}", Error::UnexpectedToken),
         ] {
             assert_eq!(run_err(src).0, err, "{}", src);
