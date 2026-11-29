@@ -44,7 +44,7 @@ flash: build
 	python3 -m esptool --chip esp8266 --port $(PORT) --baud $(BAUD) write_flash -z \
 		--flash_mode keep --flash_freq keep --flash_size keep \
 		0x0 sdk/build/bootloader/bootloader.bin \
-		0x8000 sdk/build/partitions_singleapp.bin \
+		0x8000 sdk/build/partitions.bin \
 		0x10000 $(APP)
 
 monitor:

@@ -8,3 +8,6 @@ CONFIG_ESP8266_DEFAULT_CPU_FREQ_160=y
 CONFIG_CONSOLE_UART_BAUDRATE=115200
 # Only warnings and errors from the SDK on the console (gpio_config logs every call)
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+# The partition table with the files' partition (partitions.csv)
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"

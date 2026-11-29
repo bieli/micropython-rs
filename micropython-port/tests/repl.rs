@@ -180,6 +180,33 @@ fn version_and_file_commands() {
 }
 
 #[test]
+fn write_longer_than_the_arena() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // 10 000 bytes: 20 000 hex characters on one #@write line, more than the
+    // session's 16 KB arena (written as they come in), and not a multiple of
+    // the 256 characters written at a time
+    let data: Vec<u8> = (0..10_000u32).map(|i| (i * 7 + i / 256) as u8).collect();
+    let hex: String = data.iter().map(|b| format!("{:02x}", b)).collect();
+    let mut input = b"\x01#@open big.bin\x04#@write ".to_vec();
+    input.extend_from_slice(hex.as_bytes());
+    input.extend_from_slice(b"\x04#@close\x04#@get big.bin\x04#@write zz\x04");
+    let out = session("", &input);
+    assert!(
+        out.contains("OK10000\x04\x04>"),
+        "{}",
+        &out[..out.len().min(400)]
+    ); // #@close
+    let got = format!("OK{}\x04\x04>", hex);
+    assert!(out.contains(&got), "#@get gave other bytes");
+    // A #@write without an open file is still an error, not a crash
+    assert!(
+        out.ends_with("OK\x04OSError: no such file\n\x04>") || out.contains("OSError"),
+        "{}",
+        &out[out.len().saturating_sub(200)..]
+    );
+}
+
+#[test]
 fn soft_reset_runs_saved_main_py() {
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     // Save main.py in the raw REPL, back to the normal REPL, Ctrl-D: it runs

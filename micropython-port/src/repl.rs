@@ -117,6 +117,12 @@ const DELETE: u8 = 0x7F;
 
 /// The file run at boot, and by `#@save` / `#@cat` / `#@erase`.
 const MAIN_FILE: &str = "main.py";
+/// `#@write`'s hex is decoded and written as it arrives, this many
+/// characters at a time (128 bytes), so an upload needs little of the arena
+/// (on the ESP8266 it's 6 KB, and the session's REPL lines keep their text).
+const WRITE_PREFIX: &[u8] = b"#@write ";
+const WRITE_STREAM_HEX: usize = 256;
+
 /// Data bytes per `#@get` output chunk.
 const GET_CHUNK: usize = 256;
 
@@ -618,6 +624,8 @@ impl<'a, P: Port, O: Output, H: HardwareBridge> Repl<'_, 'a, P, O, H> {
         let mut overflow = false;
         // A file being uploaded with #@open / #@write / #@close
         let mut upload: Option<Writer> = None;
+        // An error while a `#@write` line was written as it came in
+        let mut write_error: Option<FsError> = None;
 
         loop {
             match self.wait_byte_raw() {
@@ -632,6 +640,7 @@ impl<'a, P: Port, O: Output, H: HardwareBridge> Repl<'_, 'a, P, O, H> {
                 CTRL_C => {
                     self.arena.clear();
                     overflow = false;
+                    write_error = None;
                 }
                 CTRL_D if self.arena.pending().is_empty() && !overflow => {
                     // Like MicroPython: the empty command is acknowledged first
@@ -643,6 +652,9 @@ impl<'a, P: Port, O: Output, H: HardwareBridge> Repl<'_, 'a, P, O, H> {
                     let result = if overflow {
                         self.arena.clear();
                         Err(RawError::Python(Error::OutOfMemory))
+                    } else if let Some(err) = write_error.take() {
+                        self.arena.clear();
+                        Err(RawError::Fs(err))
                     } else {
                         self.run_raw(files, &mut upload)
                     };
@@ -667,10 +679,32 @@ impl<'a, P: Port, O: Output, H: HardwareBridge> Repl<'_, 'a, P, O, H> {
                 byte => {
                     if !self.arena.push(byte) {
                         overflow = true;
+                    } else if self.arena.pending().len() == WRITE_PREFIX.len() + WRITE_STREAM_HEX
+                        && self.arena.pending().starts_with(WRITE_PREFIX)
+                    {
+                        if write_error.is_none() {
+                            write_error = self.stream_write(files, &mut upload).err();
+                        }
+                        self.arena.truncate(WRITE_PREFIX.len());
                     }
                 }
             }
         }
+    }
+
+    /// Writes the hex of a `#@write` line that has come in so far (after
+    /// its prefix) to the file being uploaded.
+    fn stream_write<F: Flash>(
+        &mut self,
+        files: Option<&RefCell<FlatFs<F>>>,
+        upload: &mut Option<Writer>,
+    ) -> Result<(), FsError> {
+        let mut fs = files.ok_or(FsError::NoRegion)?.borrow_mut();
+        let writer = upload.as_mut().ok_or(FsError::NotFound)?;
+        let mut chunk = [0u8; WRITE_STREAM_HEX / 2];
+        let hex = &self.arena.pending()[WRITE_PREFIX.len()..];
+        let n = hex_decode(hex, &mut chunk).ok_or(FsError::BadName)?;
+        fs.append(writer, &chunk[..n])
     }
 
     /// Runs a raw-REPL program, or a `#@` file command from `tools/mpy.py`.

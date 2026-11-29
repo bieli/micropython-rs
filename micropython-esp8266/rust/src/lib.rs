@@ -8,6 +8,7 @@
 mod bench;
 mod board;
 mod console;
+mod storage;
 pub mod sys;
 
 use core::fmt::Write;
@@ -162,11 +163,13 @@ pub extern "C" fn rust_main(stack_bytes: u32, heap: *mut u8, heap_bytes: u32) ->
     };
     let mut out = Console;
     let mut hw = board::Board::new();
-    micropython_port::run::<Esp8266Port, _, _, micropython_rs::flatfs::RamFlash<'static>>(
+    // main.py and other files, in the flash's `vfs` partition
+    let files = storage::mount().map(core::cell::RefCell::new);
+    micropython_port::run::<Esp8266Port, _, _, _>(
         &mut out,
         &mut hw,
         &BOOT_SCRIPT,
-        None,
+        files.as_ref(),
         take_memory(heap),
         None,
     )

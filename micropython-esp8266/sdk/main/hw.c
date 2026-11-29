@@ -19,6 +19,7 @@
 #include "esp_attr.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_partition.h"
 #include "spi_flash.h"
 #include "rom/ets_sys.h"
 
@@ -365,6 +366,33 @@ void mp_wdt_check(void) {
         portENTER_CRITICAL();
         for (;;) {}
     }
+}
+
+// ---- files: the `vfs` partition (partitions.csv) ----------------------------
+//
+// The SDK's partition functions check every access against the partition's
+// bounds: nothing outside it is written.
+
+static const esp_partition_t *vfs;
+
+static const esp_partition_t *vfs_partition(void) {
+    if (!vfs) vfs = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "vfs");
+    return vfs;
+}
+
+// Its size in bytes (0: no such partition)
+unsigned mp_vfs_size(void) { return vfs_partition() ? vfs_partition()->size : 0; }
+
+int mp_vfs_read(unsigned off, uint8_t *buf, unsigned len) {
+    return vfs_partition() && esp_partition_read(vfs, off, buf, len) == ESP_OK ? 0 : ERR_IO;
+}
+
+int mp_vfs_write(unsigned off, const uint8_t *data, unsigned len) {
+    return vfs_partition() && esp_partition_write(vfs, off, data, len) == ESP_OK ? 0 : ERR_IO;
+}
+
+int mp_vfs_erase(unsigned off, unsigned len) {
+    return vfs_partition() && esp_partition_erase_range(vfs, off, len) == ESP_OK ? 0 : ERR_IO;
 }
 
 // ---- the chip ---------------------------------------------------------------
