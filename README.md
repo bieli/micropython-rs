@@ -1761,17 +1761,17 @@ Flash size:        2 MiB
 Flash:             JEDEC ef7015, QSPI, XIP with a 16 KB cache
 SRAM size:         264 KiB
 PSRAM size:        0 KiB
-Stack size:        77 KiB
+Stack size:        74 KiB
 Code in RAM:       39052
 Python heap size:  64 KiB
 Python heap free:  55 KiB
 Unique ID:         xxxxxxxxxxxxxxxx
 Board:             WIZnet W5500-EVB-Pico
-Temperature:       38.3 C
+Temperature:       35.9 C
 Firmware:          0.1.0
-Commit:            aeef295
+Commit:            9f1923c
 Build:             full
-Uptime (ms):       3166
+Uptime (ms):       3110
 Reset cause:       RUN pin, debugger or a reboot from BOOTSEL
 Reset registers:   100 1 2000000 0 0 0 0 4ff824a4 20042000 1b89
 Console bytes lost: 239
@@ -1797,22 +1797,22 @@ native f64 sin (Mop/s)                       0.01
 native RAM write (MiB/s)                    228.9
 native RAM read (MiB/s)                      75.6
 native RAM copy (MiB/s)                     140.6
-native flash read, cached (MiB/s)            30.9
+native flash read, cached (MiB/s)            30.8
 native GPIO toggle, esp-hal (M/s)           13.33
 native GPIO toggle, register (M/s)          90.91
 native GPIO read, register (M/s)            32.26
 Python for loop (k/s)                        11.9
-Python int math (x*3+i)%k (k/s)               8.5
+Python int math (x*3+i)%k (k/s)               8.0
 Python float math y*a+b (k/s)                 8.9
-Python function call (k/s)                    5.4
-Python list append (k/s)                      7.8
+Python function call (k/s)                    5.3
+Python list append (k/s)                      7.2
 Python dict set (k/s)                         4.7
-Python str format (k/s)                       3.7
-Python pin_write (k/s)                        4.2
-Python Pin.value (k/s)                        1.3
+Python str format (k/s)                       3.1
+Python pin_write (k/s)                        4.1
+Python Pin.value (k/s)                        1.2
 ```
 
-Captured 2026-11-28 (firmware aeef295; the flash's unique ID left out). "Console bytes lost" counts output dropped
+Captured 2026-11-28 (firmware 9f1923c, with sockets and 128 function slots; the flash's unique ID left out). "Console bytes lost" counts output dropped
 while no terminal had the USB port open (the boot banner). "esp-hal" in a test's name is the shared `machine.py`'s
 label: here it's the board's `hw::toggle`.
 
@@ -1849,19 +1849,19 @@ clock), so the cores compare apart from their clocks. The full outputs are in ea
 | native RAM write (MiB/s) | 129.9 (1.67) | 86.2 (1.35) | 235.3 (2.94) | 234.8 (2.94) | 149.9 (1.87) | 296.1 (1.85) | 228.9 (1.83) |
 | native RAM read (MiB/s) | 117.7 (1.51) | 76.4 (1.19) | 63.9 (0.799) | 83.6 (1.04) | 121.1 (1.51) | 172.7 (1.08) | 75.6 (0.605) |
 | native RAM copy (MiB/s) | 75.9 (0.973) | 58.0 (0.906) | 118.7 (1.48) | 118.4 (1.48) | 108.4 (1.35) | 182 (1.14) | 140.6 (1.12) |
-| native flash read, cached (MiB/s) | 60.9 (0.781) | 62.1 (0.97) | 51.8 (0.647) | 83.1 (1.04) | 9.9 (0.124) | 45.1 (0.282) | 30.9 (0.247) |
+| native flash read, cached (MiB/s) | 60.9 (0.781) | 62.1 (0.97) | 51.8 (0.647) | 83.1 (1.04) | 9.9 (0.124) | 45.1 (0.282) | 30.8 (0.246) |
 | native GPIO toggle, esp-hal (M/s) | 7.61 (0.0976) | 8.03 (0.125) | 3.62 (0.0452) | 3.18 (0.0398) | 5.38 (0.0673) | 2.28 (0.0142) | 13.33 (0.107) |
 | native GPIO toggle, register (M/s) | 7.61 (0.0976) | 14.46 (0.226) | 9.7 (0.121) | 10.16 (0.127) | 11.64 (0.146) | 4.98 (0.0311) | 90.91 (0.727) |
 | native GPIO read, register (M/s) | 6.37 (0.0817) | 12.05 (0.188) | 7.44 (0.093) | 5.12 (0.064) | 12.31 (0.154) | 7.41 (0.0463) | 32.26 (0.258) |
 | Python for loop (k/s) | 11.3 (0.145) | 7.6 (0.119) | 11.5 (0.144) | 13.3 (0.166) | 13.1 (0.164) | 3.8 (0.0238) | 11.9 (0.0952) |
-| Python int math (x*3+i)%k (k/s) | 7.6 (0.0974) | 5.2 (0.0813) | 8.1 (0.101) | 9.2 (0.115) | 9.1 (0.114) | 2.2 (0.0138) | 8.5 (0.068) |
+| Python int math (x*3+i)%k (k/s) | 7.6 (0.0974) | 5.2 (0.0813) | 8.1 (0.101) | 9.2 (0.115) | 9.1 (0.114) | 2.2 (0.0138) | 8 (0.064) |
 | Python float math y*a+b (k/s) | 8.4 (0.108) | 5.8 (0.0906) | 8.7 (0.109) | 9.9 (0.124) | 9.5 (0.119) | 2.5 (0.0156) | 8.9 (0.0712) |
-| Python function call (k/s) | 4.8 (0.0615) | 3.3 (0.0516) | 4.9 (0.0613) | 5.6 (0.07) | 5.7 (0.0713) | 1.2 (0.0075) | 5.4 (0.0432) |
-| Python list append (k/s) | 7.0 (0.0897) | 5.0 (0.0781) | 6.5 (0.0813) | 8.1 (0.101) | 8.1 (0.101) | 1.7 (0.0106) | 7.8 (0.0624) |
+| Python function call (k/s) | 4.8 (0.0615) | 3.3 (0.0516) | 4.9 (0.0613) | 5.6 (0.07) | 5.7 (0.0713) | 1.2 (0.0075) | 5.3 (0.0424) |
+| Python list append (k/s) | 7.0 (0.0897) | 5.0 (0.0781) | 6.5 (0.0813) | 8.1 (0.101) | 8.1 (0.101) | 1.7 (0.0106) | 7.2 (0.0576) |
 | Python dict set (k/s) | 4.4 (0.0564) | 3.0 (0.0469) | 4.1 (0.0512) | 4.6 (0.0575) | 4.1 (0.0512) | 1.6 (0.01) | 4.7 (0.0376) |
-| Python str format (k/s) | 4.1 (0.0526) | 2.8 (0.0437) | 2.4 (0.03) | 5.2 (0.065) | 2.3 (0.0287) | 1 (0.00625) | 3.7 (0.0296) |
-| Python pin_write (k/s) | 3.7 (0.0474) | 2.6 (0.0406) | 2.9 (0.0362) | 3.6 (0.045) | 3.5 (0.0437) | 1 (0.00625) | 4.2 (0.0336) |
-| Python Pin.value (k/s) | 1.1 (0.0141) | 0.8 (0.0125) | 0.9 (0.0112) | 1.1 (0.0138) | 0.9 (0.0112) | 0.3 (0.00187) | 1.3 (0.0104) |
+| Python str format (k/s) | 4.1 (0.0526) | 2.8 (0.0437) | 2.4 (0.03) | 5.2 (0.065) | 2.3 (0.0287) | 1 (0.00625) | 3.1 (0.0248) |
+| Python pin_write (k/s) | 3.7 (0.0474) | 2.6 (0.0406) | 2.9 (0.0362) | 3.6 (0.045) | 3.5 (0.0437) | 1 (0.00625) | 4.1 (0.0328) |
+| Python Pin.value (k/s) | 1.1 (0.0141) | 0.8 (0.0125) | 0.9 (0.0112) | 1.1 (0.0138) | 0.9 (0.0112) | 0.3 (0.00187) | 1.2 (0.0096) |
 
 What the numbers say:
 
@@ -1885,7 +1885,7 @@ What the numbers say:
 * The RP2040 toggles a pin fastest of all, one per cycle (90.9 M/s at 125 MHz: SIO's GPIO_OUT_XOR), and has a
   hardware divider (i32 div 4.7 M/s). No FPU: floats are the compiler's routines (the boot ROM's are faster but get
   the sign of an infinity wrong, see its section). Python runs about as fast as on the 80 MHz ESP32 boards with its
-  hot loop in RAM (for loops 11.9 k/s, function calls 5.1 k/s).
+  hot loop in RAM (for loops 11.9 k/s, function calls 5.3 k/s).
 
 #### ESP32-S3 and ESP32-C3 (`CHIP=esp32s3`, `CHIP=esp32c3`)
 
