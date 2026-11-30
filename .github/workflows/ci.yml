@@ -100,6 +100,18 @@ jobs:
           /tmp/emu/bin/pip install --quiet unicorn==2.1.2
           /tmp/emu/bin/python tools/emulate.py --check
 
+      # The XIAO STM32C5 firmware (Cortex-M33, two FDCAN; EXPERIMENTAL, no
+      # board): formatting, lints, the builds, the UF2 file, and the firmware
+      # in an emulator (Unicorn's Cortex-M33, a model of FDCAN): REPL and CAN
+      - name: XIAO STM32C5 firmware, experimental (micropython-stm32c5)
+        working-directory: micropython-stm32c5
+        run: |
+          cargo fmt -- --check
+          make clippy
+          make uf2 LEVEL=minimal
+          make uf2
+          /tmp/emu/bin/python tools/emulate.py --check
+
       # Real tools against `mpy-cli --repl` on a pseudo-terminal (same REPL
       # protocol as the ESP32 firmware)
       - name: End-to-end tests with Thonny 3.2.7 and 5.0's backends and mpremote

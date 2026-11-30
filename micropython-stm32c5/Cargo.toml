@@ -1,0 +1,41 @@
+[package]
+name = "micropython-stm32c5"
+version = "0.1.0"
+edition = "2021"
+authors = ["Marcin Bielak <marcin.bieli+github+micropython-rs@gmail.com>"]
+license = "Apache-2.0"
+description = "EXPERIMENTAL micropython-rs firmware for the Seeed XIAO STM32C5 (STM32C5A3CG, Cortex-M33, dual FDCAN), written from ST's headers and datasheet, untested on hardware"
+
+[dependencies]
+# The core's exceptions, SysTick, the cycle counter; one core, so critical
+# sections only mask interrupts
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+# The startup code and link.x (memory/memory.x gives the memory map). No PAC
+# exists for the STM32C5 yet: the interrupt table is in main.rs ("device"),
+# and VTOR is set at reset (the TinyUF2 bootloader comes first)
+cortex-m-rt = { version = "0.7.5", features = ["device", "set-vtor"] }
+micropython-rs = { path = "..", default-features = false }
+# The board-independent REPL, raw REPL and #@ file commands
+micropython-port = { path = "../micropython-port" }
+# sqrt/sin for the float speed tests (machine.bench)
+libm = "0.2"
+
+[features]
+# The interpreter's level (as in micropython-esp32): full, medium or minimal.
+# float32: the Cortex-M33's FPU is single precision
+default = ["full", "float32"]
+full = ["micropython-rs/full"]
+medium = ["micropython-rs/medium"]
+minimal = ["micropython-rs/minimal"]
+float32 = ["micropython-rs/float32"]
+
+[profile.release]
+debug = true
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"

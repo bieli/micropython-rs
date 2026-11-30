@@ -1,0 +1,5 @@
+[build]
+# Cortex-M33 with its single-precision FPU
+target = "thumbv8m.main-none-eabihf"
+# cortex-m-rt's linker script; build.rs puts memory/ on its search path
+rustflags = ["-C", "link-arg=-Tlink.x"]

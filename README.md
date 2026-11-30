@@ -1948,6 +1948,80 @@ The CH570D (asked for first) can't run this interpreter: it has 12 KB of SRAM, a
 for itself and 30-43 KB of stack for one top-level statement (measured on the ESP32 and the RISC-V ESP32-C3). The
 CH585 is its family's chip with the RAM for it (the same QingKe V3C core).
 
+#### Seeed XIAO STM32C5 (STM32C5A3CG, Arm Cortex-M33, two FDCAN): EXPERIMENTAL, untested on hardware
+
+> **Experimental.** Written from ST's device pack and HAL for the STM32C5 ([stm32c5xx-dfp](https://github.com/STMicroelectronics/stm32c5xx-dfp),
+> [stm32c5xx-drivers](https://github.com/STMicroelectronics/stm32c5xx-drivers), BSD-3-Clause) and Zephyr's
+> `xiao_stm32c5` board files **without a board**: it builds, links and runs in an emulator, CAN included; nothing
+> has run on a chip yet.
+
+The XIAO STM32C5 in [`micropython-stm32c5/`](micropython-stm32c5): an STM32C5A3CG (Cortex-M33 with FPU, up to
+144 MHz, 1 MB flash, 256 KB SRAM, two FDCAN controllers), the XIAO's pins, an LSM6DSL IMU, a TCAN3403-Q1 CAN
+transceiver and Seeed's TinyUF2 bootloader. Stable Rust (`thumbv8m.main-none-eabihf`) with cortex-m-rt; there's
+no PAC for the STM32C5 yet, so the registers come from ST's `stm32c5a3xx.h` and the interrupt table is in `main.rs`.
+
+```sh
+cd micropython-stm32c5
+make uf2              # target/micropython-stm32c5.uf2 and .bin (LEVEL=medium|minimal, FLOAT=64)
+make flash            # copy it to the XIAOC5BOOT drive (double-tap reset)
+make emulate          # the firmware in an emulator: REPL and CAN checks
+```
+
+* Flash: after TinyUF2's 32 KB, at 0x08008000 (488 KB, as Zephyr's layout); cortex-m-rt sets VTOR there. The UF2
+  file has no family ID: none is published for the STM32C5 (Microsoft's list, Zephyr), and the UF2 specification
+  allows blocks without one; `make uf2 UF2_FAMILY=0x...` sets one if the bootloader needs it (unverified). The
+  `.bin` is for SWD (STM32CubeProgrammer or probe-rs at 0x08008000).
+* Clock: the reset clock, 48 MHz (HSIDIV3: the 144 MHz HSI / 3); APB undivided. The PSI to 144 MHz is a later step.
+* Console: USART1 on D6 (PA9, TX) and D7 (PA10, RX), 115200 8N1, through a 3.3 V USB-serial adapter, with a receive
+  interrupt (Ctrl-C stops a loop). USB CDC on the USB-C port: not yet (the USB driver is the next step).
+* Memory: a 64 KB heap, a 32 KB arena, 16 KB of module memory, 128 function slots; the stack is the remaining
+  120 KB, with the Cortex-M33's stack limit (MSPLIM) under it, so an overflow faults instead of overwriting the
+  statics. Flash: 321 KB (`full`), 307 KB `medium`, 287 KB `minimal`.
+* `machine`: pins (`Pin(n)`, n = port × 16 + pin: PA0 = 0, PB0 = 16, ...; the constants `PA0` ... `PH15`, the
+  XIAO's `D0`-`D14`, `D18`, `LED`; open drain too; D6/D7 and the USB pins refused), the green LED (PB12, lit
+  when low), time, `reset()`, `reset_cause()` (RCC_RSR), `unique_id()` (the 96-bit UID), `freq()`, `lscpu()`,
+  `bench()`.
+
+**CAN** (`src/can.rs`, the frozen `can` module): both FDCAN controllers by register, with MicroPython's `pyb.CAN`
+API.
+
+```python
+from can import CAN
+can = CAN(2, CAN.NORMAL, baudrate=500000)     # bus 2: the on-board transceiver (CAN_H, CAN_L)
+can.send(b'\x01\x02\x03', 0x123)
+print(can.recv(0, timeout=1000))              # (id, extframe, rtr, fmi, data)
+can.send(b'hi', 0x1ABCDEF, extframe=True)
+
+fd = CAN(1, CAN.NORMAL, baudrate=1000000, data_baudrate=4000000)   # bus 1: D11/D12, logic level
+fd.send(bytes(range(64)), 0x55, fdf=True, brs=True)
+CAN(2, CAN.SILENT_LOOPBACK).send(b'x', 1)     # a self test inside the controller
+```
+
+* Bus 1: FDCAN1 on D11 (PB8, RX) and D12 (PB9, TX), AF9, for an external transceiver. Bus 2: FDCAN2 on PB5/PB13,
+  AF9, through the XIAO's TCAN3403-Q1; its standby pin (PB14, D18) is driven low while the bus runs, high after
+  `deinit()`.
+* Modes as `pyb.CAN`'s: `NORMAL`, `LOOPBACK` (out on the bus and back: TEST.LBCK), `SILENT` (listen only:
+  CCCR.MON), `SILENT_LOOPBACK` (inside the controller, no bus or transceiver needed). Classic CAN (standard and
+  extended IDs, remote frames) and CAN FD (up to 64 bytes, bit rate switching; a length between the FD sizes is
+  padded with 0 to the next).
+* Bit timing from the 48 MHz kernel clock (PCLK1, `CCIPR1.FDCANSEL` = 0 after reset): nominal rates with an 87.5 %
+  sample point (80 % from 800 kbit/s), data rates with 75 % and transmitter delay compensation above 1 Mbit/s; a
+  rate that 48 MHz doesn't divide exactly (say 123 457 bit/s) is a `ValueError`.
+* The message RAM as ST's HAL lays it out (SRAMCAN at 0x4000AC00, 0x350 bytes per controller: 28 + 8 filters, Rx
+  FIFO 0 and 1, the Tx event FIFO, a Tx queue of 3, elements of 72 bytes). No filters yet: every frame goes to Rx
+  FIFO 0 (`setfilter()` raises `NotImplementedError`). `send(timeout=0)` queues (3 at a time); with a timeout it
+  waits until the frame is sent, and cancels it with an `OSError` if no node ACKs it. `recv()` polls, Ctrl-C stops
+  it. `state()`, `info()` (TEC, REC, pending, waiting) from PSR and ECR.
+
+`tools/emulate.py` (Unicorn's Cortex-M33, in CI): cortex-m-rt's reset code and the firmware run from the image at
+0x08008000; SysTick and USART1's interrupts are taken through the firmware's vector table (Unicorn has no NVIC: the
+emulator saves the CPU's state and calls the handler, honouring PRIMASK and NVIC_ISER); a model of FDCAN1/FDCAN2
+and their message RAM, from ST's definitions, loops frames back in the loopback modes and keeps them pending in
+normal mode (no other node to ACK). 24 checks pass: the REPL, `lscpu()`, the UID, the clock, a refused pin, the LED,
+classic CAN (standard, extended, remote frames), CAN FD with bit rate switching (20 and 21-to-24 bytes), the receive
+timeout, the error state, bad IDs and lengths refused, an unACKed frame's `OSError`, an impossible bit rate, and
+Ctrl-C. Not modelled: the clock tree, the pins' electrical side, CAN on a wire.
+
 #### The boards side by side (`machine.bench()`)
 
 Measured on 2026-11-28, each board with the firmware of this checkout's code (`machine.bench(True)`, full builds; the
