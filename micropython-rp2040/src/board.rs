@@ -998,7 +998,7 @@ fn cpu_info(reset_cause: i64, out: &mut Returns<'_>) -> Result<(), Error> {
         let _ = write!(id, "{:02x}", b);
     }
     let jedec = hw::flash_jedec_id();
-    let mut flash = Text::<40>::new();
+    let mut flash = Text::<64>::new();
     let _ = write!(
         flash,
         "JEDEC {:06x}, QSPI, XIP with a 16 KB cache",

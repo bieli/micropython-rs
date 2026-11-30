@@ -1643,49 +1643,206 @@ label: here it's the SDK's `gpio_set_level`.
 
 </details>
 
+#### WIZnet W5500-EVB-Pico (Raspberry Pi RP2040, Arm Cortex-M0+, W5500 Ethernet): in progress
+
+The RP2040 with a WIZnet W5500 Ethernet chip, in [`micropython-rp2040/`](micropython-rp2040): stable Rust
+(`thumbv6m-none-eabi`), rp2040-hal 0.12, no probe and no SDK. The second-stage bootloader for the board's flash is
+at its start; `make flash` gets the board into the boot ROM's BOOTSEL mode (a 1200-baud touch, or `machine.bootloader()`
+from MicroPython the first time) and writes the image with `picotool`.
+
+```text
+$ lsusb                                   # running micropython-rs
+Bus xxx Device xxx: ID 2e8a:000a micropython-rs micropython-rs RP2040
+$ journalctl -k
+usb 1-2: Product: micropython-rs RP2040
+cdc_acm 1-2:1.0: ttyACM0: USB ACM device
+$ lsusb                                   # in BOOTSEL
+Bus xxx Device xxx: ID 2e8a:0003 Raspberry Pi RP2 Boot
+```
+
+```bash
+rustup target add thumbv6m-none-eabi      # and picotool (on $PATH, $PICOTOOL or ~/apps/picotool)
+cd micropython-rp2040
+make flash        # build, convert to UF2 (tools/uf2.py), restart the board into BOOTSEL, write it with picotool
+make flash RAM_CODE=0   # the interpreter's hot loop from flash (default: from RAM)
+../micropython-esp32/tools/mpy.py --port /dev/ttyACM0 run myscript.py   # the same tools as the other boards
+```
+
+The first time, the board runs MicroPython (2e8a:0005): `tools/flash.py` calls its `machine.bootloader()`; on a board
+whose firmware has no USB, hold BOOTSEL while plugging it in. Keep the old firmware first: `picotool save -a
+backup.bin` in BOOTSEL (`picotool load -x backup.bin` puts it back).
+
+* The console is the chip's own USB (CDC-ACM, Raspberry Pi's VID with the Pico SDK serial port's PID 000a); as on
+  the nRF52840, output waits for a terminal to open the port.
+* Memory: a 64 KB heap, 96 function slots, 16 statement cache entries; the interpreter's hot loop (39 KB of lexer,
+  parser and evaluator) runs from RAM, copied there at boot (`memory.x`'s `.ram_text`, joined to the code in flash by
+  the linker's long-branch thunks); the stack is the remaining 77 KB, behind a 256-byte MPU guard.
+* Flash: the first MB is the firmware's, the second the files' (32 of up to 32 KB; `tools/mpy.py put` of 27 KB in
+  3.1 s), written through the boot ROM's routines from RAM (`src/flash.rs`, vendored from the rp2040-flash crate).
+* Pins: GP0-15, GP20-22 (the W5500's reset and interrupt), GP25 (the green LED) and GP26-28; GP16-19 (SPI0 to the
+  W5500 and its chip select) and GP23/24 (the board's supply pins) are refused. The ADC reads GP26-29 (GP29 is
+  VSYS/3) and the temperature sensor (`ADC(4)`, `cpu_temp()`). PWM: 8 slices, the two pins of a slice share a
+  frequency. I2C and SPI are in software on any free pins; UART0/UART1 on their pins.
+* `reset_cause()`: the chip's CHIP_RESET and WATCHDOG.REASON keep their last chip-level and watchdog reset over a
+  software reset (the board said "power on" after `machine.reset()`, "watchdog" after a flash), so
+  `machine.reset()` and `WDT()` leave words in the watchdog's scratch registers and the boot ROM's reboot record
+  counts as a hard reset; `lscpu()` shows the registers as they were at boot.
+
+**Ethernet** (`network.WIZNET5K`, MicroPython's API on this board). The W5500 does TCP, UDP and ARP itself in 8 hardware
+sockets, so the RP2040 keeps no IP stack: `src/w5500.rs` talks its SPI frames over SPI0 (15.6 MHz) and adds DHCP, DNS
+and NTP clients on UDP sockets and up to four TCP connections; the frozen `network`, `ntptime` and `urequests`
+(`http://`, HTTP/1.0, no TLS) are in `micropython-rp2040/modules/`.
+
+```python
+import network, urequests, ntptime
+nic = network.WIZNET5K()
+nic.active(True)
+nic.ifconfig('dhcp')                # waits for the link (about 2 s after a reset)
+print(nic.ifconfig(), nic.isconnected(), nic.config('mac'))
+ntptime.settime()
+r = urequests.get('http://example.com/')
+print(r.status_code, r.text[:60])
+```
+
+Checked on the board: a 100 Mb/s link, an address from the router's DHCP in 4 s, DNS, NTP, `urequests.get`; the
+board's own `main.py` from before this firmware (WIZNET5K, DHCP, a GET every 5 s with the W5500 held in reset in
+between, a watchdog) ran unchanged. The MAC is a locally administered one from the flash's unique ID.
+
+Found while bringing it up:
+
+* The boot ROM's float functions (the HAL's intrinsics) get the sign of an infinity wrong in their multiply:
+  `-1.0 * inf` was `inf`, `float('-inf')` was `inf` (the floats conformance script caught it), in single and double
+  precision alike. The ROM's doubles (`rom-v2-intrinsics`, twice as fast natively) stay off; a `FLOAT=32` build turns
+  the ROM's functions off altogether (the compiler's f32 routines are nearly as fast, 0.84 against 0.96 M adds/s).
+* `rp2040-flash` depends on rp2040-hal 0.11, whose ROM float functions clash with 0.12's at link time: its routines
+  are vendored instead (MIT OR Apache-2.0).
+* The hardware suite dropped every check with an empty detail (a parser bug, on every board); fixed, the RP2040's
+  count went from 73 to 80.
+
+`machine.bench()` at 125 MHz: 90.9 M i32 adds/s, 90.9 M GPIO toggles/s, 221 MiB/s RAM writes; Python for loops
+11.9 k/s: [the boards side by side](#the-boards-side-by-side-machinebench).
+
+<details>
+<summary>Example output: <code>machine.lscpu(True)</code> and <code>machine.bench(True, gpio=2)</code> on the W5500-EVB-Pico</summary>
+
+```text
+>>> import machine
+>>> machine.lscpu(True)
+Architecture:      armv6-m
+Byte Order:        Little Endian
+CPU(s):            2
+Vendor ID:         Raspberry Pi
+Model name:        RP2040
+CPU core:          Arm Cortex-M0+ (two; one runs the interpreter)
+CPU MHz:           125
+CPU max MHz:       133
+Clock source:      12 MHz crystal, PLL
+Flags:             pio usb ethernet(w5500) (no FPU, hardware divider in SIO)
+Flash size:        2 MiB
+Flash:             JEDEC ef7015, QSPI, XIP with a 16 KB cache
+SRAM size:         264 KiB
+PSRAM size:        0 KiB
+Stack size:        77 KiB
+Code in RAM:       39052
+Python heap size:  64 KiB
+Python heap free:  55 KiB
+Unique ID:         xxxxxxxxxxxxxxxx
+Board:             WIZnet W5500-EVB-Pico
+Temperature:       38.3 C
+Firmware:          0.1.0
+Commit:            aeef295
+Build:             full
+Uptime (ms):       3166
+Reset cause:       RUN pin, debugger or a reboot from BOOTSEL
+Reset registers:   100 1 2000000 0 0 0 0 4ff824a4 20042000 1b89
+Console bytes lost: 239
+>>> machine.bench(True, gpio=2)
+test at 125 MHz                             speed
+native i32 add (Mop/s)                      90.91
+native i32 mul (Mop/s)                       50.0
+native i32 div (Mop/s)                       4.69
+native i64 add (Mop/s)                      52.63
+native i64 mul (Mop/s)                       1.96
+native i64 div (Mop/s)                        0.2
+native count leading zeros (Mop/s)           2.72
+native f32 add (Mop/s)                       0.96
+native f32 mul (Mop/s)                       1.08
+native f32 div (Mop/s)                       0.73
+native f32 sqrt (Mop/s)                      0.13
+native f32 sin (Mop/s)                       0.02
+native f64 add (Mop/s)                       0.41
+native f64 mul (Mop/s)                       0.25
+native f64 div (Mop/s)                        0.1
+native f64 sqrt (Mop/s)                      0.04
+native f64 sin (Mop/s)                       0.01
+native RAM write (MiB/s)                    228.9
+native RAM read (MiB/s)                      75.6
+native RAM copy (MiB/s)                     140.6
+native flash read, cached (MiB/s)            30.9
+native GPIO toggle, esp-hal (M/s)           13.33
+native GPIO toggle, register (M/s)          90.91
+native GPIO read, register (M/s)            32.26
+Python for loop (k/s)                        11.9
+Python int math (x*3+i)%k (k/s)               8.5
+Python float math y*a+b (k/s)                 8.9
+Python function call (k/s)                    5.4
+Python list append (k/s)                      7.8
+Python dict set (k/s)                         4.7
+Python str format (k/s)                       3.7
+Python pin_write (k/s)                        4.2
+Python Pin.value (k/s)                        1.3
+```
+
+Captured 2026-11-28 (firmware aeef295; the flash's unique ID left out). "Console bytes lost" counts output dropped
+while no terminal had the USB port open (the boot banner). "esp-hal" in a test's name is the shared `machine.py`'s
+label: here it's the board's `hw::toggle`.
+
+</details>
+
 #### The boards side by side (`machine.bench()`)
 
 Measured on 2026-11-28, each board with the firmware of this checkout's code (`machine.bench(True)`, full builds; the
 Arm boards with 32-bit floats, the ESP32 boards with Wi-Fi in the build and at their default 80 MHz, `CPU_MHZ`; the
 TTGO, which has no LED for the pin tests, with `bench(True, gpio=25)`; the NodeMCU at its 160 MHz, the regular build
-(no Wi-Fi, 64-bit floats), with `bench(True, gpio=5)`). In brackets: the rate per MHz (divided by the
+(no Wi-Fi, 64-bit floats), with `bench(True, gpio=5)`; the W5500-EVB-Pico at 125 MHz, 64-bit floats, the hot loop in
+RAM, with `bench(True, gpio=2)`). In brackets: the rate per MHz (divided by the
 clock), so the cores compare apart from their clocks. The full outputs are in each board's section.
 
-| Test | XIAO MG24: EFR32MG24, Cortex-M33, 78 MHz | nice!nano: nRF52840, Cortex-M4F, 64 MHz | TTGO T-Display: ESP32, Xtensa LX6, 80 MHz | XIAO ESP32-S3: Xtensa LX7, 80 MHz | ESP32-C3 Super Mini: RISC-V, 80 MHz | NodeMCU V3: ESP8266EX, Xtensa LX106, 160 MHz |
-|---|---|---|---|---|---|---|
-| native i32 add (Mop/s) | 56.73 (0.727) | 46.0 (0.719) | 49.23 (0.615) | 53.33 (0.667) | 53.33 (0.667) | 106.29 (0.664) |
-| native i32 mul (Mop/s) | 22.29 (0.286) | 24.09 (0.376) | 19.39 (0.242) | 21.33 (0.267) | 30.48 (0.381) | 20.84 (0.13) |
-| native i32 div (Mop/s) | 7.34 (0.0941) | 6.02 (0.0941) | 8.09 (0.101) | 8.19 (0.102) | 3.88 (0.0485) | 1.02 (0.00638) |
-| native i64 add (Mop/s) | 32.84 (0.421) | 26.64 (0.416) | 10.32 (0.129) | 10.49 (0.131) | 17.78 (0.222) | 20.6 (0.129) |
-| native i64 mul (Mop/s) | 17.33 (0.222) | 13.67 (0.214) | 8.89 (0.111) | 9.14 (0.114) | 6.81 (0.0851) | 2.12 (0.0133) |
-| native i64 div (Mop/s) | 0.27 (0.00346) | 0.22 (0.00344) | 0.6 (0.0075) | 0.61 (0.00762) | 0.37 (0.00462) | 0.21 (0.00131) |
-| native count leading zeros (Mop/s) | 22.29 (0.286) | 18.07 (0.282) | 21.33 (0.267) | 22.86 (0.286) | 2.79 (0.0349) | 43.73 (0.273) |
-| native f32 add (Mop/s) | 39.0 (0.5) | 24.25 (0.379) | 18.28 (0.229) | 19.39 (0.242) | 0.85 (0.0106) | 3.91 (0.0244) |
-| native f32 mul (Mop/s) | 36.71 (0.471) | 29.77 (0.465) | 18.28 (0.229) | 19.39 (0.242) | 0.62 (0.00775) | 1.86 (0.0116) |
-| native f32 div (Mop/s) | 5.2 (0.0667) | 4.22 (0.0659) | 0.46 (0.00575) | 1.55 (0.0194) | 0.41 (0.00512) | 0.52 (0.00325) |
-| native f32 sqrt (Mop/s) | 0.71 (0.0091) | 0.64 (0.01) | 0.53 (0.00663) | 0.59 (0.00737) | 0.26 (0.00325) | 0.15 (<0.001) |
-| native f32 sin (Mop/s) | 0.04 (<0.001) | 0.03 (<0.001) | 0.07 (<0.001) | 0.07 (<0.001) | 0.03 (<0.001) | 0.09 (<0.001) |
-| native f64 add (Mop/s) | 0.52 (0.00667) | 0.36 (0.00562) | 1.62 (0.0203) | 1.57 (0.0196) | 0.66 (0.00825) | 3.26 (0.0204) |
-| native f64 mul (Mop/s) | 0.6 (0.00769) | 0.45 (0.00703) | 0.81 (0.0101) | 0.83 (0.0104) | 0.35 (0.00437) | 0.93 (0.00581) |
-| native f64 div (Mop/s) | 0.43 (0.00551) | 0.33 (0.00516) | 0.16 (0.002) | 0.18 (0.00225) | 0.21 (0.00262) | 0.25 (0.00156) |
-| native f64 sqrt (Mop/s) | 0.16 (0.00205) | 0.12 (0.00187) | 0.16 (0.002) | 0.16 (0.002) | 0.13 (0.00163) | 0.04 (<0.001) |
-| native f64 sin (Mop/s) | 0.02 (<0.001) | 0.01 (<0.001) | 0.03 (<0.001) | 0.03 (<0.001) | 0.02 (<0.001) | 0.05 (<0.001) |
-| native RAM write (MiB/s) | 129.9 (1.67) | 86.2 (1.35) | 235.3 (2.94) | 234.8 (2.94) | 149.9 (1.87) | 296.1 (1.85) |
-| native RAM read (MiB/s) | 117.7 (1.51) | 76.4 (1.19) | 63.9 (0.799) | 83.6 (1.04) | 121.1 (1.51) | 172.7 (1.08) |
-| native RAM copy (MiB/s) | 75.9 (0.973) | 58.0 (0.906) | 118.7 (1.48) | 118.4 (1.48) | 108.4 (1.35) | 182 (1.14) |
-| native flash read, cached (MiB/s) | 60.9 (0.781) | 62.1 (0.97) | 51.8 (0.647) | 83.1 (1.04) | 9.9 (0.124) | 45.1 (0.282) |
-| native GPIO toggle, esp-hal (M/s) | 7.61 (0.0976) | 8.03 (0.125) | 3.62 (0.0452) | 3.18 (0.0398) | 5.38 (0.0673) | 2.28 (0.0142) |
-| native GPIO toggle, register (M/s) | 7.61 (0.0976) | 14.46 (0.226) | 9.7 (0.121) | 10.16 (0.127) | 11.64 (0.146) | 4.98 (0.0311) |
-| native GPIO read, register (M/s) | 6.37 (0.0817) | 12.05 (0.188) | 7.44 (0.093) | 5.12 (0.064) | 12.31 (0.154) | 7.41 (0.0463) |
-| Python for loop (k/s) | 11.3 (0.145) | 7.6 (0.119) | 11.5 (0.144) | 13.3 (0.166) | 13.1 (0.164) | 3.8 (0.0238) |
-| Python int math (x*3+i)%k (k/s) | 7.6 (0.0974) | 5.2 (0.0813) | 8.1 (0.101) | 9.2 (0.115) | 9.1 (0.114) | 2.2 (0.0138) |
-| Python float math y*a+b (k/s) | 8.4 (0.108) | 5.8 (0.0906) | 8.7 (0.109) | 9.9 (0.124) | 9.5 (0.119) | 2.5 (0.0156) |
-| Python function call (k/s) | 4.8 (0.0615) | 3.3 (0.0516) | 4.9 (0.0613) | 5.6 (0.07) | 5.7 (0.0713) | 1.2 (0.0075) |
-| Python list append (k/s) | 7.0 (0.0897) | 5.0 (0.0781) | 6.5 (0.0813) | 8.1 (0.101) | 8.1 (0.101) | 1.7 (0.0106) |
-| Python dict set (k/s) | 4.4 (0.0564) | 3.0 (0.0469) | 4.1 (0.0512) | 4.6 (0.0575) | 4.1 (0.0512) | 1.6 (0.01) |
-| Python str format (k/s) | 4.1 (0.0526) | 2.8 (0.0437) | 2.4 (0.03) | 5.2 (0.065) | 2.3 (0.0287) | 1 (0.00625) |
-| Python pin_write (k/s) | 3.7 (0.0474) | 2.6 (0.0406) | 2.9 (0.0362) | 3.6 (0.045) | 3.5 (0.0437) | 1 (0.00625) |
-| Python Pin.value (k/s) | 1.1 (0.0141) | 0.8 (0.0125) | 0.9 (0.0112) | 1.1 (0.0138) | 0.9 (0.0112) | 0.3 (0.00187) |
+| Test | XIAO MG24: EFR32MG24, Cortex-M33, 78 MHz | nice!nano: nRF52840, Cortex-M4F, 64 MHz | TTGO T-Display: ESP32, Xtensa LX6, 80 MHz | XIAO ESP32-S3: Xtensa LX7, 80 MHz | ESP32-C3 Super Mini: RISC-V, 80 MHz | NodeMCU V3: ESP8266EX, Xtensa LX106, 160 MHz | W5500-EVB-Pico: RP2040, Cortex-M0+, 125 MHz |
+|---|---|---|---|---|---|---|---|
+| native i32 add (Mop/s) | 56.73 (0.727) | 46.0 (0.719) | 49.23 (0.615) | 53.33 (0.667) | 53.33 (0.667) | 106.29 (0.664) | 90.91 (0.727) |
+| native i32 mul (Mop/s) | 22.29 (0.286) | 24.09 (0.376) | 19.39 (0.242) | 21.33 (0.267) | 30.48 (0.381) | 20.84 (0.13) | 50 (0.4) |
+| native i32 div (Mop/s) | 7.34 (0.0941) | 6.02 (0.0941) | 8.09 (0.101) | 8.19 (0.102) | 3.88 (0.0485) | 1.02 (0.00638) | 4.69 (0.0375) |
+| native i64 add (Mop/s) | 32.84 (0.421) | 26.64 (0.416) | 10.32 (0.129) | 10.49 (0.131) | 17.78 (0.222) | 20.6 (0.129) | 52.63 (0.421) |
+| native i64 mul (Mop/s) | 17.33 (0.222) | 13.67 (0.214) | 8.89 (0.111) | 9.14 (0.114) | 6.81 (0.0851) | 2.12 (0.0133) | 1.96 (0.0157) |
+| native i64 div (Mop/s) | 0.27 (0.00346) | 0.22 (0.00344) | 0.6 (0.0075) | 0.61 (0.00762) | 0.37 (0.00462) | 0.21 (0.00131) | 0.2 (0.0016) |
+| native count leading zeros (Mop/s) | 22.29 (0.286) | 18.07 (0.282) | 21.33 (0.267) | 22.86 (0.286) | 2.79 (0.0349) | 43.73 (0.273) | 2.72 (0.0218) |
+| native f32 add (Mop/s) | 39.0 (0.5) | 24.25 (0.379) | 18.28 (0.229) | 19.39 (0.242) | 0.85 (0.0106) | 3.91 (0.0244) | 0.96 (0.00768) |
+| native f32 mul (Mop/s) | 36.71 (0.471) | 29.77 (0.465) | 18.28 (0.229) | 19.39 (0.242) | 0.62 (0.00775) | 1.86 (0.0116) | 1.08 (0.00864) |
+| native f32 div (Mop/s) | 5.2 (0.0667) | 4.22 (0.0659) | 0.46 (0.00575) | 1.55 (0.0194) | 0.41 (0.00512) | 0.52 (0.00325) | 0.73 (0.00584) |
+| native f32 sqrt (Mop/s) | 0.71 (0.0091) | 0.64 (0.01) | 0.53 (0.00663) | 0.59 (0.00737) | 0.26 (0.00325) | 0.15 (<0.001) | 0.13 (0.00104) |
+| native f32 sin (Mop/s) | 0.04 (<0.001) | 0.03 (<0.001) | 0.07 (<0.001) | 0.07 (<0.001) | 0.03 (<0.001) | 0.09 (<0.001) | 0.02 (<0.001) |
+| native f64 add (Mop/s) | 0.52 (0.00667) | 0.36 (0.00562) | 1.62 (0.0203) | 1.57 (0.0196) | 0.66 (0.00825) | 3.26 (0.0204) | 0.41 (0.00328) |
+| native f64 mul (Mop/s) | 0.6 (0.00769) | 0.45 (0.00703) | 0.81 (0.0101) | 0.83 (0.0104) | 0.35 (0.00437) | 0.93 (0.00581) | 0.25 (0.002) |
+| native f64 div (Mop/s) | 0.43 (0.00551) | 0.33 (0.00516) | 0.16 (0.002) | 0.18 (0.00225) | 0.21 (0.00262) | 0.25 (0.00156) | 0.1 (<0.001) |
+| native f64 sqrt (Mop/s) | 0.16 (0.00205) | 0.12 (0.00187) | 0.16 (0.002) | 0.16 (0.002) | 0.13 (0.00163) | 0.04 (<0.001) | 0.04 (<0.001) |
+| native f64 sin (Mop/s) | 0.02 (<0.001) | 0.01 (<0.001) | 0.03 (<0.001) | 0.03 (<0.001) | 0.02 (<0.001) | 0.05 (<0.001) | 0.01 (<0.001) |
+| native RAM write (MiB/s) | 129.9 (1.67) | 86.2 (1.35) | 235.3 (2.94) | 234.8 (2.94) | 149.9 (1.87) | 296.1 (1.85) | 228.9 (1.83) |
+| native RAM read (MiB/s) | 117.7 (1.51) | 76.4 (1.19) | 63.9 (0.799) | 83.6 (1.04) | 121.1 (1.51) | 172.7 (1.08) | 75.6 (0.605) |
+| native RAM copy (MiB/s) | 75.9 (0.973) | 58.0 (0.906) | 118.7 (1.48) | 118.4 (1.48) | 108.4 (1.35) | 182 (1.14) | 140.6 (1.12) |
+| native flash read, cached (MiB/s) | 60.9 (0.781) | 62.1 (0.97) | 51.8 (0.647) | 83.1 (1.04) | 9.9 (0.124) | 45.1 (0.282) | 30.9 (0.247) |
+| native GPIO toggle, esp-hal (M/s) | 7.61 (0.0976) | 8.03 (0.125) | 3.62 (0.0452) | 3.18 (0.0398) | 5.38 (0.0673) | 2.28 (0.0142) | 13.33 (0.107) |
+| native GPIO toggle, register (M/s) | 7.61 (0.0976) | 14.46 (0.226) | 9.7 (0.121) | 10.16 (0.127) | 11.64 (0.146) | 4.98 (0.0311) | 90.91 (0.727) |
+| native GPIO read, register (M/s) | 6.37 (0.0817) | 12.05 (0.188) | 7.44 (0.093) | 5.12 (0.064) | 12.31 (0.154) | 7.41 (0.0463) | 32.26 (0.258) |
+| Python for loop (k/s) | 11.3 (0.145) | 7.6 (0.119) | 11.5 (0.144) | 13.3 (0.166) | 13.1 (0.164) | 3.8 (0.0238) | 11.9 (0.0952) |
+| Python int math (x*3+i)%k (k/s) | 7.6 (0.0974) | 5.2 (0.0813) | 8.1 (0.101) | 9.2 (0.115) | 9.1 (0.114) | 2.2 (0.0138) | 8.5 (0.068) |
+| Python float math y*a+b (k/s) | 8.4 (0.108) | 5.8 (0.0906) | 8.7 (0.109) | 9.9 (0.124) | 9.5 (0.119) | 2.5 (0.0156) | 8.9 (0.0712) |
+| Python function call (k/s) | 4.8 (0.0615) | 3.3 (0.0516) | 4.9 (0.0613) | 5.6 (0.07) | 5.7 (0.0713) | 1.2 (0.0075) | 5.4 (0.0432) |
+| Python list append (k/s) | 7.0 (0.0897) | 5.0 (0.0781) | 6.5 (0.0813) | 8.1 (0.101) | 8.1 (0.101) | 1.7 (0.0106) | 7.8 (0.0624) |
+| Python dict set (k/s) | 4.4 (0.0564) | 3.0 (0.0469) | 4.1 (0.0512) | 4.6 (0.0575) | 4.1 (0.0512) | 1.6 (0.01) | 4.7 (0.0376) |
+| Python str format (k/s) | 4.1 (0.0526) | 2.8 (0.0437) | 2.4 (0.03) | 5.2 (0.065) | 2.3 (0.0287) | 1 (0.00625) | 3.7 (0.0296) |
+| Python pin_write (k/s) | 3.7 (0.0474) | 2.6 (0.0406) | 2.9 (0.0362) | 3.6 (0.045) | 3.5 (0.0437) | 1 (0.00625) | 4.2 (0.0336) |
+| Python Pin.value (k/s) | 1.1 (0.0141) | 0.8 (0.0125) | 0.9 (0.0112) | 1.1 (0.0138) | 0.9 (0.0112) | 0.3 (0.00187) | 1.3 (0.0104) |
 
 What the numbers say:
 
@@ -1700,12 +1857,16 @@ What the numbers say:
 * RAM writes: the ESP32 and the S3 are fastest (235 MiB/s at 80 MHz); flash reads through the cache are slowest on
   the C3 (9.9 MiB/s).
 * f32 `sqrt` and `sin` run in software everywhere (`libm`; the FPUs' square root instruction isn't used), and doubles
-  are software on all six (single-precision or no FPU).
+  are software on all seven (single-precision or no FPU).
 * The ESP8266 adds integers as fast per MHz as the others (0.664), at twice their clock, but has no FPU (f32 add 3.9
   M/s) and no divider (i32 div 1.0 M/s); its RAM is the fastest of all (296 MiB/s writes). Python runs 3-4 times
   slower than on the 80 MHz ESP32 boards (for loops 3.8 k/s, 0.024 per MHz): the interpreter runs from flash
   through a 16 KB cache (the ESP32 keeps its hot loop in IRAM, which the ESP8266 hasn't room for), so most of a
   loop pass is cache misses.
+* The RP2040 toggles a pin fastest of all, one per cycle (90.9 M/s at 125 MHz: SIO's GPIO_OUT_XOR), and has a
+  hardware divider (i32 div 4.7 M/s). No FPU: floats are the compiler's routines (the boot ROM's are faster but get
+  the sign of an infinity wrong, see its section). Python runs about as fast as on the 80 MHz ESP32 boards with its
+  hot loop in RAM (for loops 11.9 k/s, function calls 5.1 k/s).
 
 #### ESP32-S3 and ESP32-C3 (`CHIP=esp32s3`, `CHIP=esp32c3`)
 
@@ -2988,7 +3149,7 @@ help() lists functions. Ctrl-C stops a script, Ctrl-D soft resets, Ctrl-E pastes
 ## Hardware regression tests
 
 [`tests/hardware/`](tests/hardware) tests every feature on every connected board: the ESP32 (TTGO T-Display), the
-ESP32-S3 and ESP32-C3, the XIAO MG24, the nRF52840 and the ESP8266 (NodeMCU V3). One command finds the boards by their USB IDs, asks each what
+ESP32-S3 and ESP32-C3, the XIAO MG24, the nRF52840, the ESP8266 (NodeMCU V3) and the RP2040 (W5500-EVB-Pico). One command finds the boards by their USB IDs, asks each what
 it is (`#@version`: chip, build features, float size, commit), optionally reflashes it with its own build options, runs
 the tests and writes a report:
 
@@ -3009,7 +3170,7 @@ and `log.txt` in the report folder (`latest` links to the newest). Needs pyseria
 |---|---|
 | host ([`host_tests.py`](tests/hardware/host_tests.py)) | The REPL as a person uses it, over the serial port: the banner, a line, a `...` block, the up arrow, backspace, Ctrl-C (a line, an endless loop), paste mode, a traceback, Ctrl-D (13 checks); 10 lines of 120 characters typed at 4 ms per key; `machine.reset()` and the board coming back with `SOFT_RESET`; with `--destructive` a watchdog reset (`WDT_RESET`) |
 | conformance | [`tests/cpython/*.py`](tests/cpython) run on the board: its output must be CPython's (the `.out` files), where the build has what a script needs (64-bit floats, a file system) |
-| board ([`board/t_*.py`](tests/hardware/board)) | Run on the board after a small harness: `time` (sleeps, ticks, RTC, gmtime/mktime), `machine` (freq, IDs, reset cause, lscpu, a native benchmark), pins (output read back, pulls, refused pins), files, ADC, PWM (measured by the ADC on the MG24), I2C (a scan, an absent device), UART and SPI loopbacks on one pin (where the chip allows), timers and pin interrupts, memory (`MemoryError`, `RecursionError`, collection), and the board's own modules: `display`, `vga` (its timing measured on the pins), `mic`, `imu`, Wi-Fi |
+| board ([`board/t_*.py`](tests/hardware/board)) | Run on the board after a small harness: `time` (sleeps, ticks, RTC, gmtime/mktime), `machine` (freq, IDs, reset cause, lscpu, a native benchmark), pins (output read back, pulls, refused pins), files, ADC, PWM (measured by the ADC on the MG24), I2C (a scan, an absent device), UART and SPI loopbacks on one pin (where the chip allows), timers and pin interrupts, memory (`MemoryError`, `RecursionError`, collection), and the board's own modules: `display`, `vga` (its timing measured on the pins), `mic`, `imu`, Wi-Fi, Ethernet (`lan`: link, DHCP, DNS, NTP, HTTP on the W5500-EVB-Pico) |
 
 A feature the build doesn't have is a SKIP with the reason, not a FAIL. A board test prints one line per check,
 `@@ PASS|FAIL|SKIP name :: detail`; a new test is a `t_<name>.py` with `check(name, condition, detail)` calls in
@@ -3026,12 +3187,15 @@ Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
 | XIAO MG24 (Sense) | default | 72 | 0 | 5 | 55 s |
 | nice!nano (nRF52840) | default | 50 | 0 | 18 | 51 s |
 | NodeMCU V3 (ESP8266) | default | 65 | 0 | 9 | 64 s |
+| W5500-EVB-Pico (RP2040) | default | 80 | 0 | 8 | 55 s |
 
 The skips are what a build doesn't have: the loopbacks without a jumper (only the MG24 routes TX and RX to one pin),
 the other boards' modules (`display`, `vga`, `mic`, `imu`, Wi-Fi), 64-bit floats on the Arm boards, and on the
 nRF52840 its ADC, PWM, I2C, timers and file system (not written yet), on the ESP8266 the pull-down (GPIO0-15 have
 none). With `--destructive`, the watchdog reset passed on the TTGO, the S3, the MG24 and the ESP8266 (the nRF52840 has
-no watchdog yet: a SKIP). The ESP8266's row was measured later the same day, when that board was added. What the suite found on its first runs:
+no watchdog yet: a SKIP). The ESP8266's and the RP2040's rows were measured later the same day, when those boards were
+added; the RP2040's after a parser fix that counts checks with an empty detail, which the runs before dropped (their
+counts are low by those passes: no failure was hidden, a failure always has a detail). What the suite found on its first runs:
 
 * `vga.deinit()` left the pins routed to I2S: `Pin(25)` then read back 0 whatever was written. It now gives them back
   as plain GPIO.

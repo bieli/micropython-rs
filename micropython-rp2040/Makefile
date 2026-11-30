@@ -3,7 +3,7 @@
 # ROM's BOOTSEL mode with picotool (tools/flash.py), no probe.
 #
 #   make flash        # build, convert to UF2, get the board into BOOTSEL, write it
-#   make build | uf2 | clippy | size
+#   make build | uf2 | clippy
 #   make flash LEVEL=medium  # the interpreter's level: full (default), medium, minimal
 #   make flash FLOAT=32      # 32-bit floats (64-bit by default: no FPU, software either way)
 #   make flash RAM_CODE=0    # the interpreter's hot loop from flash (default: from RAM)
@@ -23,7 +23,7 @@ FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLO
 
 GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='*' 2>/dev/null)
 
-.PHONY: all build uf2 flash clippy size clean
+.PHONY: all build uf2 flash clippy clean
 
 all: flash
 

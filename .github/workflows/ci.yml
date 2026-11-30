@@ -21,7 +21,7 @@ jobs:
       - name: Install Rust toolchain, LLVM tools, and embedded targets (ARM + RISC-V)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: thumbv7em-none-eabihf, thumbv8m.main-none-eabihf, riscv32imc-unknown-none-elf
+          targets: thumbv7em-none-eabihf, thumbv8m.main-none-eabihf, riscv32imc-unknown-none-elf, thumbv6m-none-eabi
           components: rustfmt, clippy, llvm-tools-preview
 
       - name: Install cargo-llvm-cov
@@ -74,6 +74,17 @@ jobs:
           make clippy
           make size
           make uf2
+
+      # The RP2040 firmware (W5500-EVB-Pico, Cortex-M0+): formatting, lints,
+      # the release build with the hot loop in RAM and the UF2 file
+      # (tools/uf2.py refuses an image that reaches into the files' MB)
+      - name: RP2040 firmware (micropython-rp2040)
+        working-directory: micropython-rp2040
+        run: |
+          cargo fmt -- --check
+          make clippy
+          make uf2
+          make uf2 RAM_CODE=0 FLOAT=32
 
       # Real tools against `mpy-cli --repl` on a pseudo-terminal (same REPL
       # protocol as the ESP32 firmware)
