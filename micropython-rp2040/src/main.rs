@@ -17,6 +17,7 @@ mod flash;
 mod hw;
 mod storage;
 mod usb;
+mod w5500;
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};

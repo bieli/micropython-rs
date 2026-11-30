@@ -13,6 +13,7 @@ use rp2040_hal::Watchdog;
 
 use crate::clock;
 use crate::hw::{self, SoftI2c, SoftSpi};
+use crate::w5500::{self, W5500};
 
 /// The default I2C pins (the Pico's I2C0: GP4 SDA, GP5 SCL).
 pub const I2C_SDA: i64 = 4;
@@ -39,7 +40,7 @@ const FUNCTIONS: &[HwFn] = &[
     HwFn::new(
         "pin_mode",
         "pin, mode",
-        "mode: OUT, IN, IN_PULLUP, IN_PULLDOWN, OUT_OD, OUT_OD_PULLUP (GP0-15, 22, 25-28)",
+        "mode: OUT, IN, IN_PULLUP, IN_PULLDOWN, OUT_OD, OUT_OD_PULLUP (GP0-15, 20-22, 25-28)",
     ),
     HwFn::new("pin_write", "pin, value", "Set an output pin to 0 or 1"),
     HwFn::new("pin_read", "pin", "Read a pin: 0 or 1"),
@@ -146,6 +147,38 @@ const FUNCTIONS: &[HwFn] = &[
         "Chip, CPU, memory and build details as a dict (machine.lscpu())",
     )
     .returning_values(),
+    // Ethernet: the W5500 (use network.WIZNET5K, ntptime, urequests)
+    HwFn::with_args("lan_active", 0, 1, "[on]", "The W5500 on/off; returns whether it's on"),
+    HwFn::new("lan_dhcp", "", "Get an address from a DHCP server (OSError if none answers)"),
+    HwFn::new("lan_ifconfig", "", "(IP, netmask, gateway, DNS)").returning_values(),
+    HwFn::new("lan_set_ifconfig", "ip, netmask, gateway, dns", "Static addresses"),
+    HwFn::new("lan_link", "", "The cable: 0 no link, else 10 or 100 (Mb/s)"),
+    HwFn::new("lan_mac", "", "The W5500's MAC address (6 bytes, from the flash's unique ID)").returning_bytes(),
+    HwFn::new("lan_resolve", "host", "A name's IPv4 address, as a str (DNS)").returning_values(),
+    HwFn::with_args(
+        "lan_ntp",
+        1,
+        2,
+        "host, [timeout_ms]",
+        "Time from an NTP server: microseconds since 2000-01-01 (use ntptime)",
+    ),
+    HwFn::with_args(
+        "lan_tcp_open",
+        2,
+        3,
+        "host, port, [timeout_ms]",
+        "A TCP connection (up to 4 at once): its number",
+    ),
+    HwFn::new("lan_tcp_send", "sock, data", "Send bytes or a str; returns how many"),
+    HwFn::with_args(
+        "lan_tcp_recv",
+        1,
+        3,
+        "sock, [n], [timeout_ms]",
+        "Up to n received bytes (default 512); b'' when the peer has closed",
+    )
+    .returning_bytes(),
+    HwFn::new("lan_tcp_close", "sock", "Close a TCP connection"),
     HwFn::with_args(
         "cpu_bench",
         1,
@@ -211,7 +244,8 @@ const CONSTANTS: &[(&str, i64)] = &[
     ("LED", hw::LED as i64),
     ("I2C_SDA", I2C_SDA),
     ("I2C_SCL", I2C_SCL),
-    // The W5500's pins (SPI0), for reference (scripts can't take them)
+    // The W5500's pins: SPI0 and its chip select (scripts can't take them),
+    // its reset and interrupt (they may)
     ("W5500_MISO", 16),
     ("W5500_CS", 17),
     ("W5500_SCK", 18),
@@ -231,6 +265,11 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
         "time",
         include_str!("../../micropython-esp32/modules/time.py"),
     ),
+    // Ethernet (this board's): network.WIZNET5K, ntptime, urequests
+    ("network", include_str!("../modules/network.py")),
+    ("ntptime", include_str!("../modules/ntptime.py")),
+    ("urequests", include_str!("../modules/urequests.py")),
+    ("requests", include_str!("../modules/urequests.py")),
 ];
 
 /// The longest frozen module's text (in flash): `bench`'s flash read test.
@@ -266,6 +305,9 @@ pub struct Board {
     i2c: Option<SoftI2c>,
     spi: Option<SoftSpi>,
     uart: Option<usize>,
+    lan: W5500,
+    /// The TCP sockets (4-7) in use, a bit each.
+    tcp_used: u8,
 }
 
 fn non_negative(v: i64) -> Result<u64, Error> {
@@ -312,6 +354,23 @@ impl Board {
             i2c: None,
             spi: None,
             uart: None,
+            lan: W5500::new(),
+            tcp_used: 0,
+        }
+    }
+
+    fn lan(&mut self) -> Result<&mut W5500, Error> {
+        if !self.lan.active {
+            return Err(Error::IoError); // nic.active(True) first
+        }
+        Ok(&mut self.lan)
+    }
+
+    /// A TCP socket number of ours that's open.
+    fn tcp_sock(&self, v: i64) -> Result<u8, Error> {
+        match u8::try_from(v) {
+            Ok(n) if (4..8).contains(&n) && self.tcp_used & 1 << n != 0 => Ok(n),
+            _ => Err(Error::ValueError),
         }
     }
 
@@ -582,6 +641,77 @@ impl HardwareBridge for Board {
                 self.wall_offset_us = wall - clock::now_us() as i64;
                 Ok(None)
             }
+            "lan_active" => {
+                if let Some(on) = args.first() {
+                    if on.int()? != 0 {
+                        if !self.lan.active {
+                            self.lan.start()?;
+                        }
+                    } else {
+                        self.lan.stop();
+                        self.tcp_used = 0;
+                    }
+                }
+                Ok(Some(self.lan.active as i64))
+            }
+            "lan_dhcp" => self.lan()?.dhcp().map(|()| None),
+            "lan_set_ifconfig" => {
+                let mut addr = [[0u8; 4]; 4];
+                for (i, a) in addr.iter_mut().enumerate() {
+                    *a = w5500::parse_ip(args[i].str()?).ok_or(Error::ValueError)?;
+                }
+                let lan = self.lan()?;
+                lan.addr = addr;
+                lan.apply_addresses();
+                Ok(None)
+            }
+            "lan_link" => {
+                if !self.lan.active {
+                    return Ok(Some(0));
+                }
+                let (up, speed, _) = self.lan.link();
+                Ok(Some(if up { speed as i64 } else { 0 }))
+            }
+            "lan_ntp" => {
+                let host = args[0].str()?;
+                let timeout = match args.get(1) {
+                    Some(t) => u32::try_from(t.int()?)
+                        .map_err(|_| Error::ValueError)?
+                        .clamp(1, 60_000),
+                    None => 1000,
+                };
+                self.lan()?.ntp(host, timeout).map(Some)
+            }
+            "lan_tcp_open" => {
+                let (host, port) = (
+                    args[0].str()?,
+                    u16::try_from(int(1)?).map_err(|_| Error::ValueError)?,
+                );
+                let timeout = match args.get(2) {
+                    Some(t) => u32::try_from(t.int()?).map_err(|_| Error::ValueError)?,
+                    None => 5000,
+                };
+                let n = (4..8u8)
+                    .find(|n| self.tcp_used & 1 << n == 0)
+                    .ok_or(Error::IoError)?;
+                let lan = self.lan()?;
+                let ip = lan.resolve(host)?;
+                lan.tcp_connect(n, ip, port, timeout)?;
+                self.tcp_used |= 1 << n;
+                Ok(Some(n as i64))
+            }
+            "lan_tcp_send" => {
+                let n = self.tcp_sock(int(0)?)?;
+                let data = args[1].bytes()?;
+                self.lan()?.tcp_send(n, data)?;
+                Ok(Some(data.len() as i64))
+            }
+            "lan_tcp_close" => {
+                let n = self.tcp_sock(int(0)?)?;
+                self.lan()?.tcp_close(n);
+                self.tcp_used &= !(1 << n);
+                Ok(None)
+            }
             "cpu_bench" => {
                 let test = args[0].str()?;
                 if test.starts_with("gpio") {
@@ -604,6 +734,24 @@ impl HardwareBridge for Board {
             "unique_id" => {
                 out[..8].copy_from_slice(&hw::flash_unique_id());
                 Ok(8)
+            }
+            "lan_mac" => {
+                // Before active(True) too: the same as the chip will get
+                let id = hw::flash_unique_id();
+                out[..6].copy_from_slice(&[0x02, id[3], id[4], id[5], id[6], id[7]]);
+                Ok(6)
+            }
+            "lan_tcp_recv" => {
+                let n = self.tcp_sock(int(0)?)?;
+                let want = match args.get(1) {
+                    Some(k) => (non_negative(k.int()?)? as usize).min(out.len()),
+                    None => out.len(),
+                };
+                let timeout = match args.get(2) {
+                    Some(t) => non_negative(t.int()?)?,
+                    None => 5000,
+                };
+                self.lan()?.tcp_recv(n, &mut out[..want], timeout * 1000)
             }
             "uart_read" => {
                 let id = self.uart()?;
@@ -687,6 +835,28 @@ impl HardwareBridge for Board {
     ) -> Result<(), Error> {
         match (module, name) {
             (None, "cpu_info") => cpu_info(self.reset_cause, out),
+            (None, "lan_ifconfig") => {
+                let addr = self.lan.addr;
+                out.begin_tuple()?;
+                for a in addr {
+                    let mut t = Text::<16>::new();
+                    let _ = core::fmt::Write::write_fmt(
+                        &mut t,
+                        format_args!("{}.{}.{}.{}", a[0], a[1], a[2], a[3]),
+                    );
+                    out.str(t.as_str())?;
+                }
+                out.end()
+            }
+            (None, "lan_resolve") => {
+                let ip = self.lan()?.resolve(args[0].str()?)?;
+                let mut t = Text::<16>::new();
+                let _ = core::fmt::Write::write_fmt(
+                    &mut t,
+                    format_args!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
+                );
+                out.str(t.as_str())
+            }
             (Some("utime"), "gmtime" | "localtime") => {
                 let secs = match args.first() {
                     Some(arg) => arg.int()?,
@@ -795,6 +965,15 @@ impl HardwareBridge for Board {
         self.events_on = false;
         self.pending_pins = 0;
         self.sleep_until = None;
+        // The connections end; the chip and its address stay (as MicroPython's)
+        if self.lan.active {
+            for n in 4..8 {
+                if self.tcp_used & 1 << n != 0 {
+                    self.lan.tcp_close(n);
+                }
+            }
+        }
+        self.tcp_used = 0;
     }
 
     fn functions(&self) -> &[HwFn] {

@@ -3,9 +3,11 @@
 //! rp2040-hal's typed pins aren't made for.
 //!
 //! * GPIO: SIO for levels, IO_BANK0 for functions and interrupts, PADS_BANK0
-//!   for pulls and the input buffer. GP16-21 are the W5500's (SPI0, its reset
-//!   and interrupt), GP23 and GP24 the board's power supply and VBUS sense:
-//!   scripts can't take them (`ValueError`).
+//!   for pulls and the input buffer. GP16-19 are the W5500's SPI0 and chip
+//!   select, GP23 and GP24 the board's power supply and VBUS sense: scripts
+//!   can't take them (`ValueError`). Its reset (GP20) and interrupt (GP21)
+//!   they may (a script holding the W5500 in reset to save power;
+//!   `nic.active(True)` resets it again).
 //! * ADC: GP26-29 (GP29 is VSYS/3 on the board) and the temperature sensor
 //!   (channel 4), 12 bits for 0-3.3 V.
 //! * PWM: pin n is slice (n / 2) % 8, channel n % 2: the two channels of a
@@ -56,11 +58,11 @@ pub const OUT_OD_PULLUP: i64 = 6;
 
 pub const LED: u32 = 25;
 
-/// A GPIO scripts may use: GP0-15, 22, 25 (the LED) and 26-28; 29 for the
-/// ADC only.
+/// A GPIO scripts may use: GP0-15, 20-22, 25 (the LED) and 26-28; 29 for
+/// the ADC only.
 pub fn pin(n: i64) -> Result<u32, Error> {
     match n {
-        0..=15 | 22 | 25..=28 => Ok(n as u32),
+        0..=15 | 20..=22 | 25..=28 => Ok(n as u32),
         _ => Err(Error::ValueError),
     }
 }
