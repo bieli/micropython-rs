@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Flashes a UF2 file onto the XIAO RP2350 (EXPERIMENTAL: as
+micropython-rp2040's flash.py, with the RP2350's BOOTSEL ID; untested on
+hardware). Needs picotool 2.x (1.x doesn't know the RP2350).
+
+    python3 tools/flash.py target/micropython-rp2350.uf2
+
+The board has to be in its boot ROM's BOOTSEL mode (USB 2e8a:000f); this
+gets it there by the first way that works:
+
+1. It's there already (BOOTSEL held while plugging in, or a picotool).
+2. Our firmware's serial port (USB 2e8a:000a, "micropython-rs"): opened at
+   1200 baud and closed (the "1200-baud touch"), which restarts it into
+   BOOTSEL.
+3. MicroPython's REPL (USB 2e8a:0005): Ctrl-C, then machine.bootloader().
+4. Neither: hold BOOTSEL while plugging the board in.
+
+Then `picotool load -x` writes the image and starts it (picotool from $PATH,
+$PICOTOOL or ~/apps/picotool). No drive needs to be mounted."""
+import glob
+import os
+import shutil
+import subprocess
+import sys
+import termios
+import time
+
+BOOTSEL = ("2e8a", "000f")  # the RP2350's boot ROM (the RP2040's is 0003)
+OURS = ("2e8a", "000a")
+MICROPYTHON = ("2e8a", "0005")
+
+
+def usb_devices():
+    """(vendor, product, product string, /dev/ttyACM* or None) of each USB device."""
+    found = []
+    for dev in glob.glob("/sys/bus/usb/devices/*"):
+        try:
+            ids = tuple(open(os.path.join(dev, f)).read().strip() for f in ("idVendor", "idProduct"))
+        except OSError:
+            continue
+        try:
+            product = open(os.path.join(dev, "product")).read().strip()
+        except OSError:
+            product = ""
+        ttys = glob.glob(os.path.join(dev, "*", "tty", "ttyACM*"))
+        found.append((ids[0], ids[1], product, "/dev/" + os.path.basename(ttys[0]) if ttys else None))
+    return found
+
+
+def find(ids):
+    return [d for d in usb_devices() if d[:2] == ids]
+
+
+def wait(ids, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        if find(ids):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def open_port(port):
+    # udev grants access a moment after a new port appears: retry briefly
+    for attempt in range(30):
+        try:
+            return os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        except PermissionError:
+            if attempt == 29:
+                raise
+            time.sleep(0.1)
+
+
+def touch_1200(port):
+    """Opens `port`, sets 1200 baud, closes it: our firmware then restarts
+    into BOOTSEL."""
+    fd = open_port(port)
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[4] = attrs[5] = termios.B1200
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    finally:
+        os.close(fd)
+
+
+def micropython_bootloader(port):
+    """MicroPython's REPL: stop what runs, then machine.bootloader()."""
+    fd = open_port(port)
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[4] = attrs[5] = termios.B115200
+        attrs[3] &= ~(termios.ECHO | termios.ICANON)
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        os.write(fd, b"\r\x03\x03")
+        time.sleep(0.3)
+        os.write(fd, b"import machine; machine.bootloader()\r")
+        time.sleep(0.3)
+    finally:
+        os.close(fd)
+
+
+def picotool():
+    for path in (os.environ.get("PICOTOOL"), shutil.which("picotool"), os.path.expanduser("~/apps/picotool")):
+        if path and os.access(path, os.X_OK):
+            return path
+    sys.exit("flash.py: picotool not found (put it on $PATH or set $PICOTOOL)")
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    uf2 = sys.argv[1]
+    tool = picotool()
+    if not find(BOOTSEL):
+        ours, mpy = find(OURS), find(MICROPYTHON)
+        if ours and ours[0][3]:
+            print("flash.py: %s: restarting our firmware into BOOTSEL (1200-baud touch)" % ours[0][3])
+            touch_1200(ours[0][3])
+        elif mpy and mpy[0][3]:
+            print("flash.py: %s: MicroPython: machine.bootloader()" % mpy[0][3])
+            micropython_bootloader(mpy[0][3])
+        if not wait(BOOTSEL, 10):
+            sys.exit("flash.py: no board in BOOTSEL mode: hold BOOTSEL while plugging it in, then again")
+    r = subprocess.run([tool, "load", "-x", uf2])
+    if r.returncode != 0:
+        sys.exit("flash.py: picotool load failed")
+    print("flash.py: written and started")
+
+
+if __name__ == "__main__":
+    main()

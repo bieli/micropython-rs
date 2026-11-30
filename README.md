@@ -2022,6 +2022,47 @@ classic CAN (standard, extended, remote frames), CAN FD with bit rate switching 
 timeout, the error state, bad IDs and lengths refused, an unACKed frame's `OSError`, an impossible bit rate, and
 Ctrl-C. Not modelled: the clock tree, the pins' electrical side, CAN on a wire.
 
+#### Seeed XIAO RP2350 (Raspberry Pi RP2350, Arm Cortex-M33): EXPERIMENTAL, untested on hardware
+
+> **Experimental.** Built on [`rp235x-hal`](https://crates.io/crates/rp235x-hal) 0.4 and `rp235x-pac` (from
+> Raspberry Pi's SVD), from the W5500-EVB-Pico's RP2040 port, **without a board**: it builds and links, and its
+> UART-console build runs in an emulator; nothing has run on a chip yet.
+
+The XIAO RP2350 in [`micropython-rp2350/`](micropython-rp2350): an RP2350A (two Cortex-M33 with FPU at 150 MHz, 520 KB
+SRAM), 2 MB of flash, a yellow user LED (GP25, lit when low) and a WS2812 (GP22). Stable Rust
+(`thumbv8m.main-none-eabihf`).
+
+```sh
+cd micropython-rp2350
+make uf2              # target/micropython-rp2350.uf2 (LEVEL=..., FLOAT=64, CONSOLE=uart)
+make flash            # BOOTSEL (the 1200-baud touch, or hold BOOT while plugging in), then picotool 2.x
+make emulate          # the CONSOLE=uart build in an emulator, talking to its REPL
+```
+
+* Boot: the boot ROM's IMAGE_DEF block (rp235x-hal's `ImageDef::secure_exe()`, at 0x10000110: in the first 4 KB,
+  as the ROM requires); the UF2 carries the family ID of an RP2350 Arm secure image (0xE48BFF59). `make flash`
+  needs picotool 2.x (1.x doesn't know the RP2350; BOOTSEL is 2e8a:000f, not the RP2040's 0003).
+* Clocks: rp235x-hal's `init_clocks_and_plls` from the 12 MHz crystal: 150 MHz, USB at 48 MHz; TIMER0 counts
+  microseconds (its tick from the TICKS block, which the HAL starts).
+* Console: the chip's USB as a CDC-ACM port (2e8a:000a), the RP2040 port's `usb.rs` on rp235x-hal's USB bus, with
+  the 1200-baud touch into BOOTSEL; or, built with `CONSOLE=uart`, UART0 on D6 (GP0, TX) / D7 (GP1, RX) at 115200
+  with a receive interrupt (for a board whose USB doesn't come up, and for the emulator).
+* Pins through the PAC (SIO, IO_BANK0, PADS_BANK0): GP0-GP29, the XIAO's `D0`-`D10`, `LED`, `RGB`; open drain too.
+  The RP2350's pads start isolated (PADS_BANK0 ISO): a pin is configured, then released.
+* Memory: a 128 KB heap, a 32 KB arena, 32 KB of module memory, 128 function slots; the stack is the remaining
+  289 KB of the 512 KB striped SRAM, with MSPLIM under it. Flash: 321 KB (`full`).
+* `machine`: pins, the LED, time, `reset()` (`SOFT_RESET` next, through a watchdog scratch word as on the RP2040),
+  `reset_cause()` (POWMAN's CHIP_RESET, the watchdog's REASON), `bootloader()` (the ROM's reboot into BOOTSEL),
+  `freq()`, `lscpu()`, `bench()`. `unique_id()` raises `NotImplementedError` (the ID is in the OTP). Not yet: the
+  second core, PIO, ADC, PWM, I2C, SPI, the WS2812, files, the Hazard3 RISC-V cores.
+
+`tools/emulate.py` (Unicorn's Cortex-M33, in CI): the UART-console build boots from its image (the ROM skipped)
+through rp235x-hal's clock bring-up (the crystal and PLLs report stable and locked; CLK_REF/SYS_SELECTED follow
+CTRL's source, as the HAL waits for exactly that), RESETS, the SIO's spinlocks and GPIO, the pads, TIMER0 on the wall
+clock, and UART0 with its receive interrupt through the vector table (the RP2350's atomic register aliases are
+applied); 14 checks pass (the REPL, `freq()`, `lscpu()`, the reset cause, the clock, a refused console pin, a pin
+read back, the LED, `unique_id()`, recursion, Ctrl-C). The USB console isn't modelled.
+
 #### The boards side by side (`machine.bench()`)
 
 Measured on 2026-11-28, each board with the firmware of this checkout's code (`machine.bench(True)`, full builds; the

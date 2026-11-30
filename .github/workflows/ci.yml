@@ -112,6 +112,18 @@ jobs:
           make uf2
           /tmp/emu/bin/python tools/emulate.py --check
 
+      # The XIAO RP2350 firmware (rp235x-hal; EXPERIMENTAL, no board):
+      # formatting, lints of both consoles, the UF2, and the UART-console
+      # build in an emulator (Unicorn's Cortex-M33)
+      - name: XIAO RP2350 firmware, experimental (micropython-rp2350)
+        working-directory: micropython-rp2350
+        run: |
+          cargo fmt -- --check
+          make clippy
+          make clippy CONSOLE=uart
+          make uf2
+          make emulate PYTHON=/tmp/emu/bin/python
+
       # Real tools against `mpy-cli --repl` on a pseudo-terminal (same REPL
       # protocol as the ESP32 firmware)
       - name: End-to-end tests with Thonny 3.2.7 and 5.0's backends and mpremote

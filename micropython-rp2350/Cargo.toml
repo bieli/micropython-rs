@@ -1,0 +1,45 @@
+[package]
+name = "micropython-rp2350"
+version = "0.1.0"
+edition = "2021"
+authors = ["Marcin Bielak <marcin.bieli+github+micropython-rs@gmail.com>"]
+license = "Apache-2.0"
+description = "EXPERIMENTAL micropython-rs firmware for the Seeed XIAO RP2350 (Raspberry Pi RP2350, Cortex-M33), untested on hardware"
+
+[dependencies]
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.5"
+# The chip's HAL: clocks, the USB device, the boot ROM's image block and
+# reboot; critical sections through the SIO spinlocks
+rp235x-hal = { version = "0.4.0", features = ["rt", "critical-section-impl"] }
+micropython-rs = { path = "..", default-features = false }
+# The board-independent REPL, raw REPL and #@ file commands
+micropython-port = { path = "../micropython-port" }
+# The console: the chip's USB as a CDC-ACM serial port (as micropython-rp2040)
+usb-device = "0.3.2"
+usbd-serial = "0.2.2"
+# sqrt/sin for the float speed tests (machine.bench)
+libm = "0.2"
+
+[features]
+# The interpreter's level: full, medium or minimal. float32: the
+# Cortex-M33's FPU is single precision. uart-console: the console on UART0
+# (D6/D7) instead of USB (tools/emulate.py uses it; also for a board whose
+# USB doesn't come up)
+default = ["full", "float32"]
+full = ["micropython-rs/full"]
+medium = ["micropython-rs/medium"]
+minimal = ["micropython-rs/minimal"]
+float32 = ["micropython-rs/float32"]
+uart-console = []
+
+[profile.release]
+debug = true
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"
