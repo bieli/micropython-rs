@@ -1901,6 +1901,43 @@ label: here it's the board's `hw::toggle`.
 
 </details>
 
+#### WeAct Black Pill (STM32F411CEU6, Arm Cortex-M4F): in progress
+
+The Black Pill in [`micropython-stm32f411/`](micropython-stm32f411): an STM32F411CEU6 (Cortex-M4F, 96 MHz here, 512 KB
+flash, 128 KB SRAM), a 25 MHz crystal, USB-C to the chip's OTG FS, a blue LED (PC13), the KEY button (PA0), BOOT0
+and NRST buttons. Stable Rust (`thumbv7em-none-eabihf`) on [`stm32f4xx-hal`](https://crates.io/crates/stm32f4xx-hal)
+0.23. Built and checked in an emulator; its first run on the board is the next step.
+
+```sh
+cd micropython-stm32f411
+make backup           # the first time: read the whole 512 KB flash into ~/board-backups/blackpill-f411/
+make flash            # write it through ST's ROM bootloader (DFU, dfu-util)
+make emulate          # the CONSOLE=uart build in an emulator, talking to its REPL
+```
+
+* Flashing: ST's ROM bootloader in DFU mode (0483:df11) and `dfu-util`. The first time, hold BOOT0, press and
+  release NRST, release BOOT0; after that `make flash` restarts this firmware into DFU itself (the 1200-baud touch,
+  or `machine.bootloader()`: a mark in RAM over a reset, and the next boot jumps into the ROM at 0x1FFF0000 before
+  setting anything up). `make backup` only reads (and refuses to overwrite a file).
+* Clocks: the 25 MHz crystal through the PLL to 96 MHz (not the chip's 100 MHz: USB's 48 MHz comes from the same
+  PLL, 96 / 2); SysTick counts milliseconds, its counter the microseconds between them.
+* Console: the chip's USB as a CDC-ACM port (0483:5740, ST's Virtual COM Port ID), the RP2040 port's `usb.rs` on
+  stm32f4xx-hal's OTG FS bus; or, built with `CONSOLE=uart`, USART1 on PA9 (TX) / PA10 (RX) at 115200 with a
+  receive interrupt.
+* Memory: a 24 KB heap, a 16 KB arena, 8 KB of module memory, 64 function slots, 8 statement cache entries (about
+  65 KB of statics); the stack is the rest, about 59 KB (67 KB in the UART build), with an MPU guard under it (the
+  Cortex-M4 has no stack limit register). A script nests 5 calls before `RecursionError` (the UART build, in the
+  emulator). Flash: 327 KB of the 384 KB in sectors 0-6; sector 7 (128 KB) is kept for files.
+* `machine`: pins (`Pin(n)`, n = port × 16 + pin: PA0 = 0, PB0 = 16, PC13 = 45; the constants `PA0` ... `PH1`,
+  `LED`, `KEY`; open drain too; USB's and the crystals' pins refused), the LED (lit when low), time, `reset()`,
+  `reset_cause()` (RCC_CSR), `bootloader()` (DFU), `unique_id()` (the 96-bit UID), `freq()`, `lscpu()`, `bench()`.
+  Next: files in sector 7, ADC, PWM, I2C, SPI, UART, timers, the hardware suite.
+
+`tools/emulate.py` (Unicorn's Cortex-M4, in CI): the UART-console build boots through stm32f4xx-hal's clock bring-up
+(HSERDY, PLLRDY), SysTick and USART1's interrupts through the vector table; 17 checks pass (the REPL, `freq()`,
+`lscpu()` with the UID and the flash size, the reset cause, the clock, a refused console pin, a pin read back, the
+LED, recursion and its depth, Ctrl-C).
+
 #### WCH CH585 (QingKe V3C RISC-V): EXPERIMENTAL, untested on hardware
 
 > **Experimental.** Written from WCH's datasheet (CH585DS1 V1.6) and its EVT SDK

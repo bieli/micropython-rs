@@ -124,6 +124,18 @@ jobs:
           make uf2
           make emulate PYTHON=/tmp/emu/bin/python
 
+      # The Black Pill firmware (STM32F411, stm32f4xx-hal): formatting, lints
+      # of both consoles, the DFU image, and the UART-console build in an
+      # emulator (Unicorn's Cortex-M4)
+      - name: Black Pill STM32F411 firmware (micropython-stm32f411)
+        working-directory: micropython-stm32f411
+        run: |
+          cargo fmt -- --check
+          make clippy
+          make clippy CONSOLE=uart
+          make bin
+          make emulate PYTHON=/tmp/emu/bin/python
+
       # The XIAO nRF54LM20A firmware (nrf-pac; EXPERIMENTAL, no board):
       # formatting, lints, the build, and the firmware in an emulator
       # (Unicorn's Cortex-M33, a model of UARTE20's EasyDMA)

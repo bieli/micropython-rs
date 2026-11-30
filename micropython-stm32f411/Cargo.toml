@@ -1,0 +1,43 @@
+[package]
+name = "micropython-stm32f411"
+version = "0.1.0"
+edition = "2021"
+authors = ["Marcin Bielak <marcin.bieli+github+micropython-rs@gmail.com>"]
+license = "Apache-2.0"
+description = "micropython-rs firmware for the WeAct Black Pill (STM32F411CEU6, Cortex-M4F)"
+
+[dependencies]
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+# The chip's HAL: clocks, pins, the USB OTG FS device (synopsys-usb-otg)
+stm32f4xx-hal = { version = "0.23.0", features = ["stm32f411", "usb_fs"] }
+micropython-rs = { path = "..", default-features = false }
+# The board-independent REPL, raw REPL and #@ file commands
+micropython-port = { path = "../micropython-port" }
+# The console: the chip's USB as a CDC-ACM serial port
+usb-device = "0.3.2"
+usbd-serial = "0.2.2"
+# sqrt/sin for the float speed tests (machine.bench)
+libm = "0.2"
+
+[features]
+# The interpreter's level: full, medium or minimal. float32: the
+# Cortex-M4F's FPU is single precision. uart-console: the console on USART1
+# (PA9 TX, PA10 RX) instead of USB (tools/emulate.py uses it)
+default = ["full", "float32"]
+full = ["micropython-rs/full"]
+medium = ["micropython-rs/medium"]
+minimal = ["micropython-rs/minimal"]
+float32 = ["micropython-rs/float32"]
+uart-console = []
+
+[profile.release]
+debug = true
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"
