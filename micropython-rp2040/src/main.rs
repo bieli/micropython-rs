@@ -57,7 +57,9 @@ const ARENA_SIZE: usize = 32 * 1024;
 const HEAP_SIZE: usize = 64 * 1024;
 const MODULE_MEMORY_SIZE: usize = 16 * 1024;
 const STMT_CACHE_SLOTS: usize = 16;
-const FUNC_SLOTS: usize = 96;
+/// `def` functions and methods alive at once (116 bytes each): machine (54),
+/// network, ntptime, socket (about 30) and urequests together take over 96
+const FUNC_SLOTS: usize = 128;
 
 static mut ARENA: [u8; ARENA_SIZE] = [0; ARENA_SIZE];
 static mut HEAP: [u8; HEAP_SIZE] = [0; HEAP_SIZE];

@@ -167,7 +167,7 @@ const FUNCTIONS: &[HwFn] = &[
         2,
         3,
         "host, port, [timeout_ms]",
-        "A TCP connection (up to 4 at once): its number",
+        "A TCP connection (5 sockets for scripts, TCP and UDP): its number",
     ),
     HwFn::new("lan_tcp_send", "sock, data", "Send bytes or a str; returns how many"),
     HwFn::with_args(
@@ -179,6 +179,31 @@ const FUNCTIONS: &[HwFn] = &[
     )
     .returning_bytes(),
     HwFn::new("lan_tcp_close", "sock", "Close a TCP connection"),
+    HwFn::new("lan_close", "sock", "Close a socket (TCP or UDP)"),
+    HwFn::new(
+        "lan_sock_state",
+        "sock",
+        "A socket's W5500 state (Sn_SR: 0x14 listen, 0x17 established, 0x1C close-wait, 0x22 UDP, ...)",
+    ),
+    HwFn::with_args("lan_udp_open", 0, 1, "[port]", "A UDP socket on port (0: any): its number"),
+    HwFn::new("lan_udp_sendto", "sock, data, host, port", "Send a datagram (up to 1472 bytes)"),
+    HwFn::with_args(
+        "lan_udp_recvfrom",
+        1,
+        3,
+        "sock, [n], [timeout_ms]",
+        "The next datagram: (data, ip, port); timeout -1 waits forever",
+    )
+    .returning_values(),
+    HwFn::new("lan_tcp_listen", "port", "A TCP server socket on port: its number"),
+    HwFn::with_args(
+        "lan_tcp_accept",
+        3,
+        3,
+        "sock, timeout_ms, port",
+        "Wait for a connection: (conn, ip, port, the socket listening now); timeout -1 waits forever",
+    )
+    .returning_values(),
     HwFn::with_args(
         "cpu_bench",
         1,
@@ -268,6 +293,8 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
     // Ethernet (this board's): network.WIZNET5K, ntptime, urequests
     ("network", include_str!("../modules/network.py")),
     ("ntptime", include_str!("../modules/ntptime.py")),
+    ("socket", include_str!("../modules/socket.py")),
+    ("usocket", include_str!("../modules/socket.py")),
     ("urequests", include_str!("../modules/urequests.py")),
     ("requests", include_str!("../modules/urequests.py")),
 ];
@@ -306,8 +333,18 @@ pub struct Board {
     spi: Option<SoftSpi>,
     uart: Option<usize>,
     lan: W5500,
-    /// The TCP sockets (4-7) in use, a bit each.
-    tcp_used: u8,
+    /// The scripts' sockets (3-7, TCP or UDP) in use, a bit each.
+    socks: u8,
+}
+
+/// A socket timeout in ms as microseconds: below 0, forever (Ctrl-C still
+/// stops it).
+fn timeout_us(ms: i64) -> u64 {
+    if ms < 0 {
+        u64::MAX / 2
+    } else {
+        ms as u64 * 1000
+    }
 }
 
 fn non_negative(v: i64) -> Result<u64, Error> {
@@ -355,7 +392,7 @@ impl Board {
             spi: None,
             uart: None,
             lan: W5500::new(),
-            tcp_used: 0,
+            socks: 0,
         }
     }
 
@@ -366,10 +403,17 @@ impl Board {
         Ok(&mut self.lan)
     }
 
-    /// A TCP socket number of ours that's open.
+    /// A free socket for a script (`OSError` when all five are in use).
+    fn free_sock(&self) -> Result<u8, Error> {
+        (w5500::FIRST_USER..8u8)
+            .find(|n| self.socks & 1 << n == 0)
+            .ok_or(Error::IoError)
+    }
+
+    /// A script's socket number that's open.
     fn tcp_sock(&self, v: i64) -> Result<u8, Error> {
         match u8::try_from(v) {
-            Ok(n) if (4..8).contains(&n) && self.tcp_used & 1 << n != 0 => Ok(n),
+            Ok(n) if (w5500::FIRST_USER..8).contains(&n) && self.socks & 1 << n != 0 => Ok(n),
             _ => Err(Error::ValueError),
         }
     }
@@ -649,7 +693,7 @@ impl HardwareBridge for Board {
                         }
                     } else {
                         self.lan.stop();
-                        self.tcp_used = 0;
+                        self.socks = 0;
                     }
                 }
                 Ok(Some(self.lan.active as i64))
@@ -691,13 +735,13 @@ impl HardwareBridge for Board {
                     Some(t) => u32::try_from(t.int()?).map_err(|_| Error::ValueError)?,
                     None => 5000,
                 };
-                let n = (4..8u8)
-                    .find(|n| self.tcp_used & 1 << n == 0)
+                let n = (w5500::FIRST_USER..8u8)
+                    .find(|n| self.socks & 1 << n == 0)
                     .ok_or(Error::IoError)?;
                 let lan = self.lan()?;
                 let ip = lan.resolve(host)?;
                 lan.tcp_connect(n, ip, port, timeout)?;
-                self.tcp_used |= 1 << n;
+                self.socks |= 1 << n;
                 Ok(Some(n as i64))
             }
             "lan_tcp_send" => {
@@ -706,11 +750,44 @@ impl HardwareBridge for Board {
                 self.lan()?.tcp_send(n, data)?;
                 Ok(Some(data.len() as i64))
             }
-            "lan_tcp_close" => {
+            "lan_tcp_close" | "lan_close" => {
                 let n = self.tcp_sock(int(0)?)?;
-                self.lan()?.tcp_close(n);
-                self.tcp_used &= !(1 << n);
+                self.lan()?.sock_close(n);
+                self.socks &= !(1 << n);
                 Ok(None)
+            }
+            "lan_sock_state" => {
+                let n = u8::try_from(int(0)?)
+                    .ok()
+                    .filter(|n| *n < 8)
+                    .ok_or(Error::ValueError)?;
+                Ok(Some(self.lan()?.state(n) as i64))
+            }
+            "lan_udp_open" => {
+                let port = match args.first() {
+                    Some(p) => u16::try_from(p.int()?).map_err(|_| Error::ValueError)?,
+                    None => 0,
+                };
+                let n = self.free_sock()?;
+                self.lan()?.udp_bind(n, port)?;
+                self.socks |= 1 << n;
+                Ok(Some(n as i64))
+            }
+            "lan_udp_sendto" => {
+                let n = self.tcp_sock(int(0)?)?;
+                let (data, host) = (args[1].bytes()?, args[2].str()?);
+                let port = u16::try_from(int(3)?).map_err(|_| Error::ValueError)?;
+                let lan = self.lan()?;
+                let ip = lan.resolve(host)?;
+                lan.udp_sendto(n, ip, port, data)?;
+                Ok(Some(data.len() as i64))
+            }
+            "lan_tcp_listen" => {
+                let port = u16::try_from(int(0)?).map_err(|_| Error::ValueError)?;
+                let n = self.free_sock()?;
+                self.lan()?.tcp_listen(n, port)?;
+                self.socks |= 1 << n;
+                Ok(Some(n as i64))
             }
             "cpu_bench" => {
                 let test = args[0].str()?;
@@ -748,10 +825,11 @@ impl HardwareBridge for Board {
                     None => out.len(),
                 };
                 let timeout = match args.get(2) {
-                    Some(t) => non_negative(t.int()?)?,
+                    Some(t) => t.int()?,
                     None => 5000,
                 };
-                self.lan()?.tcp_recv(n, &mut out[..want], timeout * 1000)
+                self.lan()?
+                    .tcp_recv(n, &mut out[..want], timeout_us(timeout))
             }
             "uart_read" => {
                 let id = self.uart()?;
@@ -846,6 +924,68 @@ impl HardwareBridge for Board {
                     );
                     out.str(t.as_str())?;
                 }
+                out.end()
+            }
+            (None, "lan_udp_recvfrom") => {
+                // (data, ip, port) of the next datagram
+                let n = self.tcp_sock(args[0].int()?)?;
+                let want = match args.get(1) {
+                    Some(k) => (non_negative(k.int()?)? as usize).min(1472),
+                    None => 1472,
+                };
+                let timeout = match args.get(2) {
+                    Some(t) => t.int()?,
+                    None => 5000,
+                };
+                let mut buf = [0u8; 1472];
+                let (len, ip, port) =
+                    self.lan()?
+                        .udp_recvfrom(n, &mut buf[..want], timeout_us(timeout))?;
+                out.begin_tuple()?;
+                out.bytes(&buf[..len])?;
+                let mut t = Text::<16>::new();
+                let _ = core::fmt::Write::write_fmt(
+                    &mut t,
+                    format_args!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
+                );
+                out.str(t.as_str())?;
+                out.int(port as i64)?;
+                out.end()
+            }
+            (None, "lan_tcp_accept") => {
+                // (connection, ip, port, the socket that listens now): the
+                // listening socket becomes the connection, another free one
+                // listens on the same port for the next (-1: none free)
+                let n = self.tcp_sock(args[0].int()?)?;
+                let timeout = match args.get(1) {
+                    Some(t) => t.int()?,
+                    None => -1,
+                };
+                let port = u16::try_from(args.get(2).ok_or(Error::TypeError)?.int()?)
+                    .map_err(|_| Error::ValueError)?;
+                let (ip, peer_port) = self.lan()?.tcp_accept(n, timeout_us(timeout))?;
+                let next = match self.free_sock() {
+                    Ok(m) => {
+                        self.socks |= 1 << m;
+                        if self.lan()?.tcp_listen(m, port).is_ok() {
+                            m as i64
+                        } else {
+                            self.socks &= !(1 << m);
+                            -1
+                        }
+                    }
+                    Err(_) => -1,
+                };
+                out.begin_tuple()?;
+                out.int(n as i64)?;
+                let mut t = Text::<16>::new();
+                let _ = core::fmt::Write::write_fmt(
+                    &mut t,
+                    format_args!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
+                );
+                out.str(t.as_str())?;
+                out.int(peer_port as i64)?;
+                out.int(next)?;
                 out.end()
             }
             (None, "lan_resolve") => {
@@ -967,13 +1107,13 @@ impl HardwareBridge for Board {
         self.sleep_until = None;
         // The connections end; the chip and its address stay (as MicroPython's)
         if self.lan.active {
-            for n in 4..8 {
-                if self.tcp_used & 1 << n != 0 {
-                    self.lan.tcp_close(n);
+            for n in w5500::FIRST_USER..8 {
+                if self.socks & 1 << n != 0 {
+                    self.lan.sock_close(n);
                 }
             }
         }
-        self.tcp_used = 0;
+        self.socks = 0;
     }
 
     fn functions(&self) -> &[HwFn] {

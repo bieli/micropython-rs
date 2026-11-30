@@ -147,8 +147,12 @@ const SN_TX_FSR: u16 = 0x0020;
 const SN_TX_WR: u16 = 0x0024;
 const SN_RX_RSR: u16 = 0x0026;
 const SN_RX_RD: u16 = 0x0028;
+/// The first socket for scripts: 0-2 are DHCP's, DNS's and NTP's.
+pub const FIRST_USER: u8 = 3;
+
 // Socket commands, states
 const CR_OPEN: u8 = 0x01;
+const CR_LISTEN: u8 = 0x02;
 const CR_CONNECT: u8 = 0x04;
 const CR_DISCON: u8 = 0x08;
 const CR_CLOSE: u8 = 0x10;
@@ -157,6 +161,7 @@ const CR_RECV: u8 = 0x40;
 const SR_CLOSED: u8 = 0x00;
 const SR_UDP: u8 = 0x22;
 const SR_INIT: u8 = 0x13;
+const SR_LISTEN: u8 = 0x14;
 const SR_ESTABLISHED: u8 = 0x17;
 const SR_CLOSE_WAIT: u8 = 0x1C;
 const IR_SEND_OK: u8 = 0x10;
@@ -563,7 +568,7 @@ impl W5500 {
 
     // ---- TCP -----------------------------------------------------------------------
 
-    /// Connects socket `n` (4-7: up to four connections at once) to `ip`:`port`.
+    /// Connects socket `n` (3-7: the scripts' sockets) to `ip`:`port`.
     pub fn tcp_connect(
         &mut self,
         n: u8,
@@ -571,7 +576,7 @@ impl W5500 {
         port: u16,
         timeout_ms: u32,
     ) -> Result<(), Error> {
-        if !self.active || !(4..8).contains(&n) {
+        if !self.active || !(FIRST_USER..8).contains(&n) {
             return Err(Error::ValueError);
         }
         let local = self.port();
@@ -595,6 +600,73 @@ impl W5500 {
         }
         self.close(n);
         Err(Error::IoError) // refused, or no answer
+    }
+
+    /// Socket `n` waits for a connection on `port` (a TCP server).
+    pub fn tcp_listen(&mut self, n: u8, port: u16) -> Result<(), Error> {
+        if !self.active || !(FIRST_USER..8).contains(&n) {
+            return Err(Error::ValueError);
+        }
+        self.open(n, 1, port)?;
+        self.command(n, CR_LISTEN);
+        if read8(SN_SR, sock_reg(n)) != SR_LISTEN {
+            self.close(n);
+            return Err(Error::IoError);
+        }
+        Ok(())
+    }
+
+    /// Waits up to `timeout_us` for a listening socket to take a connection:
+    /// the peer's address and port. (The socket itself is the connection
+    /// then; the caller listens on another one for the next.)
+    pub fn tcp_accept(&self, n: u8, timeout_us: u64) -> Result<([u8; 4], u16), Error> {
+        let start = clock::now_us();
+        loop {
+            match read8(SN_SR, sock_reg(n)) {
+                SR_ESTABLISHED | SR_CLOSE_WAIT => {
+                    let mut ip = [0u8; 4];
+                    read_buf(SN_DIPR, sock_reg(n), &mut ip);
+                    return Ok((ip, read16(SN_DPORT, sock_reg(n))));
+                }
+                SR_CLOSED => return Err(Error::IoError),
+                // Listening, or on the way: SYNRECV (0x16), and 0x11 (seen
+                // here, not in the datasheet: the W5100's SOCK_ARP, the
+                // chip finding the peer's MAC before it answers)
+                _ => {}
+            }
+            if clock::now_us() - start > timeout_us {
+                return Err(Error::IoError); // no connection within the timeout
+            }
+            if micropython_port::ABORT.load(core::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Interrupted);
+            }
+        }
+    }
+
+    /// Opens socket `n` for UDP on `port` (0: one of ours).
+    pub fn udp_bind(&mut self, n: u8, port: u16) -> Result<u16, Error> {
+        if !self.active || !(FIRST_USER..8).contains(&n) {
+            return Err(Error::ValueError);
+        }
+        let port = if port == 0 { self.port() } else { port };
+        self.open(n, 2, port)?;
+        Ok(port)
+    }
+
+    pub fn udp_sendto(&self, n: u8, ip: [u8; 4], port: u16, data: &[u8]) -> Result<(), Error> {
+        if data.len() > 1472 {
+            return Err(Error::ValueError); // one Ethernet frame (the chip doesn't fragment)
+        }
+        self.udp_send(n, ip, port, data)
+    }
+
+    pub fn udp_recvfrom(
+        &self,
+        n: u8,
+        buf: &mut [u8],
+        timeout_us: u64,
+    ) -> Result<(usize, [u8; 4], u16), Error> {
+        self.udp_recv(n, buf, timeout_us).ok_or(Error::IoError)
     }
 
     pub fn tcp_send(&self, n: u8, data: &[u8]) -> Result<(), Error> {
@@ -626,6 +698,21 @@ impl W5500 {
             if micropython_port::ABORT.load(core::sync::atomic::Ordering::Relaxed) {
                 return Err(Error::Interrupted);
             }
+        }
+    }
+
+    /// Socket `n`'s Sn_SR (0x00 closed, 0x13 init, 0x14 listen, 0x17
+    /// established, 0x1C close-wait, 0x22 UDP, ...).
+    pub fn state(&self, n: u8) -> u8 {
+        read8(SN_SR, sock_reg(n))
+    }
+
+    /// Closes a script's socket, TCP (politely) or UDP.
+    pub fn sock_close(&self, n: u8) {
+        if read8(SN_MR, sock_reg(n)) & 0x0F == 1 {
+            self.tcp_close(n);
+        } else {
+            self.close(n);
         }
     }
 

@@ -1674,9 +1674,10 @@ backup.bin` in BOOTSEL (`picotool load -x backup.bin` puts it back).
 
 * The console is the chip's own USB (CDC-ACM, Raspberry Pi's VID with the Pico SDK serial port's PID 000a); as on
   the nRF52840, output waits for a terminal to open the port.
-* Memory: a 64 KB heap, 96 function slots, 16 statement cache entries; the interpreter's hot loop (39 KB of lexer,
-  parser and evaluator) runs from RAM, copied there at boot (`memory.x`'s `.ram_text`, joined to the code in flash by
-  the linker's long-branch thunks); the stack is the remaining 77 KB, behind a 256-byte MPU guard.
+* Memory: a 64 KB heap, 128 function slots (`machine`, `network`, `socket` and `urequests` together take over 96),
+  16 statement cache entries; the interpreter's hot loop (39 KB of lexer, parser and evaluator) runs from RAM, copied
+  there at boot (`memory.x`'s `.ram_text`, joined to the code in flash by the linker's long-branch thunks); the stack
+  is the remaining 74 KB, behind a 256-byte MPU guard.
 * Flash: the first MB is the firmware's, the second the files' (32 of up to 32 KB; `tools/mpy.py put` of 27 KB in
   3.1 s), written through the boot ROM's routines from RAM (`src/flash.rs`, vendored from the rp2040-flash crate).
 * Pins: GP0-15, GP20-22 (the W5500's reset and interrupt), GP25 (the green LED) and GP26-28; GP16-19 (SPI0 to the
@@ -1690,8 +1691,14 @@ backup.bin` in BOOTSEL (`picotool load -x backup.bin` puts it back).
 
 **Ethernet** (`network.WIZNET5K`, MicroPython's API on this board). The W5500 does TCP, UDP and ARP itself in 8 hardware
 sockets, so the RP2040 keeps no IP stack: `src/w5500.rs` talks its SPI frames over SPI0 (15.6 MHz) and adds DHCP, DNS
-and NTP clients on UDP sockets and up to four TCP connections; the frozen `network`, `ntptime` and `urequests`
-(`http://`, HTTP/1.0, no TLS) are in `micropython-rp2040/modules/`.
+and NTP clients (sockets 0-2); the other five are the scripts', TCP or UDP. The frozen `network`, `ntptime`,
+`socket` (also as `usocket`) and `urequests` (`http://`, HTTP/1.0, no TLS) are in `micropython-rp2040/modules/`.
+
+`socket` is MicroPython's: `getaddrinfo`, TCP clients (`connect`, `send`/`sendall`/`write`, `recv`, `read`,
+`readline`, `makefile`), TCP servers (`bind`, `listen`, `accept`: the W5500 socket that takes a connection becomes it,
+and another free one listens on the same port for the next), UDP (`sendto`, `recvfrom`, or `connect` then `send`),
+`settimeout` / `setblocking` (`None` waits forever, Ctrl-C still stops it; 0 doesn't wait), `with`. No `readinto` (the
+interpreter has no `bytearray`); a sixth socket at once is an `OSError`; a soft reset closes them all.
 
 ```python
 import network, urequests, ntptime
@@ -1702,9 +1709,21 @@ print(nic.ifconfig(), nic.isconnected(), nic.config('mac'))
 ntptime.settime()
 r = urequests.get('http://example.com/')
 print(r.status_code, r.text[:60])
+
+import socket                       # a TCP server: one request at a time
+srv = socket.socket()
+srv.bind(('0.0.0.0', 80))
+srv.listen(1)
+while True:
+    conn, peer = srv.accept()
+    conn.readline()                 # the request line (the headers aren't read here)
+    conn.send(b'HTTP/1.0 200 OK\r\n\r\nhello from the W5500-EVB-Pico\r\n')
+    conn.close()
 ```
 
-Checked on the board: a 100 Mb/s link, an address from the router's DHCP in 4 s, DNS, NTP, `urequests.get`; the
+Checked on the board: a 100 Mb/s link, an address from the router's DHCP in 4 s, DNS, NTP, `urequests.get`, `socket`
+as a TCP client (example.com), a UDP client (an echo server on the PC, NTP) and a TCP server (three requests from
+`curl` on the PC answered, each `accept` listening on the next free socket); the
 board's own `main.py` from before this firmware (WIZNET5K, DHCP, a GET every 5 s with the W5500 held in reset in
 between, a watchdog) ran unchanged. The MAC is a locally administered one from the flash's unique ID.
 
@@ -3187,7 +3206,7 @@ Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
 | XIAO MG24 (Sense) | default | 72 | 0 | 5 | 55 s |
 | nice!nano (nRF52840) | default | 50 | 0 | 18 | 51 s |
 | NodeMCU V3 (ESP8266) | default | 65 | 0 | 9 | 64 s |
-| W5500-EVB-Pico (RP2040) | default | 80 | 0 | 8 | 55 s |
+| W5500-EVB-Pico (RP2040) | default | 82 | 0 | 8 | 56 s |
 
 The skips are what a build doesn't have: the loopbacks without a jumper (only the MG24 routes TX and RX to one pin),
 the other boards' modules (`display`, `vga`, `mic`, `imu`, Wi-Fi), 64-bit floats on the Arm boards, and on the

@@ -32,6 +32,22 @@ if nic is not None:
             import ntptime
             t = ntptime.time()
             check('NTP time', t > 848000000, str(time.gmtime(t)[:3]))
+            import socket
+            addr = socket.getaddrinfo('example.com', 80)[0][-1]
+            s = socket.socket()
+            s.settimeout(5)
+            s.connect(addr)
+            s.send(b'GET / HTTP/1.0\r\nHost: example.com\r\n\r\n')
+            status = s.readline()
+            body = s.read()
+            s.close()
+            check('socket: TCP client (example.com:80)', status.find(b' 200 ') > 0 and body.find(b'Example') >= 0, '%d bytes' % len(body))
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            u.settimeout(2)
+            u.sendto(b'\x1b' + bytes(47), (lan_resolve('pool.ntp.org'), 123))
+            data, frm = u.recvfrom(64)
+            u.close()
+            check('socket: UDP sendto/recvfrom (NTP)', len(data) == 48 and frm[1] == 123, frm[0])
             import urequests
             r = urequests.get('http://example.com/')
             check('HTTP GET (urequests)', r.status_code == 200 and 'Example' in r.text, '%d, %d bytes' % (r.status_code, len(r.content)))
