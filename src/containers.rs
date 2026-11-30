@@ -691,6 +691,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         };
         Some(match self.heap.kind(r) {
             Kind::Range => range_len(range_parts(&self.heap.view(), r)),
+            // An instance has no length of its own (its class's __len__, if any)
+            Kind::Instance => return None,
             _ => self.count(r),
         })
     }
@@ -769,7 +771,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Ok(())
             }
             Kind::Dict => self.dict_set(r, key, v),
-            _ => Err(Error::TypeError),
+            // An instance: its class's __setitem__
+            _ => match self.call_dunder(container, "__setitem__", &[key, v]) {
+                Some(result) => result.map(|_| ()),
+                None => Err(Error::TypeError),
+            },
         }
     }
 

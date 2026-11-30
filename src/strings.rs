@@ -282,6 +282,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         index: Value<'a>,
     ) -> Result<Value<'a>, Error> {
         if let Value::Obj(r) = obj {
+            // An instance: its class's __getitem__, else not subscriptable (its
+            // slots are its attributes, not items)
+            if self.heap.kind(r) == Kind::Instance {
+                return self
+                    .call_dunder(obj, "__getitem__", &[index])
+                    .unwrap_or(Err(Error::TypeError));
+            }
             return self.container_index(r, index);
         }
         if obj == Value::Globals {
@@ -624,7 +631,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 (Some(s), _, _) => Ok(Value::Int(s.chars().count() as i64)),
                 (_, Some(b), _) => Ok(Value::Int(b.len() as i64)),
                 (_, _, Some(n)) => Ok(Value::Int(n as i64)),
-                _ => Err(Error::TypeError),
+                // An instance: its class's __len__
+                _ => match self.call_dunder(*v, "__len__", &[]) {
+                    Some(Ok(n @ Value::Int(_))) => Ok(n),
+                    Some(Ok(_)) => Err(Error::TypeError),
+                    Some(Err(e)) => Err(e),
+                    None => Err(Error::TypeError),
+                },
             },
             ("bytes", _) => self.bytes_builtin(args),
             ("str", []) => Ok(Value::Str("")),

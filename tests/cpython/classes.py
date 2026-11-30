@@ -136,3 +136,43 @@ try:
     Point()
 except TypeError:
     print('missing argument')
+
+# __getitem__, __setitem__, __len__ on instances; a class without them isn't subscriptable
+class Strip:
+    def __init__(self, n):
+        self.buf = [(0, 0, 0)] * n
+    def __len__(self):
+        return len(self.buf)
+    def __getitem__(self, i):
+        return self.buf[i]
+    def __setitem__(self, i, v):
+        self.buf[i] = v
+
+s = Strip(3)
+s[1] = (255, 0, 0)
+s[-1] = (0, 0, 9)
+print(len(s), s[0], s[1], s[2])
+for i in range(len(s)):
+    print(i, s[i])
+class Plain:
+    pass
+try:
+    Plain()[0]
+except TypeError:
+    print('TypeError')
+try:
+    len(Plain())
+except TypeError:
+    print('TypeError')
+try:
+    Plain()[0] = 1
+except TypeError:
+    print('TypeError')
+class Bad:
+    def __len__(self):
+        return 'x'
+try:
+    len(Bad())
+except TypeError:
+    print('TypeError')
+d = {'a': 1}; d['b'] = 2; print(d['b'], [1, 2, 3][1], 'abc'[1], len([1, 2]))

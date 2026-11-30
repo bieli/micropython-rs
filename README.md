@@ -412,8 +412,9 @@ print(bat, bat.read(), Sensor.made(), isinstance(bat, Sensor))   # battery on pi
 
 * A class is a heap object with a dict of its attributes; an instance has a dict of its own. Single inheritance:
   attributes are looked up in the instance, then the class and its bases. `super()` works in methods.
-* `__init__`, `__str__`, `__repr__` (also inside lists: `print([p1, p2])`), `__enter__`/`__exit__` (`with obj as x:`)
-  are called by the interpreter; other special methods (`__add__`, `__eq__`, `__len__`, `__getitem__`, ...) aren't
+* `__init__`, `__str__`, `__repr__` (also inside lists: `print([p1, p2])`), `__enter__`/`__exit__` (`with obj as x:`),
+  `__getitem__`, `__setitem__` (`obj[k]`, `obj[k] = v`) and `__len__` are called by the interpreter (an instance
+  without them: `TypeError`, as in CPython); other special methods (`__add__`, `__eq__`, `__iter__`, ...) aren't
   (yet).
 * Classes are defined at the top level (not inside a function). An exception class can't have `__init__`: its
   arguments are stored as given (`e.args`).
