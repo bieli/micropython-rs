@@ -180,6 +180,16 @@ const FUNCTIONS: &[HwFn] = &[
     .returning_bytes(),
     HwFn::new("lan_tcp_close", "sock", "Close a TCP connection"),
     HwFn::new("lan_close", "sock", "Close a socket (TCP or UDP)"),
+    HwFn::new(
+        "lan_bench_send",
+        "sock, nbytes",
+        "Throughput test: send nbytes (a pattern) natively; returns the microseconds taken",
+    ),
+    HwFn::new(
+        "lan_bench_recv",
+        "sock, nbytes, timeout_ms",
+        "Throughput test: receive nbytes natively (discarded); microseconds from the first byte",
+    ),
     HwFn::with_args(
         "lan_tls_wrap",
         2,
@@ -770,6 +780,46 @@ impl HardwareBridge for Board {
                 let data = args[1].bytes()?;
                 self.lan()?.tcp_send(n, data)?;
                 Ok(Some(data.len() as i64))
+            }
+            "lan_bench_send" => {
+                // The W5500 path without the interpreter: 2 KB chunks (the
+                // socket's TX buffer) of one pattern
+                let n = self.tcp_sock(int(0)?)?;
+                let mut left = non_negative(int(1)?)? as usize;
+                let lan = self.lan()?;
+                let mut chunk = [0u8; 2048];
+                for (i, b) in chunk.iter_mut().enumerate() {
+                    *b = b'0' + (i % 64) as u8;
+                }
+                let t0 = clock::now_us();
+                while left > 0 {
+                    let k = left.min(chunk.len());
+                    lan.tcp_send(n, &chunk[..k])?;
+                    left -= k;
+                    if micropython_port::ABORT.load(core::sync::atomic::Ordering::Relaxed) {
+                        return Err(Error::Interrupted);
+                    }
+                }
+                Ok(Some((clock::now_us() - t0) as i64))
+            }
+            "lan_bench_recv" => {
+                // From the first byte to the last of nbytes (a server that
+                // closes before all of them is an OSError)
+                let n = self.tcp_sock(int(0)?)?;
+                let want = non_negative(int(1)?)? as usize;
+                let timeout = timeout_us(int(2)?);
+                let lan = self.lan()?;
+                let mut buf = [0u8; 2048];
+                let (mut got, mut t0) = (0usize, None);
+                while got < want {
+                    let k = lan.tcp_recv(n, &mut buf, timeout)?;
+                    if k == 0 {
+                        return Err(Error::IoError);
+                    }
+                    t0.get_or_insert_with(clock::now_us);
+                    got += k;
+                }
+                Ok(Some(t0.map_or(0, |t| clock::now_us() - t) as i64))
             }
             "lan_tcp_close" | "lan_close" => {
                 let n = self.tcp_sock(int(0)?)?;

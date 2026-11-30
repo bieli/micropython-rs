@@ -1725,6 +1725,40 @@ give a socket with `send`/`write`, `recv`, `read`, `readline`, `close`. Limits:
 `json` (`dumps`, `loads`, `dump`, `load`; Python, without recursion, so nesting doesn't take the call depth) is what
 `urequests`' `json=` and `Response.json()` use.
 
+**Throughput** (TCP, measured with [`micropython-rp2040/tools/lan_bench.py`](micropython-rp2040/tools/lan_bench.py)):
+the PC runs a TCP server and drives the board over its USB console; the board sends (TX) or receives (RX) a block
+to or from it, natively in the firmware (`lan_bench_send` / `lan_bench_recv`: the W5500 path alone) and from Python
+(`socket.send` of 2 KB, `socket.recv(512)` in a loop). TX is timed by the PC, from the first byte to the last, RX by
+the board; Mb/s are 10^6 bits/s of TCP payload, the median of 3 runs. The board on a 100 Mb/s link, the PC (Linux,
+on the same LAN) on 1 Gb/s copper:
+
+| Test | Bytes | Median Mb/s | Range Mb/s |
+|---|---:|---:|---:|
+| native TX | 4194304 | 7.45 | 7.37-7.60 |
+| native RX | 4194304 | 9.15 | 9.15-9.15 |
+| python TX | 1048576 | 6.36 | 5.98-6.41 |
+| python RX | 1048576 | 1.39 | 1.33-1.45 |
+
+```sh
+python3 micropython-rp2040/tools/lan_bench.py [--port /dev/ttyACM0] [--repeat 5] [--markdown]
+python3 micropython-rp2040/tools/lan_bench.py --serve     # only the PC's side, for a script of your own
+```
+
+What limits it is the board, not the link or the PC:
+
+* SPI0 runs at 15.6 MHz (125 MHz / 8), so 15.6 Mb/s is the ceiling for any payload. The driver moves one byte at a
+  time (it waits for the SPI FIFO before and after each), about 0.87 us per byte against the 0.51 us the clock
+  allows: native RX gets 9.15 Mb/s.
+* TX is lower: the driver hands the chip 2 KB (a socket's TX buffer) and waits for its SEND_OK before the next 2 KB,
+  so the SPI transfer and the chip's sending don't overlap.
+* From Python, a send of 2 KB costs about the same as natively (6.4 Mb/s); a `recv` returns at most 512 bytes (the
+  firmware's limit for bytes returned to a script), and the call's overhead per 512 bytes makes RX 1.4 Mb/s.
+* Faster would be possible: the W5500 is specified for 33.3 MHz SPI (the RP2040's SPI goes to 62.5 MHz), whole
+  frames through the FIFO (or DMA), larger socket buffers, and a TX that doesn't wait for each chunk.
+
+The tool stops a running `main.py` first (Ctrl-C, then a soft reset in the raw REPL, which doesn't start it again),
+turns the watchdog off (a `main.py` may have armed it) and resets the board at the end, so `main.py` starts again.
+
 ```python
 import network, urequests, ntptime
 nic = network.WIZNET5K()
