@@ -1,0 +1,38 @@
+[package]
+name = "micropython-nrf54lm20"
+version = "0.1.0"
+edition = "2021"
+authors = ["Marcin Bielak <marcin.bieli+github+micropython-rs@gmail.com>"]
+license = "Apache-2.0"
+description = "EXPERIMENTAL micropython-rs firmware for the Seeed XIAO nRF54LM20A (Nordic nRF54LM20A, Cortex-M33), untested on hardware"
+
+[dependencies]
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.5"
+# The chip's registers and interrupt table (Embassy's nrf-pac, from Nordic's SVD)
+nrf-pac = { version = "0.4.0", features = ["nrf54lm20a-app", "rt"] }
+micropython-rs = { path = "..", default-features = false }
+# The board-independent REPL, raw REPL and #@ file commands
+micropython-port = { path = "../micropython-port" }
+# sqrt/sin for the float speed tests (machine.bench)
+libm = "0.2"
+
+[features]
+# The interpreter's level: full, medium or minimal. float32: the
+# Cortex-M33's FPU is single precision
+default = ["full", "float32"]
+full = ["micropython-rs/full"]
+medium = ["micropython-rs/medium"]
+minimal = ["micropython-rs/minimal"]
+float32 = ["micropython-rs/float32"]
+
+[profile.release]
+debug = true
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"

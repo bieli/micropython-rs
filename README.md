@@ -2063,6 +2063,49 @@ clock, and UART0 with its receive interrupt through the vector table (the RP2350
 applied); 14 checks pass (the REPL, `freq()`, `lscpu()`, the reset cause, the clock, a refused console pin, a pin
 read back, the LED, `unique_id()`, recursion, Ctrl-C). The USB console isn't modelled.
 
+#### Seeed XIAO nRF54LM20A (Nordic nRF54LM20A, Arm Cortex-M33): EXPERIMENTAL, untested on hardware
+
+> **Experimental.** On Embassy's [`nrf-pac`](https://crates.io/crates/nrf-pac) 0.4 (from Nordic's SVD,
+> `nrf54lm20a-app`) and Zephyr's `xiao_nrf54lm20a` board files, **without a board**: it builds, links and runs in an
+> emulator; nothing has run on a chip yet.
+
+The XIAO nRF54LM20A in [`micropython-nrf54lm20/`](micropython-nrf54lm20): an nRF54LM20A (Cortex-M33 with FPU at 128 MHz,
+a RISC-V coprocessor, 2036 KB of RRAM, 511 KB of SRAM, BLE 6, USB HS, NFC), an LSM6DS3TR-C, 8 MB of SPI flash, an
+RGB LED, and a SAMD11 that is both the board's CMSIS-DAP probe and its USB serial port. Stable Rust
+(`thumbv8m.main-none-eabihf`).
+
+```sh
+cd micropython-nrf54lm20
+make hex              # target/micropython-nrf54lm20.hex and .bin (LEVEL=..., FLOAT=64)
+make flash            # probe-rs through the SAMD11 (CHIP=... if probe-rs names it otherwise)
+make emulate          # the firmware in an emulator, talking to its REPL
+```
+
+* Boot: at 0 in the RRAM, the secure state (no TF-M), so the peripherals' secure instances (0x5xxxxxxx); no
+  bootloader. RAM from 0x20000100 (Zephyr keeps the first 0x60 bytes).
+* Console: UARTE20 on P1.11 (TX) and P1.10 (RX), 115200 (as Zephyr's board), which the SAMD11 bridges to the USB-C
+  port as a CDC-ACM serial port: no adapter needed. The nRF54's UARTE moves bytes by EasyDMA only: received
+  bytes arrive in one-byte transfers into two buffers in turn (the DMA.RX.END -> DMA.RX.START shortcut; at each
+  DMA.RX.READY the interrupt points the next transfer at the other buffer: Nordic's double buffering), Ctrl-C
+  stops a loop; output is sent by DMA from a RAM buffer.
+* Time: TIMER20 at 1 MHz (its 16 MHz clock / 2^4), 32 bits, its wraps counted at COMPARE[0] (as on the nRF52840).
+* Pins: `Pin(n)` with n = port × 32 + pin (P1.08 = 40), the XIAO's `D0`-`D23`, `LED`/`BLUE` (P1.23), `RED`
+  (P1.22), `GREEN` (P1.24), lit when low, and `BUTTON` (P0.09); open drain too (S0D1); the console's pins and P2
+  (the SPI flash) refused.
+* Memory: a 128 KB heap, a 32 KB arena, 32 KB of module memory, 128 function slots; the stack is the remaining
+  294 KB, with MSPLIM under it. Flash: 311 KB of 2036 KB (`full`).
+* `machine`: pins, the LEDs, time, `reset()`, `reset_cause()` (RESET.RESETREAS), `unique_id()` (FICR's 64-bit
+  DEVICEID), `freq()` (OSCILLATORS.PLL.CURRENTFREQ: 128 or 64 MHz), `lscpu()`, `bench()`. Not yet: the radio, USB
+  HS, ADC, PWM, I2C (the IMU), SPI (the flash), files, the RISC-V coprocessor.
+
+`tools/emulate.py` (Unicorn's Cortex-M33, in CI): cortex-m-rt's reset code from the image at 0, TIMER20 (CAPTURE
+and CC on the wall clock), and UARTE20 with EasyDMA as nrf-pac's register map has it (a transfer latches DMA.RX.PTR
+and signals READY, a byte goes into that buffer and signals END, the shortcut restarts); SERIAL20's interrupt through
+the vector table (the emulator calls the handler, honouring PRIMASK, NVIC_ISER and INTEN). 15 checks pass: the REPL,
+`freq()`, `lscpu()`, the device ID and `unique_id()`, the reset cause, the clock, a refused console pin, a pin
+read back, the LED, a 200-character line through the DMA output, recursion, Ctrl-C. TIMER20's wrap (every 71.6
+minutes) isn't reached there.
+
 #### The boards side by side (`machine.bench()`)
 
 Measured on 2026-11-28, each board with the firmware of this checkout's code (`machine.bench(True)`, full builds; the
