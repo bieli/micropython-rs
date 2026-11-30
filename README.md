@@ -1902,6 +1902,31 @@ label: here it's the board's `hw::toggle`.
 
 </details>
 
+#### Waveshare RP2040-Zero (and its clones): in progress
+
+The RP2040 port (`micropython-rp2040/`) built for the RP2040-Zero: `make flash BOARD=zero`. The same chip and firmware
+as the W5500-EVB-Pico's, without the Ethernet: no `network`, `socket`, `ssl`, `urequests` modules and no `lan_*`
+functions (the W5500 and TLS code is still linked, unused: 452 KB), and every GPIO is the scripts' (GP0-29; on the
+Pico build GP16-19 are the W5500's). Checked on a Chinese RP2040-Zero clone (2 MB flash, JEDEC 684015): it came blank
+(`~/board-backups/rp2040-zero/`).
+
+* The RGB LED is a WS2812 on GP16 (also on the clone): `neopixel` (MicroPython's API, frozen) on the new
+  `ws2812_write(pin, grb)`, which runs Raspberry Pi's ws2812 PIO program (pico-examples, 4 instructions, 800 kHz)
+  on PIO0's state machine 0; `led_on()` / `led_off()` light it dim white; the constants `LED` and `RGB` are 16. The
+  colours come out in the order sent (green, red, blue on the wire), checked by eye.
+
+```python
+import machine, neopixel
+np = neopixel.NeoPixel(machine.Pin(RGB), 1)
+np[0] = (255, 0, 0)        # red
+np.write()
+```
+
+* A script nests 5 calls before `RecursionError` (a 72 KB stack); the rest as on the W5500-EVB-Pico (above): the USB
+  REPL, files in the second MB, the hot loop in RAM, BOOTSEL by the 1200-baud touch.
+* The hardware suite: 74 passed, 0 failed, 8 skipped (the Ethernet, the one-pin loopbacks, the other boards'
+  modules), the watchdog reset included.
+
 #### WeAct Black Pill (STM32F411CEU6, Arm Cortex-M4F): in progress
 
 The Black Pill in [`micropython-stm32f411/`](micropython-stm32f411): an STM32F411CEU6 (Cortex-M4F, 96 MHz here, 512 KB
@@ -3533,6 +3558,7 @@ Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
 | nice!nano (nRF52840) | default | 50 | 0 | 18 | 51 s |
 | NodeMCU V3 (ESP8266) | default | 65 | 0 | 9 | 64 s |
 | W5500-EVB-Pico (RP2040) | default | 86 | 0 | 7 | 61 s |
+| RP2040-Zero clone (RP2040) | `BOARD=zero` | 74 | 0 | 8 | 55 s |
 
 The skips are what a build doesn't have: the loopbacks without a jumper (only the MG24 routes TX and RX to one pin),
 the other boards' modules (`display`, `vga`, `mic`, `imu`, Wi-Fi), 64-bit floats on the Arm boards, and on the

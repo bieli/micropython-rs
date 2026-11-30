@@ -30,6 +30,19 @@ const WDT_MAX_MS: i64 = 8_300;
 const TIMER_EVENT: i64 = 100;
 const TIMERS: usize = 5;
 
+/// Where the lan_* functions start (they're the table's last).
+const fn first_lan() -> usize {
+    let mut i = 0;
+    while i < FUNCTIONS.len() {
+        let n = FUNCTIONS[i].name.as_bytes();
+        if n.len() > 4 && n[0] == b'l' && n[1] == b'a' && n[2] == b'n' && n[3] == b'_' {
+            return i;
+        }
+        i += 1;
+    }
+    FUNCTIONS.len()
+}
+
 const FUNCTIONS: &[HwFn] = &[
     HwFn::new("sleep_ms", "ms", "Wait ms milliseconds"),
     HwFn::new("sleep_us", "us", "Wait us microseconds"),
@@ -147,6 +160,18 @@ const FUNCTIONS: &[HwFn] = &[
         "Chip, CPU, memory and build details as a dict (machine.lscpu())",
     )
     .returning_values(),
+    HwFn::new(
+        "ws2812_write",
+        "pin, grb",
+        "Send bytes (green, red, blue per LED) to WS2812 LEDs on a pin (PIO0; use neopixel)",
+    ),
+    HwFn::with_args(
+        "cpu_bench",
+        1,
+        2,
+        "name, [pin]",
+        "A native speed test: operations, bytes or toggles per second (use machine.bench())",
+    ),
     // Ethernet: the W5500 (use network.WIZNET5K, ntptime, urequests)
     HwFn::with_args("lan_active", 0, 1, "[on]", "The W5500 on/off; returns whether it's on"),
     HwFn::new("lan_dhcp", "", "Get an address from a DHCP server (OSError if none answers)"),
@@ -230,13 +255,6 @@ const FUNCTIONS: &[HwFn] = &[
         "Wait for a connection: (conn, ip, port, the socket listening now); timeout -1 waits forever",
     )
     .returning_values(),
-    HwFn::with_args(
-        "cpu_bench",
-        1,
-        2,
-        "name, [pin]",
-        "A native speed test: operations, bytes or toggles per second (use machine.bench())",
-    ),
 ];
 
 /// MicroPython's `utime` (the frozen `time` module adds `mktime` on top).
@@ -292,7 +310,13 @@ const CONSTANTS: &[(&str, i64)] = &[
     ("WDT_RESET", hw::WDT_RESET),
     ("DEEPSLEEP_RESET", 4),
     ("SOFT_RESET", hw::SOFT_RESET),
+    #[cfg(not(feature = "board-zero"))]
     ("LED", hw::LED as i64),
+    // The RP2040-Zero's RGB LED (a WS2812 on GP16: neopixel, led_on/led_off)
+    #[cfg(feature = "board-zero")]
+    ("LED", hw::RGB_LED as i64),
+    #[cfg(feature = "board-zero")]
+    ("RGB", hw::RGB_LED as i64),
     ("I2C_SDA", I2C_SDA),
     ("I2C_SCL", I2C_SCL),
     // The W5500's pins: SPI0 and its chip select (scripts can't take them),
@@ -307,6 +331,24 @@ const CONSTANTS: &[(&str, i64)] = &[
 
 /// Python modules built into the firmware: micropython-esp32's `machine`
 /// and `time`, on the same functions.
+/// The RP2040-Zero's: no Ethernet, so no network, ntptime, socket, ssl,
+/// urequests.
+#[cfg(feature = "board-zero")]
+pub static FROZEN_MODULES: &[(&str, &str)] = &[
+    (
+        "machine",
+        include_str!("../../micropython-esp32/modules/machine.py"),
+    ),
+    (
+        "time",
+        include_str!("../../micropython-esp32/modules/time.py"),
+    ),
+    ("json", include_str!("../modules/json.py")),
+    ("ujson", include_str!("../modules/json.py")),
+    ("neopixel", include_str!("../modules/neopixel.py")),
+];
+
+#[cfg(not(feature = "board-zero"))]
 pub static FROZEN_MODULES: &[(&str, &str)] = &[
     (
         "machine",
@@ -323,6 +365,7 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
     ("usocket", include_str!("../modules/socket.py")),
     ("json", include_str!("../modules/json.py")),
     ("ujson", include_str!("../modules/json.py")),
+    ("neopixel", include_str!("../modules/neopixel.py")),
     ("ssl", include_str!("../modules/ssl.py")),
     ("ussl", include_str!("../modules/ssl.py")),
     ("tls", include_str!("../modules/ssl.py")),
@@ -528,7 +571,16 @@ impl HardwareBridge for Board {
                 hw::pin_toggle(hw::pin(int(0)?)?);
                 Ok(None)
             }
+            "ws2812_write" => {
+                hw::ws2812_write(int(0)?, args[1].bytes()?, crate::cpu_hz()).map(|()| None)
+            }
             "led_on" | "led_off" => {
+                if cfg!(feature = "board-zero") {
+                    // The RP2040-Zero's RGB LED (GP16, a WS2812): white, dim
+                    let level = if name == "led_on" { 32 } else { 0 };
+                    hw::ws2812_write(hw::RGB_LED as i64, &[level; 3], crate::cpu_hz())?;
+                    return Ok(None);
+                }
                 hw::pin_mode(hw::LED, hw::OUT)?;
                 hw::set(hw::LED, name == "led_on");
                 Ok(None)
@@ -1216,7 +1268,13 @@ impl HardwareBridge for Board {
     }
 
     fn functions(&self) -> &[HwFn] {
-        FUNCTIONS
+        // The RP2040-Zero has no W5500: the lan_* functions (the table's last
+        // ones) aren't offered
+        if cfg!(feature = "board-zero") {
+            &FUNCTIONS[..first_lan()]
+        } else {
+            FUNCTIONS
+        }
     }
 
     fn modules(&self) -> &[Module] {
@@ -1298,7 +1356,11 @@ fn cpu_info(reset_cause: i64, out: &mut Returns<'_>) -> Result<(), Error> {
     text(
         out,
         "Flags",
-        "pio usb ethernet(w5500) (no FPU, hardware divider in SIO)",
+        if cfg!(feature = "board-zero") {
+            "pio usb (no FPU, hardware divider in SIO)"
+        } else {
+            "pio usb ethernet(w5500) (no FPU, hardware divider in SIO)"
+        },
     )?;
     int(out, "Flash size", 2 * 1024 * 1024)?;
     text(out, "Flash", flash.as_str())?;
@@ -1312,7 +1374,15 @@ fn cpu_info(reset_cause: i64, out: &mut Returns<'_>) -> Result<(), Error> {
         out.none()?;
     }
     text(out, "Unique ID", id.as_str())?;
-    text(out, "Board", "WIZnet W5500-EVB-Pico")?;
+    text(
+        out,
+        "Board",
+        if cfg!(feature = "board-zero") {
+            "Waveshare RP2040-Zero"
+        } else {
+            "WIZnet W5500-EVB-Pico"
+        },
+    )?;
     text(out, "Temperature", temp.as_str())?;
     text(out, "Firmware", crate::VERSION)?;
     text(out, "Commit", crate::COMMIT)?;

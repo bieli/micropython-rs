@@ -85,6 +85,8 @@ jobs:
           make clippy
           make uf2
           make uf2 RAM_CODE=0 FLOAT=32
+          make clippy BOARD=zero
+          make uf2 BOARD=zero
 
       # The CH585 firmware (WCH QingKe V3C RISC-V; EXPERIMENTAL, no board):
       # formatting, lints, the release builds, and the firmware run in an

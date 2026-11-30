@@ -45,6 +45,10 @@ minimal = ["micropython-rs/minimal"]
 # (-1.0 * inf was inf, float('-inf') inf). The ROM's doubles have the same
 # bug: rom-v2-intrinsics stays off, so 64-bit floats never use the ROM
 float32 = ["micropython-rs/float32", "rp2040-hal/disable-intrinsics"]
+# The Waveshare RP2040-Zero instead of the W5500-EVB-Pico (make BOARD=zero):
+# no Ethernet (the network modules and lan_* functions left out), GP16-29
+# free for scripts (GP16 is its WS2812 RGB LED), no plain LED
+board-zero = []
 # The interpreter's hot loop (lexer, parser, evaluator: the core's `iram`
 # functions, in .rwtext) runs from RAM, copied there at boot (memory.x,
 # main.rs), instead of from flash through the 16 KB XIP cache

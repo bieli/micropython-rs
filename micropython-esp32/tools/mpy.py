@@ -112,6 +112,8 @@ def flash_command(info):
     if info.get("chip") == "rp2040":
         # Its Makefile: 64-bit floats (no FPU), 125 MHz
         parts = ["make flash"]
+        if "board-zero" in info.get("features", ""):
+            parts.append("BOARD=zero")
         if info.get("level", "full") != "full":
             parts.append("LEVEL=" + info["level"])
         if info.get("float") == "32":

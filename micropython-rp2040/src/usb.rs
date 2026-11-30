@@ -150,7 +150,11 @@ pub fn init(
             .strings(&[StringDescriptors::default()
                 .manufacturer("micropython-rs")
                 .product("micropython-rs RP2040")
-                .serial_number("W5500-EVB-Pico")])
+                .serial_number(if cfg!(feature = "board-zero") {
+                    "RP2040-Zero"
+                } else {
+                    "W5500-EVB-Pico"
+                })])
             .unwrap()
             .device_class(USB_CLASS_CDC)
             .max_packet_size_0(64)

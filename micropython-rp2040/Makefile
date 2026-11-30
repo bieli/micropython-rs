@@ -18,8 +18,10 @@ UF2    := target/micropython-rp2040.uf2
 LEVEL     ?= full
 FLOAT     ?= 64
 RAM_CODE  ?= 1
+# The board: w5500-evb-pico (default) or zero (the Waveshare RP2040-Zero)
+BOARD     ?= w5500-evb-pico
 comma     := ,
-FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)$(if $(filter 1,$(RAM_CODE)),$(comma)ram-code)
+FEATURES_FLAG := --no-default-features --features $(LEVEL)$(if $(filter 32,$(FLOAT)),$(comma)float32)$(if $(filter 1,$(RAM_CODE)),$(comma)ram-code)$(if $(filter zero,$(BOARD)),$(comma)board-zero)
 
 GIT_COMMIT := $(shell git -C .. describe --always --dirty --abbrev=7 --exclude='*' 2>/dev/null)
 

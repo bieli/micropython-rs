@@ -57,11 +57,15 @@ pub const OUT_OD: i64 = 5;
 pub const OUT_OD_PULLUP: i64 = 6;
 
 pub const LED: u32 = 25;
+/// The RP2040-Zero's WS2812 RGB LED's data pin.
+pub const RGB_LED: u32 = 16;
 
 /// A GPIO scripts may use: GP0-15, 20-22, 25 (the LED) and 26-28; 29 for
-/// the ADC only.
+/// the ADC only. On the RP2040-Zero (no W5500, no supply pins taken): all
+/// of GP0-29 (GP16 is its WS2812 RGB LED).
 pub fn pin(n: i64) -> Result<u32, Error> {
     match n {
+        _ if cfg!(feature = "board-zero") && (0..=29).contains(&n) => Ok(n as u32),
         0..=15 | 20..=22 | 25..=28 => Ok(n as u32),
         _ => Err(Error::ValueError),
     }
@@ -97,6 +101,7 @@ pub fn toggle(n: u32) {
 static OPEN_DRAIN: AtomicU32 = AtomicU32::new(0);
 
 pub fn pin_mode(n: u32, mode: i64) -> Result<(), Error> {
+    ws2812_release(n);
     let (up, down) = match mode {
         IN_PULLUP | OUT_OD_PULLUP => (true, false),
         IN_PULLDOWN => (false, true),
@@ -808,4 +813,81 @@ pub fn temp_decidegrees() -> i64 {
     let raw = adc_read(4) as i64;
     let mv10 = raw * 33_000 / 4095; // in 0.1 mV
     270 - (mv10 - 7_060) * 1000 / 1721
+}
+
+// ---- WS2812 (NeoPixel) LEDs through PIO0 -----------------------------------------
+//
+// State machine 0 of PIO0 runs the Pico SDK's ws2812 program (pico-examples
+// ws2812.pio, assembled: T1 = 2, T2 = 5, T3 = 3 cycles, one side-set pin):
+// 10 PIO cycles per bit, the clock divided to 8 MHz (800 kbit/s). Each
+// 24-bit colour goes into the TX FIFO left-aligned (autopull at 24 bits,
+// shifting left); the pin idles low between colours, so a pause of 50 us
+// latches them. On the RP2040-Zero the LED is GP16.
+
+const PIO0: usize = 0x5020_0000;
+const WS2812_PROGRAM: [u32; 4] = [
+    0x6221, // out x, 1        side 0 [2]
+    0x1123, // jmp !x, 3       side 1 [1]
+    0x1400, // jmp 0           side 1 [4]
+    0xA442, // nop             side 0 [4]
+];
+static mut WS2812_PIN: Option<u32> = None;
+
+/// PIO0's state machine 0 set up for WS2812 data on `n`.
+fn ws2812_setup(n: u32, sys_hz: u32) {
+    unreset(10); // PIO0
+    write(PIO0, 0); // CTRL: state machines off
+    for (i, &w) in WS2812_PROGRAM.iter().enumerate() {
+        write(PIO0 + 0x048 + 4 * i, w); // INSTR_MEM
+    }
+    // SM0_CLKDIV: sys / (800 kHz * 10), 8 fraction bits
+    let div256 = (sys_hz as u64 * 256 / 8_000_000) as u32;
+    write(PIO0 + 0x0C8, (div256 >> 8) << 16 | (div256 & 0xFF) << 8);
+    // SM0_EXECCTRL: wrap top 3, bottom 0, side-set not optional
+    write(PIO0 + 0x0CC, 3 << 12);
+    // SM0_SHIFTCTRL: TX FIFO joined (8 deep), autopull at 24 bits, shift left
+    write(PIO0 + 0x0D0, 1 << 30 | 24 << 25 | 1 << 17);
+    // SM0_PINCTRL: one side-set pin at n; SET's one pin at n (for its pindir)
+    write(PIO0 + 0x0DC, 1 << 29 | 1 << 26 | n << 10 | n << 5);
+    // The pin: PIO0's (function 6), an output driving 4 mA
+    pad(n, false, false, false);
+    funcsel(n, 6);
+    write(PIO0 + 0x0D8, 0xE081); // SM0_INSTR: set pindirs, 1 (side 0)
+    write(PIO0 + 0x0D8, 0x0000); // jmp 0
+    write(PIO0, 1); // SM0 on
+                    // SAFETY: only the interpreter's thread uses it
+    unsafe { *core::ptr::addr_of_mut!(WS2812_PIN) = Some(n) };
+}
+
+/// Sends `grb` (3 bytes per LED: green, red, blue) to the WS2812s on `pin`,
+/// then waits for them to latch.
+pub fn ws2812_write(pin_n: i64, grb: &[u8], sys_hz: u32) -> Result<(), Error> {
+    let n = pin(pin_n)?;
+    // SAFETY: only the interpreter's thread uses it
+    if unsafe { *core::ptr::addr_of!(WS2812_PIN) } != Some(n) {
+        ws2812_setup(n, sys_hz);
+    }
+    for c in grb.chunks(3) {
+        let word = (c[0] as u32) << 24
+            | (*c.get(1).unwrap_or(&0) as u32) << 16
+            | (*c.get(2).unwrap_or(&0) as u32) << 8;
+        // FSTAT.TXFULL for SM0 (bit 16)
+        while read(PIO0 + 0x004) & 1 << 16 != 0 {}
+        write(PIO0 + 0x010, word); // TXF0
+    }
+    // FSTAT.TXEMPTY (bit 24), then the last bits out and the latch pause
+    while read(PIO0 + 0x004) & 1 << 24 == 0 {}
+    crate::clock::delay_us(60);
+    Ok(())
+}
+
+/// Lets go of a pin PIO0 had (pin_mode on it afterwards makes it SIO's).
+pub fn ws2812_release(n: u32) {
+    // SAFETY: only the interpreter's thread uses it
+    unsafe {
+        if *core::ptr::addr_of!(WS2812_PIN) == Some(n) {
+            write(PIO0, 0);
+            *core::ptr::addr_of_mut!(WS2812_PIN) = None;
+        }
+    }
 }

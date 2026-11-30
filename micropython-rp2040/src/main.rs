@@ -235,7 +235,11 @@ unsafe fn HardFault(frame: &ExceptionFrame) -> ! {
 struct Rp2040Port;
 
 impl Port for Rp2040Port {
-    const NAME: &'static str = "RP2040 (W5500-EVB-Pico)";
+    const NAME: &'static str = if cfg!(feature = "board-zero") {
+        "RP2040 (RP2040-Zero)"
+    } else {
+        "RP2040 (W5500-EVB-Pico)"
+    };
     const VERSION: &'static str = VERSION;
     const COMMIT: &'static str = COMMIT;
 
@@ -250,8 +254,13 @@ impl Port for Rp2040Port {
         let float = if cfg!(feature = "float32") { 32 } else { 64 };
         write!(
             out,
-            "chip=rp2040 level={} features= float={} mhz={}",
+            "chip=rp2040 level={} features={} float={} mhz={}",
             level,
+            if cfg!(feature = "board-zero") {
+                "board-zero"
+            } else {
+                ""
+            },
             float,
             cpu_hz() / 1_000_000
         )
@@ -353,7 +362,12 @@ fn main() -> ! {
     // IO_BANK0 and PADS_BANK0 out of reset (`hw` drives the pins by their
     // registers from here on); the LED an output, off
     let _pins = hal::gpio::Pins::new(dp.IO_BANK0, dp.PADS_BANK0, sio.gpio_bank0, &mut dp.RESETS);
-    let _ = hw::pin_mode(hw::LED, hw::OUT);
+    if cfg!(feature = "board-zero") {
+        // The RGB LED off (a WS2812 keeps its last colour over a reset)
+        let _ = hw::ws2812_write(hw::RGB_LED as i64, &[0; 3], cpu_hz());
+    } else {
+        let _ = hw::pin_mode(hw::LED, hw::OUT);
+    }
     usb::init(
         dp.USBCTRL_REGS,
         dp.USBCTRL_DPRAM,

@@ -56,7 +56,7 @@ USB_IDS = {
     "2886:0062": "Seeed XIAO MG24 (SAMD11 CMSIS-DAP)",
     "1209:0001": "nRF52840 (micropython-rs USB)",
     "239a:00b3": "nRF52840 in its UF2 bootloader",
-    "2e8a:000a": "RP2040 (micropython-rs USB; W5500-EVB-Pico)",
+    "2e8a:000a": "RP2040 (micropython-rs USB; W5500-EVB-Pico or RP2040-Zero)",
     "2e8a:0005": "RP2040 running MicroPython",
     "2e8a:0003": "RP2040 in BOOTSEL (boot ROM)",
 }
@@ -81,6 +81,8 @@ CHIPS = {
     "esp8266": dict(pins=[5, 4, 14, 12, 13], adc=[0], bad_pin=6, loopback=False),
     # W5500-EVB-Pico: GP2-5 free; GP26-28 ADC; GP17 is the W5500's chip select
     "rp2040": dict(pins=[2, 3, 4, 5], adc=[26, 27, 28], bad_pin=17, loopback=False),
+    # The RP2040-Zero (built BOARD=zero): no W5500, so GP16-29 are free; GP30 doesn't exist
+    "rp2040-zero": dict(pins=[2, 3, 4, 5], adc=[26, 27, 28], bad_pin=30, loopback=False),
 }
 
 # Conformance scripts and what they need from the build
@@ -212,8 +214,10 @@ def flash(port, info, log):
 def harness(info, port, chip):
     """The prelude every board test runs after: the board's facts and the
     check/skip/test helpers."""
-    cfg = CHIPS.get(chip, CHIPS["esp32"])
     features = [f for f in info.get("features", "").split(",") if f]
+    if chip == "rp2040" and "board-zero" in features:
+        chip = "rp2040-zero"
+    cfg = CHIPS.get(chip, CHIPS["esp32"])
     text = open(os.path.join(HERE, "board", "harness.py")).read()
     for key, value in dict(CHIP=repr(chip), FEATURES=repr(features), FLOAT=info.get("float", "64"),
                            PINS=repr(cfg["pins"]), ADC=repr(cfg["adc"]), BAD_PIN=repr(cfg["bad_pin"]),
