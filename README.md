@@ -1674,9 +1674,11 @@ backup.bin` in BOOTSEL (`picotool load -x backup.bin` puts it back).
 
 * The console is the chip's own USB (CDC-ACM, Raspberry Pi's VID with the Pico SDK serial port's PID 000a); as on
   the nRF52840, output waits for a terminal to open the port.
-* Memory: a 64 KB heap, 128 function slots (`machine`, `network`, `socket` and `urequests` together take over 96),
-  16 statement cache entries, a 16 KB arena for the REPL's lines and raw-REPL scripts, 18.6 KB of TLS record
-  buffers; the interpreter's hot loop (39 KB of lexer, parser and evaluator) runs from RAM, copied there at boot
+* Memory: a 48 KB heap (64 KB before HTTPS), 128 function slots (`machine`, `network`, `socket` and `urequests`
+  together take over 96), 16 statement cache entries, a 32 KB arena, 18.6 KB of TLS record buffers. The arena holds
+  the text of what a session runs (`main.py`, REPL lines, raw-REPL programs) until a soft reset, since values and
+  functions point into it: a 14 KB `main.py` leaves 18 KB for the REPL after Ctrl-C (with the 16 KB arena of the
+  first HTTPS build, 2 KB: a `MemoryError` after a few lines); the interpreter's hot loop (39 KB of lexer, parser and evaluator) runs from RAM, copied there at boot
   (`memory.x`'s `.ram_text`, joined to the code in flash by the linker's long-branch thunks); the stack is the
   remaining 72 KB, behind a 256-byte MPU guard. A Python call takes about 15 KB of it here (a chain of the
   evaluator's frames, about 1 KB each): 6 nested calls from the top level, then `RecursionError`; `urequests.get`

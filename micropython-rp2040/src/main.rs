@@ -54,10 +54,13 @@ pub fn cpu_hz() -> u32 {
 // 256 KB of RAM: these statics take about 140 KB, the stack (above them, up
 // to the top of RAM) the rest.
 
-/// The REPL's lines and raw-REPL scripts (16 KB: a 14 KB script run with
-/// `mpy.py exec` fits; the other 16 KB pay for HTTPS's record buffers)
-const ARENA_SIZE: usize = 16 * 1024;
-const HEAP_SIZE: usize = 64 * 1024;
+/// The text of what a session runs: main.py, REPL lines, raw-REPL programs
+/// (kept until a soft reset: values and functions point into it). 32 KB: a
+/// 14 KB main.py leaves 18 KB for the REPL after Ctrl-C.
+const ARENA_SIZE: usize = 32 * 1024;
+/// 48 KB (64 before HTTPS): its 18.6 KB of TLS buffers came from here, so
+/// the arena and the stack stay as they were.
+const HEAP_SIZE: usize = 48 * 1024;
 const MODULE_MEMORY_SIZE: usize = 16 * 1024;
 const STMT_CACHE_SLOTS: usize = 16;
 /// `def` functions and methods alive at once (116 bytes each): machine (54),
