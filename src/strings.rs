@@ -690,10 +690,36 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             ("join", 1) => self.join(s, args[0]),
             ("startswith", 1) => Ok(Value::Bool(text.starts_with(self.arg_str(args, 0)?))),
             ("endswith", 1) => Ok(Value::Bool(text.ends_with(self.arg_str(args, 0)?))),
-            ("find", 1) => {
+            ("find", 1..=3) => {
                 let needle = self.arg_str(args, 0)?;
-                Ok(Value::Int(match text.find(needle) {
-                    Some(at) => text[..at].chars().count() as i64,
+                // find(sub[, start[, end]]): the bounds as a slice's
+                // (negative from the end, clamped), in characters
+                let (from, to) = if args.len() > 1 {
+                    let n = text.chars().count() as i64;
+                    let bound = |i: usize, default: i64| match args.get(i) {
+                        None | Some(Value::None) => Ok(default),
+                        Some(&Value::Int(v)) => Ok(if v < 0 { (v + n).max(0) } else { v.min(n) }),
+                        Some(_) => Err(Error::TypeError),
+                    };
+                    // A start past the end finds nothing, not even ''
+                    if matches!(args.get(1), Some(&Value::Int(v)) if v > n) {
+                        return Ok(Value::Int(-1));
+                    }
+                    (bound(1, 0)? as usize, bound(2, n)? as usize)
+                } else {
+                    (0, usize::MAX)
+                };
+                if from > to && to != usize::MAX {
+                    return Ok(Value::Int(-1));
+                }
+                let start = char_to_byte(text, from);
+                let end = if to == usize::MAX {
+                    text.len()
+                } else {
+                    char_to_byte(text, to)
+                };
+                Ok(Value::Int(match text[start..end].find(needle) {
+                    Some(at) => (from + text[start..start + at].chars().count()) as i64,
                     None => -1,
                 }))
             }

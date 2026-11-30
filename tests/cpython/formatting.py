@@ -40,3 +40,8 @@ try:
     '{}'.format()
 except IndexError:
     print('missing positional')
+
+# str.find with start and end (as a slice's bounds, in characters)
+t = 'naïve "quote" and \\ more "two"'
+print(t.find('"'), t.find('"', 7), t.find('"', 13), t.find('"', 26), t.find('"', 27))
+print(t.find('o', -4), t.find('o', 0, 5), t.find('a', 3, 2), t.find('', 4), t.find('', 99), t.find('e', None, 5))
