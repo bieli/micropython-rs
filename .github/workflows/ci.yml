@@ -86,6 +86,20 @@ jobs:
           make uf2
           make uf2 RAM_CODE=0 FLOAT=32
 
+      # The CH585 firmware (WCH QingKe V3C RISC-V; EXPERIMENTAL, no board):
+      # formatting, lints, the release builds, and the firmware run in an
+      # emulator (Unicorn, stubs for its registers) talking to its REPL
+      - name: CH585 firmware, experimental (micropython-ch585)
+        working-directory: micropython-ch585
+        run: |
+          cargo fmt -- --check
+          make clippy
+          make bin LEVEL=minimal
+          make bin
+          python3 -m venv /tmp/emu
+          /tmp/emu/bin/pip install --quiet unicorn==2.1.2
+          /tmp/emu/bin/python tools/emulate.py --check
+
       # Real tools against `mpy-cli --repl` on a pseudo-terminal (same REPL
       # protocol as the ESP32 firmware)
       - name: End-to-end tests with Thonny 3.2.7 and 5.0's backends and mpremote

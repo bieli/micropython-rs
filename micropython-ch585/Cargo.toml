@@ -1,0 +1,34 @@
+[package]
+name = "micropython-ch585"
+version = "0.1.0"
+edition = "2021"
+authors = ["Marcin Bielak <marcin.bieli+github+micropython-rs@gmail.com>"]
+license = "Apache-2.0"
+description = "EXPERIMENTAL micropython-rs firmware for the WCH CH585 (QingKe V3C RISC-V), written from its datasheet and SDK, untested on hardware"
+
+[dependencies]
+micropython-rs = { path = "..", default-features = false }
+# The board-independent REPL, raw REPL and #@ file commands
+micropython-port = { path = "../micropython-port" }
+# sqrt/sin for the float speed tests (machine.bench)
+libm = "0.2"
+
+[features]
+# The interpreter's level (as in micropython-esp32): full, medium or minimal.
+# float32: 32-bit floats (the core has no FPU either way)
+default = ["full"]
+full = ["micropython-rs/full"]
+medium = ["micropython-rs/medium"]
+minimal = ["micropython-rs/minimal"]
+float32 = ["micropython-rs/float32"]
+
+[profile.release]
+debug = true
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+panic = "abort"

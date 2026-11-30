@@ -1901,6 +1901,53 @@ label: here it's the board's `hw::toggle`.
 
 </details>
 
+#### WCH CH585 (QingKe V3C RISC-V): EXPERIMENTAL, untested on hardware
+
+> **Experimental.** Written from WCH's datasheet (CH585DS1 V1.6) and its EVT SDK
+> ([openwch/ch585](https://github.com/openwch/ch585), Apache-2.0) **without a board**: it builds, links and runs in
+> an emulator; nothing has run on a chip yet. Expect the first real boot to need fixes.
+
+The WCH CH585 in [`micropython-ch585/`](micropython-ch585): a QingKe V3C core (RV32IMBC, no FPU, up to 78 MHz), 448 KB
+of CodeFlash, 128 KB of SRAM, BLE 5.4, USB full and high speed, NFC. Stable Rust (`riscv32imc-unknown-none-elf`), no
+runtime crate and no SDK code: `src/startup.rs` does what WCH's `startup_CH585.S` and `highcode_init()` do.
+
+```sh
+cd micropython-ch585
+make bin              # target/micropython-ch585.bin and .hex (LEVEL=medium|minimal, FLOAT=32)
+make flash            # wchisp flash (USB: PB22 to GND while powering up); or WCH's WCHISPTool
+python3 tools/emulate.py --check    # the firmware in an emulator, talking to its REPL
+```
+
+* Console: UART1, PA9 TX / PA8 RX, 115200 8N1 (as WCH's examples), through a 3.3 V USB-serial adapter; WCH's
+  bootloader also takes firmware over that UART (PB22 low at power-up). Ctrl-C works in a running loop (UART1's
+  receive interrupt sets the abort flag).
+* Boot: the reset jump at 0, the vector table at 4 (one address per interrupt, WCH's word 0xF3F9BDA9 at entry 4,
+  `mtvec` = 4 | 3); the clock switched to 62.4 MHz (the 16 MHz HSI through the 624 MHz PLL, / 2 / 5) by code run from
+  RAM, as WCH does, since the flash's timing changes with it; WCH's CSRs (0xBC0 = 0x25, INTSYSCR 0x804 = 3, 0xBC1 =
+  1); `main` in machine mode (WCH's `mret` with `mstatus` 0x88 enters it in user mode).
+* Two interrupts: SysTick (62.4 MHz, a wrap interrupt every 68.8 s: 64-bit time) and UART1's receive. Exceptions
+  and the NMI go to a handler that records mcause, mepc and mtval, prints them and resets (software reset, with a
+  mark in `R8_GLOB_RESET_KEEP`: `lscpu()` says "crash").
+* Memory: a 24 KB heap, a 16 KB arena, 8 KB of module memory, 64 function slots, 8 statement cache entries (61 KB of
+  statics); the stack is the remaining 67 KB (no stack guard: the core has none, and no PMP is set up). Flash: 376 KB
+  of 448 (`full`), 359 KB `medium`, 247 KB `minimal`.
+* `machine`: pins (`Pin(n)`: 0-15 = PA0-PA15, 16-39 = PB0-PB23, also as `PA0` ... `PB23`; no open drain; PA8/PA9
+  refused), time, `reset()`, `reset_cause()` (from `R8_RESET_STATUS`), `freq()`, `lscpu()`, `bench()`.
+  `unique_id()` raises `NotImplementedError` (the chip's MAC is read through WCH's closed `libISP585.a`).
+* Not yet: files (flash erase and write go through the same closed ROM library), ADC, PWM, I2C, SPI, other UARTs,
+  USB, BLE, the watchdog.
+
+`tools/emulate.py` (Unicorn's RV32IMC, CI runs it): the firmware's real image boots (the reset code, `.ramtext`
+copied and called from RAM, `.data`, `.bss`), its REPL runs 14 checks (arithmetic, `machine.freq()`, `lscpu()`,
+`reset_cause()`, `sleep_ms` against the clock, a pin, the console pin refused, `unique_id()`, recursion) and Ctrl-C
+stops `while True: pass`. Every input byte arrives as UART1's interrupt through the vector table and the trap stub,
+and SysTick starts 0.3 s before its wrap, so its interrupt runs too. Not emulated: the clock, the flash timing, the
+pins, and WCH's three custom CSRs (QEMU's RISC-V core doesn't have them: those instructions become NOPs there).
+
+The CH570D (asked for first) can't run this interpreter: it has 12 KB of SRAM, and the interpreter needs about 10 KB
+for itself and 30-43 KB of stack for one top-level statement (measured on the ESP32 and the RISC-V ESP32-C3). The
+CH585 is its family's chip with the RAM for it (the same QingKe V3C core).
+
 #### The boards side by side (`machine.bench()`)
 
 Measured on 2026-11-28, each board with the firmware of this checkout's code (`machine.bench(True)`, full builds; the

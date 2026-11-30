@@ -1,0 +1,5 @@
+[toolchain]
+channel = "stable"
+# The CH585's QingKe V3C core is RV32IMBC: no atomics (A), no FPU; the B
+# extension isn't used
+targets = ["riscv32imc-unknown-none-elf"]

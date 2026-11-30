@@ -1,0 +1,7 @@
+[build]
+target = "riscv32imc-unknown-none-elf"
+
+[target.riscv32imc-unknown-none-elf]
+# memory/link.x is the whole linker script (build.rs adds memory/ to the
+# search path)
+rustflags = ["-C", "link-arg=-Tlink.x"]
