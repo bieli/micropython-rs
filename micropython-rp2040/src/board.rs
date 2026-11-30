@@ -180,6 +180,22 @@ const FUNCTIONS: &[HwFn] = &[
     .returning_bytes(),
     HwFn::new("lan_tcp_close", "sock", "Close a TCP connection"),
     HwFn::new("lan_close", "sock", "Close a socket (TCP or UDP)"),
+    HwFn::with_args(
+        "lan_tls_wrap",
+        2,
+        3,
+        "sock, server_hostname, [timeout_ms]",
+        "Start TLS 1.3 on a connected TCP socket (one at a time; the certificate isn't verified)",
+    ),
+    HwFn::new("lan_tls_send", "sock, data", "Send bytes over TLS; returns how many"),
+    HwFn::with_args(
+        "lan_tls_recv",
+        1,
+        3,
+        "sock, [n], [timeout_ms]",
+        "Up to n decrypted bytes (default 512); b'' when the server has closed",
+    )
+    .returning_bytes(),
     HwFn::new(
         "lan_sock_state",
         "sock",
@@ -295,6 +311,11 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
     ("ntptime", include_str!("../modules/ntptime.py")),
     ("socket", include_str!("../modules/socket.py")),
     ("usocket", include_str!("../modules/socket.py")),
+    ("json", include_str!("../modules/json.py")),
+    ("ujson", include_str!("../modules/json.py")),
+    ("ssl", include_str!("../modules/ssl.py")),
+    ("ussl", include_str!("../modules/ssl.py")),
+    ("tls", include_str!("../modules/ssl.py")),
     ("urequests", include_str!("../modules/urequests.py")),
     ("requests", include_str!("../modules/urequests.py")),
 ];
@@ -752,6 +773,7 @@ impl HardwareBridge for Board {
             }
             "lan_tcp_close" | "lan_close" => {
                 let n = self.tcp_sock(int(0)?)?;
+                crate::tls::close(n);
                 self.lan()?.sock_close(n);
                 self.socks &= !(1 << n);
                 Ok(None)
@@ -762,6 +784,20 @@ impl HardwareBridge for Board {
                     .filter(|n| *n < 8)
                     .ok_or(Error::ValueError)?;
                 Ok(Some(self.lan()?.state(n) as i64))
+            }
+            "lan_tls_wrap" => {
+                let n = self.tcp_sock(int(0)?)?;
+                let name = args[1].str()?;
+                let timeout = match args.get(2) {
+                    Some(t) => u32::try_from(t.int()?).map_err(|_| Error::ValueError)?,
+                    None => 10_000,
+                };
+                self.lan()?;
+                crate::tls::wrap(n, name, timeout).map(|()| None)
+            }
+            "lan_tls_send" => {
+                let n = self.tcp_sock(int(0)?)?;
+                Ok(Some(crate::tls::send(n, args[1].bytes()?)? as i64))
             }
             "lan_udp_open" => {
                 let port = match args.first() {
@@ -817,6 +853,18 @@ impl HardwareBridge for Board {
                 let id = hw::flash_unique_id();
                 out[..6].copy_from_slice(&[0x02, id[3], id[4], id[5], id[6], id[7]]);
                 Ok(6)
+            }
+            "lan_tls_recv" => {
+                let n = self.tcp_sock(int(0)?)?;
+                let want = match args.get(1) {
+                    Some(k) => (non_negative(k.int()?)? as usize).min(out.len()),
+                    None => out.len(),
+                };
+                let timeout = match args.get(2) {
+                    Some(t) => t.int()?,
+                    None => 10_000,
+                };
+                crate::tls::recv(n, &mut out[..want], timeout_us(timeout))
             }
             "lan_tcp_recv" => {
                 let n = self.tcp_sock(int(0)?)?;
@@ -1106,6 +1154,7 @@ impl HardwareBridge for Board {
         self.pending_pins = 0;
         self.sleep_until = None;
         // The connections end; the chip and its address stay (as MicroPython's)
+        crate::tls::reset();
         if self.lan.active {
             for n in w5500::FIRST_USER..8 {
                 if self.socks & 1 << n != 0 {
@@ -1162,7 +1211,10 @@ fn cpu_info(reset_cause: i64, out: &mut Returns<'_>) -> Result<(), Error> {
             ""
         }
     );
+    // SAFETY: written once at boot
+    let crashed = unsafe { *core::ptr::addr_of!(hw::CRASHED) };
     let reset = match reset_cause {
+        _ if crashed => "crash (lscpu()['Last crash'] says what)",
         hw::PWRON_RESET => "power on",
         hw::WDT_RESET => "watchdog",
         hw::SOFT_RESET => "soft reset",
@@ -1204,6 +1256,7 @@ fn cpu_info(reset_cause: i64, out: &mut Returns<'_>) -> Result<(), Error> {
     int(out, "PSRAM size", 0)?;
     int(out, "Stack size", crate::stack_size() as i64)?;
     int(out, "Code in RAM", crate::ram_text_size() as i64)?;
+    text(out, "TLS last error", crate::tls::last_error())?;
     for key in ["Python heap size", "Python heap free"] {
         out.str(key)?;
         out.none()?;
@@ -1216,6 +1269,11 @@ fn cpu_info(reset_cause: i64, out: &mut Returns<'_>) -> Result<(), Error> {
     text(out, "Build", build.as_str())?;
     int(out, "Uptime (ms)", clock::now_ms() as i64)?;
     text(out, "Reset cause", reset)?;
+    text(
+        out,
+        "Last crash",
+        crate::last_crash_text().unwrap_or("none since power on"),
+    )?;
     let mut regs = Text::<120>::new();
     // SAFETY: written once at boot
     let raw = unsafe { *core::ptr::addr_of!(hw::RESET_RAW) };

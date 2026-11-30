@@ -739,7 +739,11 @@ pub fn reset_cause_at_boot() -> i64 {
     // CHIP_RESET (HAD_POR 8, HAD_RUN 16) only changes at a chip-level reset:
     // after a watchdog or software reset it still shows the one before, so
     // the scratch words come first
-    if scratch[0] == SOFT_MAGIC {
+    if scratch[0] == CRASH_MAGIC {
+        // SAFETY: written once, here, before anything reads it
+        unsafe { *core::ptr::addr_of_mut!(CRASHED) = true };
+        HARD_RESET
+    } else if scratch[0] == SOFT_MAGIC {
         SOFT_RESET
     } else if reason & 1 != 0 && scratch[1] == WDT_MAGIC {
         WDT_RESET
@@ -750,6 +754,18 @@ pub fn reset_cause_at_boot() -> i64 {
     } else {
         HARD_RESET
     }
+}
+
+/// What a crash (a panic, a fault) leaves in SCRATCH0 before it resets: the
+/// next boot reports a hard reset, and lscpu "crash" (without it the sticky
+/// CHIP_RESET made it look like a power on).
+const CRASH_MAGIC: u32 = 0xC0DE_DEAD;
+/// The boot found the crash mark.
+pub static mut CRASHED: bool = false;
+
+/// Marks the coming reset as a crash's (from the panic and fault handlers).
+pub fn crash_mark() {
+    write(WATCHDOG + 0x0C, CRASH_MAGIC);
 }
 
 /// wdt_enable(): marks that a watchdog timeout is the script's.

@@ -295,7 +295,16 @@ impl W5500 {
 
     /// Bytes waiting in the socket's RX buffer.
     fn available(&self, n: u8) -> usize {
-        read16(SN_RX_RSR, sock_reg(n)) as usize
+        // A 16-bit register the chip may change between its two bytes: read
+        // until two reads agree (as the datasheet says)
+        let mut last = read16(SN_RX_RSR, sock_reg(n));
+        loop {
+            let now = read16(SN_RX_RSR, sock_reg(n));
+            if now == last {
+                return now as usize;
+            }
+            last = now;
+        }
     }
 
     /// Takes `buf.len()` bytes from the RX buffer (there must be that many).
@@ -688,9 +697,17 @@ impl W5500 {
                 self.take(n, &mut buf[..k]);
                 return Ok(k);
             }
-            match read8(SN_SR, sock_reg(n)) {
-                SR_ESTABLISHED => {}
-                _ => return Ok(0), // closed by the peer (CLOSE_WAIT) and drained
+            if read8(SN_SR, sock_reg(n)) != SR_ESTABLISHED {
+                // Closed by the peer (CLOSE_WAIT): its last data and its FIN
+                // can arrive between the two reads above, so the buffer is
+                // looked at once more before this is the end
+                let avail = self.available(n);
+                if avail > 0 {
+                    let k = avail.min(buf.len());
+                    self.take(n, &mut buf[..k]);
+                    return Ok(k);
+                }
+                return Ok(0);
             }
             if clock::now_us() - start > timeout_us {
                 return Err(Error::IoError); // nothing within the timeout

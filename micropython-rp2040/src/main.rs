@@ -16,6 +16,7 @@ mod clock;
 mod flash;
 mod hw;
 mod storage;
+mod tls;
 mod usb;
 mod w5500;
 
@@ -53,7 +54,9 @@ pub fn cpu_hz() -> u32 {
 // 256 KB of RAM: these statics take about 140 KB, the stack (above them, up
 // to the top of RAM) the rest.
 
-const ARENA_SIZE: usize = 32 * 1024;
+/// The REPL's lines and raw-REPL scripts (16 KB: a 14 KB script run with
+/// `mpy.py exec` fits; the other 16 KB pay for HTTPS's record buffers)
+const ARENA_SIZE: usize = 16 * 1024;
 const HEAP_SIZE: usize = 64 * 1024;
 const MODULE_MEMORY_SIZE: usize = 16 * 1024;
 const STMT_CACHE_SLOTS: usize = 16;
@@ -95,7 +98,7 @@ extern "C" {
 }
 
 /// The lowest stack address: the end of the statics.
-fn stack_bottom() -> usize {
+pub fn stack_bottom() -> usize {
     // Only the symbol's address is taken (it's never read)
     core::ptr::addr_of!(__euninit) as usize
 }
@@ -173,7 +176,23 @@ fn crash(args: core::fmt::Arguments<'_>) -> ! {
         (*c).magic = CRASH_MAGIC;
     }
     let _ = core::fmt::Write::write_fmt(&mut CrashWriter, args);
+    hw::crash_mark();
     cortex_m::peripheral::SCB::sys_reset()
+}
+
+/// The last crash's message, kept in normal RAM after boot: at boot no
+/// terminal has the USB port open (the message printed then is dropped),
+/// so lscpu() shows it too ("Last crash").
+static mut LAST_CRASH: ([u8; 240], usize) = ([0; 240], 0);
+
+pub fn last_crash_text() -> Option<&'static str> {
+    // SAFETY: written once at boot, before anything reads it
+    let (buf, len) = unsafe { &*core::ptr::addr_of!(LAST_CRASH) };
+    if *len == 0 {
+        None
+    } else {
+        core::str::from_utf8(&buf[..*len]).ok()
+    }
 }
 
 /// The last crash's message, once (it's cleared).
@@ -341,7 +360,14 @@ fn main() -> ! {
 
     let mut out = Console;
     if let Some(msg) = last_crash() {
-        // Dropped unless a terminal is open already; then printed for good
+        // SAFETY: once, here, before anything reads it
+        unsafe {
+            let (buf, len) = &mut *core::ptr::addr_of_mut!(LAST_CRASH);
+            let n = msg.len().min(buf.len());
+            buf[..n].copy_from_slice(&msg.as_bytes()[..n]);
+            *len = n;
+        }
+        // Dropped unless a terminal is open already (lscpu() keeps it)
         out.write_str("\n*** the last reset was a crash: ");
         out.write_str(msg);
         out.write_str("\n");

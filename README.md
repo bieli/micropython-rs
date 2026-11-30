@@ -1675,9 +1675,13 @@ backup.bin` in BOOTSEL (`picotool load -x backup.bin` puts it back).
 * The console is the chip's own USB (CDC-ACM, Raspberry Pi's VID with the Pico SDK serial port's PID 000a); as on
   the nRF52840, output waits for a terminal to open the port.
 * Memory: a 64 KB heap, 128 function slots (`machine`, `network`, `socket` and `urequests` together take over 96),
-  16 statement cache entries; the interpreter's hot loop (39 KB of lexer, parser and evaluator) runs from RAM, copied
-  there at boot (`memory.x`'s `.ram_text`, joined to the code in flash by the linker's long-branch thunks); the stack
-  is the remaining 74 KB, behind a 256-byte MPU guard.
+  16 statement cache entries, a 16 KB arena for the REPL's lines and raw-REPL scripts, 18.6 KB of TLS record
+  buffers; the interpreter's hot loop (39 KB of lexer, parser and evaluator) runs from RAM, copied there at boot
+  (`memory.x`'s `.ram_text`, joined to the code in flash by the linker's long-branch thunks); the stack is the
+  remaining 72 KB, behind a 256-byte MPU guard. A Python call takes about 15 KB of it here (a chain of the
+  evaluator's frames, about 1 KB each): 6 nested calls from the top level, then `RecursionError`; `urequests.get`
+  works from the top level and one function down over `http://`, from the top level over `https://` (a handshake
+  needs 12 KB more).
 * Flash: the first MB is the firmware's, the second the files' (32 of up to 32 KB; `tools/mpy.py put` of 27 KB in
   3.1 s), written through the boot ROM's routines from RAM (`src/flash.rs`, vendored from the rp2040-flash crate).
 * Pins: GP0-15, GP20-22 (the W5500's reset and interrupt), GP25 (the green LED) and GP26-28; GP16-19 (SPI0 to the
@@ -1687,18 +1691,39 @@ backup.bin` in BOOTSEL (`picotool load -x backup.bin` puts it back).
 * `reset_cause()`: the chip's CHIP_RESET and WATCHDOG.REASON keep their last chip-level and watchdog reset over a
   software reset (the board said "power on" after `machine.reset()`, "watchdog" after a flash), so
   `machine.reset()` and `WDT()` leave words in the watchdog's scratch registers and the boot ROM's reboot record
-  counts as a hard reset; `lscpu()` shows the registers as they were at boot.
+  counts as a hard reset; `lscpu()` shows the registers as they were at boot. A crash (a panic or a fault) marks its
+  reset too: `lscpu()` says "crash" and keeps its message (`Last crash`), which the boot can't print (no terminal
+  has the USB port open yet).
 
 **Ethernet** (`network.WIZNET5K`, MicroPython's API on this board). The W5500 does TCP, UDP and ARP itself in 8 hardware
 sockets, so the RP2040 keeps no IP stack: `src/w5500.rs` talks its SPI frames over SPI0 (15.6 MHz) and adds DHCP, DNS
 and NTP clients (sockets 0-2); the other five are the scripts', TCP or UDP. The frozen `network`, `ntptime`,
-`socket` (also as `usocket`) and `urequests` (`http://`, HTTP/1.0, no TLS) are in `micropython-rp2040/modules/`.
+`socket` (also as `usocket`), `ssl` (also as `ussl` and `tls`), `json` (also as `ujson`) and `urequests` (also as
+`requests`; `http://` and `https://`, HTTP/1.0) are in `micropython-rp2040/modules/`.
 
 `socket` is MicroPython's: `getaddrinfo`, TCP clients (`connect`, `send`/`sendall`/`write`, `recv`, `read`,
 `readline`, `makefile`), TCP servers (`bind`, `listen`, `accept`: the W5500 socket that takes a connection becomes it,
 and another free one listens on the same port for the next), UDP (`sendto`, `recvfrom`, or `connect` then `send`),
 `settimeout` / `setblocking` (`None` waits forever, Ctrl-C still stops it; 0 doesn't wait), `with`. No `readinto` (the
 interpreter has no `bytearray`); a sixth socket at once is an `OSError`; a soft reset closes them all.
+
+**HTTPS** (TLS 1.3, `src/tls.rs`): [`embedded-tls`](https://crates.io/crates/embedded-tls) (no_std, no allocator) on
+a W5500 TCP socket; the RP2040 does the cryptography (ECDHE on P-256, AES-128-GCM, SHA-256) in about 0.7 s per
+handshake: `urequests.get('https://example.com/')` takes 0.78 s against 0.11 s over `http://`. The random numbers come
+from a ChaCha20 generator seeded at each handshake from the ring oscillator's random bit and the timer. `ssl` is
+MicroPython's: `ssl.wrap_socket(sock, server_hostname=...)` and `ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).wrap_socket`
+give a socket with `send`/`write`, `recv`, `read`, `readline`, `close`. Limits:
+
+* **The server's certificate is not verified** (`CERT_NONE`, MicroPython's default too): the connection is encrypted,
+  but a machine in the middle could pose as the server. `CERT_REQUIRED` and `load_verify_locations` raise
+  `ValueError`. The server name goes out (SNI).
+* One TLS connection at a time (a second `wrap_socket` is an `OSError`); TLS 1.3 servers only (no TLS 1.2), with
+  AES-128-GCM and P-256 (nearly all offer them).
+* Its RAM: 18.6 KB of record buffers (a record can be 16 KB, and few servers agree to smaller ones), and 8.2 KB of
+  the stack during a handshake (with less than 12 KB left: `RecursionError`).
+
+`json` (`dumps`, `loads`, `dump`, `load`; Python, without recursion, so nesting doesn't take the call depth) is what
+`urequests`' `json=` and `Response.json()` use.
 
 ```python
 import network, urequests, ntptime
@@ -1709,6 +1734,16 @@ print(nic.ifconfig(), nic.isconnected(), nic.config('mac'))
 ntptime.settime()
 r = urequests.get('http://example.com/')
 print(r.status_code, r.text[:60])
+r = urequests.post('https://httpbin.org/post', json={'board': 'W5500-EVB-Pico'})
+print(r.status_code, r.json()['json'])
+
+import socket, ssl                  # TLS on a socket of its own
+s = socket.socket()
+s.connect(socket.getaddrinfo('example.com', 443)[0][-1])
+s = ssl.wrap_socket(s, server_hostname='example.com')
+s.write(b'GET / HTTP/1.0\r\nHost: example.com\r\n\r\n')
+print(s.readline())
+s.close()
 
 import socket                       # a TCP server: one request at a time
 srv = socket.socket()
@@ -1723,7 +1758,8 @@ while True:
 
 Checked on the board: a 100 Mb/s link, an address from the router's DHCP in 4 s, DNS, NTP, `urequests.get`, `socket`
 as a TCP client (example.com), a UDP client (an echo server on the PC, NTP) and a TCP server (three requests from
-`curl` on the PC answered, each `accept` listening on the next free socket); the
+`curl` on the PC answered, each `accept` listening on the next free socket), HTTPS GETs from example.com, google.com,
+api.github.com, wikipedia.org and httpbin.org (0.8-1.2 s each), a POST of 6 KB over HTTPS and `json=` POSTs; the
 board's own `main.py` from before this firmware (WIZNET5K, DHCP, a GET every 5 s with the W5500 held in reset in
 between, a watchdog) ran unchanged. The MAC is a locally administered one from the flash's unique ID.
 
@@ -1737,6 +1773,17 @@ Found while bringing it up:
   are vendored instead (MIT OR Apache-2.0).
 * The hardware suite dropped every check with an empty detail (a parser bug, on every board); fixed, the RP2040's
   count went from 73 to 80.
+* The W5500 driver's `recv` could miss a server's last data: when it arrived together with the server's FIN, between
+  the check of the receive buffer and the check of the socket's state, the read returned "closed" with the data still
+  in the chip (about one HTTPS request in two to wikipedia.org came back empty). The buffer is now checked once more
+  after the close, and its 16-bit size register is read until two reads agree (as the datasheet says).
+* google.com ends its HTTPS responses by closing the TCP connection without TLS's close_notify; that is now the end
+  of the data (as in MicroPython's mbedtls), not an `OSError`.
+* The first HTTPS build crashed in the handshake (the stack ran into its MPU guard: the handshake on top of
+  `urequests`' calls), and the reset showed as "power on": the sticky CHIP_RESET again. Crash resets are marked now
+  (above); TLS checks that 12 KB of stack is left (a stack of its own, tried next, took 16 KB from Python's for good).
+* There was no `json` module (on any board), and `str.find` took no start index (now `find(sub[, start[, end]])`, as
+  CPython's, in the interpreter).
 
 `machine.bench()` at 125 MHz: 90.9 M i32 adds/s, 90.9 M GPIO toggles/s, 221 MiB/s RAM writes; Python for loops
 11.9 k/s: [the boards side by side](#the-boards-side-by-side-machinebench).
@@ -3189,7 +3236,7 @@ and `log.txt` in the report folder (`latest` links to the newest). Needs pyseria
 |---|---|
 | host ([`host_tests.py`](tests/hardware/host_tests.py)) | The REPL as a person uses it, over the serial port: the banner, a line, a `...` block, the up arrow, backspace, Ctrl-C (a line, an endless loop), paste mode, a traceback, Ctrl-D (13 checks); 10 lines of 120 characters typed at 4 ms per key; `machine.reset()` and the board coming back with `SOFT_RESET`; with `--destructive` a watchdog reset (`WDT_RESET`) |
 | conformance | [`tests/cpython/*.py`](tests/cpython) run on the board: its output must be CPython's (the `.out` files), where the build has what a script needs (64-bit floats, a file system) |
-| board ([`board/t_*.py`](tests/hardware/board)) | Run on the board after a small harness: `time` (sleeps, ticks, RTC, gmtime/mktime), `machine` (freq, IDs, reset cause, lscpu, a native benchmark), pins (output read back, pulls, refused pins), files, ADC, PWM (measured by the ADC on the MG24), I2C (a scan, an absent device), UART and SPI loopbacks on one pin (where the chip allows), timers and pin interrupts, memory (`MemoryError`, `RecursionError`, collection), and the board's own modules: `display`, `vga` (its timing measured on the pins), `mic`, `imu`, Wi-Fi, Ethernet (`lan`: link, DHCP, DNS, NTP, HTTP on the W5500-EVB-Pico) |
+| board ([`board/t_*.py`](tests/hardware/board)) | Run on the board after a small harness: `time` (sleeps, ticks, RTC, gmtime/mktime), `machine` (freq, IDs, reset cause, lscpu, a native benchmark), pins (output read back, pulls, refused pins), files, ADC, PWM (measured by the ADC on the MG24), I2C (a scan, an absent device), UART and SPI loopbacks on one pin (where the chip allows), timers and pin interrupts, memory (`MemoryError`, `RecursionError`, collection), and the board's own modules: `display`, `vga` (its timing measured on the pins), `mic`, `imu`, Wi-Fi, Ethernet (`lan`: link, DHCP, DNS, NTP, sockets, HTTP and HTTPS, `ssl`, `json` on the W5500-EVB-Pico) |
 
 A feature the build doesn't have is a SKIP with the reason, not a FAIL. A board test prints one line per check,
 `@@ PASS|FAIL|SKIP name :: detail`; a new test is a `t_<name>.py` with `check(name, condition, detail)` calls in
@@ -3206,7 +3253,7 @@ Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
 | XIAO MG24 (Sense) | default | 72 | 0 | 5 | 55 s |
 | nice!nano (nRF52840) | default | 50 | 0 | 18 | 51 s |
 | NodeMCU V3 (ESP8266) | default | 65 | 0 | 9 | 64 s |
-| W5500-EVB-Pico (RP2040) | default | 82 | 0 | 8 | 56 s |
+| W5500-EVB-Pico (RP2040) | default | 86 | 0 | 7 | 61 s |
 
 The skips are what a build doesn't have: the loopbacks without a jumper (only the MG24 routes TX and RX to one pin),
 the other boards' modules (`display`, `vga`, `mic`, `imu`, Wi-Fi), 64-bit floats on the Arm boards, and on the

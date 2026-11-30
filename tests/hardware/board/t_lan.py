@@ -1,5 +1,6 @@
 # Ethernet (network.WIZNET5K, the W5500-EVB-Pico's W5500): link, DHCP, DNS,
-# NTP and an HTTP request; skipped on boards without it, or without a cable
+# NTP, sockets, HTTP and HTTPS (TLS) requests, json; skipped on boards without
+# it, or without a cable
 import time
 nic = None
 try:
@@ -52,5 +53,20 @@ if nic is not None:
             r = urequests.get('http://example.com/')
             check('HTTP GET (urequests)', r.status_code == 200 and 'Example' in r.text, '%d, %d bytes' % (r.status_code, len(r.content)))
             r.close()
+            t0 = time.ticks_ms()
+            r = urequests.get('https://example.com/', timeout=15)
+            check('HTTPS GET (urequests, TLS 1.3)', r.status_code == 200 and 'Example' in r.text, '%d, %d bytes in %d ms' % (r.status_code, len(r.content), ms_since(t0)))
+            import ssl
+            s = socket.socket()
+            s.settimeout(10)
+            s.connect(socket.getaddrinfo('example.com', 443)[0][-1])
+            s = ssl.wrap_socket(s, server_hostname='example.com')
+            s.write(b'GET / HTTP/1.0\r\nHost: example.com\r\n\r\n')
+            status = s.readline()
+            s.close()
+            check('ssl.wrap_socket (example.com:443)', status.find(b' 200 ') > 0, status[:15])
+            import json
+            v = json.loads('{"a": [1, 2.5, null, true], "b": {"c": "x\\n\\u00e9"}}')
+            check('json loads/dumps', v == {'a': [1, 2.5, None, True], 'b': {'c': 'x\n\u00e9'}} and json.dumps(v) == '{"a": [1, 2.5, null, true], "b": {"c": "x\\n\u00e9"}}', json.dumps(v['a']))
     except Exception as e:
         done('lan', e)
