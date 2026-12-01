@@ -109,7 +109,9 @@ def dfu_util(*args):
 def to_dfu():
     if find(DFU):
         return True
-    ours = [d for d in find(OURS) if d[3]]
+    # 0483:5740 is ST's generic CDC ID (CubeMX projects, Blue Pills): only
+    # the port whose product string is ours gets the touch
+    ours = [d for d in find(OURS) if d[3] and d[2].startswith("micropython-rs")]
     mp = [d for d in find(MICROPYTHON) if d[3]]
     if ours:
         print("flash.py: %s: restarting our firmware into DFU (1200-baud touch)" % ours[0][3])
