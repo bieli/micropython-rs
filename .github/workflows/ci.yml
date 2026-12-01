@@ -236,6 +236,20 @@ jobs:
             features: wifi
             level: full
             min_stack: 80
+          # ESP32-C6 (RISC-V with atomics; Seeed XIAO ESP32-C6): console on the chip's USB port
+          - board: ESP32-C6 (XIAO pins)
+            id: c6-full
+            chip: esp32c6
+            target: riscv32imac-unknown-none-elf
+            features: ""
+            level: full
+          - board: ESP32-C6 (XIAO pins) + Wi-Fi
+            id: c6-wifi
+            chip: esp32c6
+            target: riscv32imac-unknown-none-elf
+            features: wifi
+            level: full
+            min_stack: 80
 
     steps:
       - name: Checkout repository

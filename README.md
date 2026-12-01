@@ -978,6 +978,7 @@ on a PC through a mock board.
 | Any ESP32 + a VGA monitor (8 pins, 6 resistors) | `vga` | `make flash FEATURES=tft,vga` (TTGO), `make flash FEATURES=vga` | serial monitor (and the TFT) | the `vga` module: [VGA output](#vga-output-from-resistors-featuresvga) |
 | ESP32-S3 boards, e.g. Seeed XIAO ESP32-S3 | `esp32s3` (chip) | `make flash CHIP=esp32s3` | the chip's own USB port (USB-Serial/JTAG) | `led_on()`, `led_off()` (GPIO21, the XIAO's user LED, lit when low) |
 | ESP32-C3 boards (RISC-V), e.g. ESP32-C3 Super Mini | `esp32c3` (chip) | `make flash CHIP=esp32c3` | the chip's own USB port (USB-Serial/JTAG) | `led_on()`, `led_off()` (GPIO8, the Super Mini's blue LED, lit when low) |
+| ESP32-C6 boards (RISC-V), pins as on the Seeed XIAO ESP32-C6. **EXPERIMENTAL**: not yet run on a board | `esp32c6` (chip) | `make flash CHIP=esp32c6` | the chip's own USB port (USB-Serial/JTAG) | `led_on()`, `led_off()` (GPIO15, the XIAO's user LED, lit when low) |
 
 All builds share every function in [Hardware API](#hardware-api). Run `help()` from a script to list what your build has.
 `FEATURES=wifi` and `LEVEL=...` work on every board (`make flash CHIP=esp32s3 FEATURES=wifi`).
@@ -2239,26 +2240,36 @@ What the numbers say:
   the sign of an infinity wrong, see its section). Python runs about as fast as on the 80 MHz ESP32 boards with its
   hot loop in RAM (for loops 11.9 k/s, function calls 5.3 k/s).
 
-#### ESP32-S3 and ESP32-C3 (`CHIP=esp32s3`, `CHIP=esp32c3`)
+#### ESP32-S3, ESP32-C3 and ESP32-C6 (`CHIP=esp32s3`, `CHIP=esp32c3`, `CHIP=esp32c6`)
 
-The chip is a Cargo feature (`esp32`, the default, `esp32s3` or `esp32c3`) and a build target
-(`xtensa-esp32s3-none-elf`; the C3 is RISC-V: `riscv32imc-unknown-none-elf`, linked by rust-lld); the Makefile picks
-both from `CHIP`. What differs ([`src/chip.rs`](micropython-esp32/src/chip.rs)):
+The chip is a Cargo feature (`esp32`, the default, `esp32s3`, `esp32c3` or `esp32c6`) and a build target
+(`xtensa-esp32s3-none-elf`; the C3 and C6 are RISC-V: `riscv32imc-unknown-none-elf` and
+`riscv32imac-unknown-none-elf`, linked by rust-lld); the Makefile picks both from `CHIP`. What differs ([`src/chip.rs`](micropython-esp32/src/chip.rs)):
 
-| | ESP32 | ESP32-S3 (pins as on the XIAO ESP32-S3) | ESP32-C3 (pins as on the ESP32-C3 Super Mini) |
-|-|-------|-----------------------------------------|-----------------------------------------------|
-| CPU | Xtensa, 2 cores, FPU | Xtensa, 2 cores, FPU | RISC-V, 1 core, no FPU (floats in software), 80 or 160 MHz |
-| Console | UART0 through the board's USB-to-serial chip | The chip's own USB port (USB-Serial/JTAG); no other chip needed | The same |
-| GPIO | 0-39; 34-39 input-only | 0-21, 26-48, all can be outputs; 19/20 are USB, 26-37 flash and PSRAM | 0-21; 11-17 flash, 18/19 USB |
-| ADC (`adc_read`, `adc_mv`, `machine.ADC`) | GPIO34, 36, 39 | GPIO1, 2, 3 (the XIAO's A0-A2), calibrated by esp-hal from the chip's eFuse values | GPIO0, 1, 3, calibrated the same way; full scale about 2.5 V |
-| I2C (default pins) | SDA 21, SCL 22 | SDA 5, SCL 6 (the XIAO's D4/D5) | SDA 6, SCL 7 (8 is the LED, 9 the BOOT button) |
-| Script pins | see `GENERIC_PINS` | 0, 4, 7-18, 21, 38-48 (the XIAO's D3 = 4, D6/D7 = 43/44, D8-D10 = 7-9) | 2, 4, 5, 8 (LED), 9 (BOOT, the `buttons` LEFT), 10, 20, 21 |
-| SPI (`spi_init`) | SPI3 | SPI3 | SPI2 (its only one for scripts) |
-| Main stack | 181 KB, 102 KB with Wi-Fi | 195 KB, 141 KB with Wi-Fi (the driver's heap goes in `dram2`) | 178 KB, 115 KB with Wi-Fi |
-| App image | 380 KB, 882 KB with Wi-Fi | 396 KB, 808 KB with Wi-Fi | 417 KB, 851 KB with Wi-Fi |
+| | ESP32 | ESP32-S3 (pins as on the XIAO ESP32-S3) | ESP32-C3 (pins as on the ESP32-C3 Super Mini) | ESP32-C6 (pins as on the XIAO ESP32-C6; EXPERIMENTAL) |
+|-|-------|-----------------------------------------|-----------------------------------------------|----------------------------------------------------|
+| CPU | Xtensa, 2 cores, FPU | Xtensa, 2 cores, FPU | RISC-V, 1 core, no FPU (floats in software), 80 or 160 MHz | RISC-V with atomics, 1 core (the LP core isn't used), no FPU, 80 or 160 MHz |
+| Console | UART0 through the board's USB-to-serial chip | The chip's own USB port (USB-Serial/JTAG); no other chip needed | The same | The same |
+| GPIO | 0-39; 34-39 input-only | 0-21, 26-48, all can be outputs; 19/20 are USB, 26-37 flash and PSRAM | 0-21; 11-17 flash, 18/19 USB | 0-30; 12/13 USB, 24-30 the module's flash |
+| ADC (`adc_read`, `adc_mv`, `machine.ADC`) | GPIO34, 36, 39 | GPIO1, 2, 3 (the XIAO's A0-A2), calibrated by esp-hal from the chip's eFuse values | GPIO0, 1, 3, calibrated the same way; full scale about 2.5 V | GPIO0, 1, 2 (the XIAO's A0-A2), calibrated the same way; full scale taken as 3.3 V (to measure) |
+| I2C (default pins) | SDA 21, SCL 22 | SDA 5, SCL 6 (the XIAO's D4/D5) | SDA 6, SCL 7 (8 is the LED, 9 the BOOT button) | SDA 22, SCL 23 (the XIAO's D4/D5) |
+| Script pins | see `GENERIC_PINS` | 0, 4, 7-18, 21, 38-48 (the XIAO's D3 = 4, D6/D7 = 43/44, D8-D10 = 7-9) | 2, 4, 5, 8 (LED), 9 (BOOT, the `buttons` LEFT), 10, 20, 21 | 3-11, 14-21 (the XIAO's D3 = 21, D6/D7 = 16/17, D8-D10 = 19/20/18; 15 the LED, 9 BOOT, 3/14 the RF switch) |
+| SPI (`spi_init`) | SPI3 | SPI3 | SPI2 (its only one for scripts) | SPI2 (the same) |
+| Main stack | 181 KB, 102 KB with Wi-Fi | 195 KB, 141 KB with Wi-Fi (the driver's heap goes in `dram2`) | 178 KB, 115 KB with Wi-Fi | 279 KB, 191 KB with Wi-Fi |
+| App image | 380 KB, 882 KB with Wi-Fi | 396 KB, 808 KB with Wi-Fi | 417 KB, 851 KB with Wi-Fi | 462 KB, 968 KB with Wi-Fi |
 
 The C3's core has no atomic instructions: the firmware's read-modify-write atomics go through `portable-atomic`, which
-esp-hal sets up for a single core. `make report` reads RISC-V stack frames too.
+esp-hal sets up for a single core (the C6's core has them, so there they are the native ones). `make report` reads
+RISC-V stack frames too.
+
+**The ESP32-C6 is EXPERIMENTAL**: built from esp-hal 1.0's C6 support and checked without a board. It builds at every
+level, with Wi-Fi, `FLOAT=32` and `CPU_MHZ=160` (in CI as `c6-full` and `c6-wifi`), and espflash turns it into a
+flashable image. Its single SRAM holds the code that runs from RAM and the data, so the stack is the biggest of the
+ESP32 builds. Not checked yet, so the first flash may need fixes: the console on USB, the ADC's full scale (3.3 V
+from Espressif's figures), the reset causes, Wi-Fi (the driver's heap is the 64 KB `dram2` and 8 KB of the main RAM,
+as on the C3), and the pin choices for boards other than the XIAO. The XIAO ESP32-C6's RF switch is left as the board
+starts (`GPIO3` low powers it, `GPIO14` picks the ceramic antenna, low, or the U.FL connector, high); if Wi-Fi hears
+little, drive them from a script: `Pin(3, Pin.OUT).value(0)`.
 
 Measured on an ESP32-C3 Super Mini (`CHIP=esp32c3 FEATURES=wifi`, 80 MHz): flashed and ran at the first try, with no
 buttons (it comes up as `303a:1001`); the REPL, `tools/mpy.py`, the LED, pins, pull-ups, `Pin.irq()` (5 edges, 5

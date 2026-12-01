@@ -5,7 +5,8 @@
     tools/fw_report.py ELF --min-stack-kb 128 --max-frame-kb 16 --markdown >> $GITHUB_STEP_SUMMARY
 
 Prints the size of each memory region (flash code and data, IRAM, DRAM,
-dram2), the main stack (what the statics leave of the main data RAM) and the
+dram2; on the ESP32-C6, IRAM and DRAM are its code and data in one SRAM),
+the main stack (what the statics leave of the main data RAM) and the
 biggest stack frames. The frames come from the Xtensa `entry a1, N`
 instruction every function starts with (N bytes of stack for the call), so a
 local array that silently grows a frame shows up here.
@@ -192,7 +193,17 @@ def demangle(names):
     return [v0_names(n) if n.startswith('_R') else n for n in out]
 
 
-def region_c3(addr):
+def region_c3(addr, name=''):
+    # ESP32-C6 (its address ranges don't overlap the C3's): one SRAM for code
+    # and data (esp-hal's RAM region, then dram2 up to the bootloader's
+    # leftovers); flash code and constants share the cache's 0x42000000
+    # window, so the section name tells them apart
+    if 0x42000000 <= addr < 0x43000000 and name.startswith('.rodata'):
+        return 'flash data'
+    if 0x40800000 <= addr < 0x4086e610:
+        return 'IRAM' if name.startswith(('.trap', '.rwtext')) else 'DRAM'
+    if 0x4086e610 <= addr < 0x4087e610:
+        return 'dram2'
     # ESP32-C3: flash code and data through the cache, IRAM and DRAM views of
     # the same internal SRAM, dram2 (what the bootloader leaves) above DRAM
     if 0x42000000 <= addr < 0x42800000:
@@ -208,7 +219,7 @@ def region_c3(addr):
     return None
 
 
-def region(addr):
+def region(addr, name=''):
     # ESP32-S3 (its address ranges don't overlap the ESP32's): flash code and
     # data through the cache, IRAM and DRAM views of the same internal SRAM
     if 0x42000000 <= addr < 0x44000000:
@@ -254,7 +265,7 @@ def main():
     for s in sections:
         if s['size'] == 0 or s['name'] in ('.stack',) or not s['addr']:
             continue
-        r = region_of(s['addr'])
+        r = region_of(s['addr'], s['name'])
         if r:
             regions[r] = regions.get(r, 0) + s['size']
             if s['type'] != SHT_NOBITS:

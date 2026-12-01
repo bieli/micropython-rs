@@ -1,10 +1,11 @@
 # Docker and target configuration
 DOCKER_IMAGE := espressif/idf-rust:esp32_latest
 # The chip: esp32 (default: DevKits, TTGO T-Display), esp32s3 (e.g. Seeed XIAO
-# ESP32-S3) or esp32c3 (RISC-V, e.g. ESP32-C3 Super Mini); the S3 and C3 have
-# the console on the chip's own USB port
+# ESP32-S3), esp32c3 (RISC-V, e.g. ESP32-C3 Super Mini) or esp32c6 (RISC-V with
+# atomics, e.g. Seeed XIAO ESP32-C6); the S3, C3 and C6 have the console on the
+# chip's own USB port
 CHIP         ?= esp32
-TARGET       := $(if $(filter esp32c3,$(CHIP)),riscv32imc-unknown-none-elf,xtensa-$(CHIP)-none-elf)
+TARGET       := $(if $(filter esp32c3,$(CHIP)),riscv32imc-unknown-none-elf,$(if $(filter esp32c6,$(CHIP)),riscv32imac-unknown-none-elf,xtensa-$(CHIP)-none-elf))
 BIN_NAME     := micropython-esp32
 ELF_PATH     := target/$(TARGET)/release/$(BIN_NAME)
 

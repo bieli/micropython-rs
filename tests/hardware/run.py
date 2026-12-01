@@ -52,7 +52,7 @@ USB_IDS = {
     "1a86:55d4": "ESP32 + CH9102 (TTGO T-Display)",
     "1a86:7523": "CH340 (ESP32, or the ESP8266 NodeMCU)",
     "10c4:ea60": "ESP32 + CP210x",
-    "303a:1001": "ESP32-S3/C3 USB-Serial/JTAG",
+    "303a:1001": "ESP32-S3/C3/C6 USB-Serial/JTAG",
     "2886:0062": "Seeed XIAO MG24 (SAMD11 CMSIS-DAP)",
     "1209:0001": "nRF52840 (micropython-rs USB)",
     "239a:00b3": "nRF52840 in its UF2 bootloader",
@@ -62,7 +62,7 @@ USB_IDS = {
 }
 
 # Firmware too old to answer #@version: with --flash, the build for its USB ID
-# (the S3 and C3 share an ID: they need firmware that answers)
+# (the S3, C3 and C6 share an ID: they need firmware that answers)
 DEFAULT_FLASH = {
     "1a86:55d4": {"chip": "esp32", "features": "tft", "level": "full", "float": "64"},
 }
@@ -75,6 +75,9 @@ CHIPS = {
     "esp32s3": dict(pins=[1, 2, 3, 4, 5], adc=[1, 2, 3], bad_pin=26, loopback=False),
     # (GPIO2 is a strapping pin, held high on the Super Mini: its pull-down reads 1)
     "esp32c3": dict(pins=[4, 5, 10], adc=[0, 1, 3], bad_pin=12, loopback=False),
+    # XIAO ESP32-C6 D10, D8, D9, D3 (GPIO18-21); A0-A2; GPIO24 is the module's flash
+    # (not yet run on a board)
+    "esp32c6": dict(pins=[18, 19, 20, 21], adc=[0, 1, 2], bad_pin=24, loopback=False),
     "mg24": dict(pins=[33, 34, 35, 38], adc=[33, 34, 35], bad_pin=1, loopback=True),
     "nrf52840": dict(pins=[8, 6, 17, 20], adc=[2, 29, 31], bad_pin=18, loopback=False),
     # NodeMCU D1, D2, D5, D6, D7; A0; GPIO6 is the flash's clock

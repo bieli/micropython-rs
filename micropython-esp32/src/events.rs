@@ -28,8 +28,8 @@ pub fn gpio_interrupt() {
     let low = gpio.status().read().bits();
     gpio.status_w1tc().write(|w| unsafe { w.bits(low) });
     PENDING[0].fetch_or(low, Ordering::Relaxed);
-    // GPIO32 and up (the ESP32-C3 has GPIO0-21 only)
-    #[cfg(not(feature = "esp32c3"))]
+    // GPIO32 and up (the ESP32-C3 has GPIO0-21 only, the C6 GPIO0-30)
+    #[cfg(not(any(feature = "esp32c3", feature = "esp32c6")))]
     {
         let high = gpio.status1().read().bits();
         gpio.status1_w1tc().write(|w| unsafe { w.bits(high) });

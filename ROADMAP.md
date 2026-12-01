@@ -84,7 +84,7 @@ Phase 3 status:
 | 4.2 | **Script from flash**: `include_str!` at build time (`make flash SCRIPT=blink.py`), then a data partition with `main.py` | Users change Python code without touching Rust. Done: build-time embedding, and `main.py` saved in the `nvs` partition over USB (`tools/mpy.py save`) | ✅ |
 | 4.3 | **Upload a script over serial** (MicroPython's raw REPL: works with `mpremote run/exec` and `tools/mpy.py`) | Fast edit, run, edit cycle | ✅ |
 | 4.4 | **Example gallery** in `micropython-esp32/scripts/`: blink, button, ADC, I²C scan, TFT clock | Each one also doubles as a hardware smoke test | ✅ |
-| 4.5 | **More boards**: ESP32-C3 and C6 (RISC-V), and an SSD1306 OLED feature | Cheap boards that many people already own | ⬜ Not started: needs the hardware to test on |
+| 4.5 | **More boards**: ESP32-C3 and C6 (RISC-V), and an SSD1306 OLED feature | Cheap boards that many people already own | 🚧 the C3 (7.12, ✅) and the C6 (7.29, built, not yet on a board); the OLED not started |
 
 Phase 4 follow-ups found while building it:
 
@@ -194,6 +194,7 @@ Open after Phase 6 (the `machine` module is done in 7.1): `bytearray`
 | 7.26 | **Seeed XIAO nRF54LM20A, EXPERIMENTAL** (`micropython-nrf54lm20/`, no board): nrf-pac 0.4 (`nrf54lm20a-app`), Zephyr's board files | Nordic's newest (Cortex-M33, 511 KB, BLE 6) | 🧪 builds, links, runs in an emulator with a model of UARTE20's EasyDMA (`tools/emulate.py`: 15 checks, in CI); UARTE20 console through the SAMD11's USB (double-buffered DMA receive, Ctrl-C), TIMER20 time, pins, the RGB LED, reset, device ID, lscpu, bench. Not yet: radio, USB HS, ADC, PWM, I2C, SPI, files |
 | 7.27 | **WeAct Black Pill, STM32F411CEU6** (`micropython-stm32f411/`): stm32f4xx-hal 0.23, the user's board | ST's popular F4 board, flashed over its ROM's DFU | 🚧 builds, runs in an emulator (`tools/emulate.py`: 17 checks, in CI); USB CDC console with the 1200-baud touch into DFU, `make backup` / `make flash` (dfu-util), pins, LED, time, reset, UID, lscpu, bench. Next: the first run on the board, files (sector 7), ADC, PWM, I2C, SPI, UART, the hardware suite |
 | 7.28 | **Waveshare RP2040-Zero** (`micropython-rp2040/`, `BOARD=zero`; a Chinese clone): the RP2040 port without Ethernet | A tiny RP2040 board | ✅ on the board: USB REPL, all GPIOs, the WS2812 RGB LED on GP16 through PIO (`neopixel`, `led_on`/`led_off`), the hardware suite 74/0/8 |
+| 7.29 | **ESP32-C6, EXPERIMENTAL** (`make flash CHIP=esp32c6`, pins as on the Seeed XIAO ESP32-C6; the board is on its way): the riscv32imac target, the C6's pins, ADC1 on GPIO0-2, I2C on 22/23, SPI2, the C3's reset reasons, the Wi-Fi scheduler's software interrupt; `make report` knows its single SRAM | Wi-Fi 6, BLE 5 and 802.15.4 (Thread, Zigbee) on a cheap RISC-V chip | 🧪 builds at every level, with Wi-Fi, `FLOAT=32`, `CPU_MHZ=160` (CI: `c6-full`, `c6-wifi`); 279 KB of stack (191 KB with Wi-Fi); espflash makes the image. Next, on the board: the USB console, mpy.py, pins, IRQs, ADC full scale, Wi-Fi, the hardware suite |
 | 7.3 | **Feature levels** (`minimal`, `medium`, `full`; `full` by default) for the core library and the firmware (`make flash LEVEL=...`) | Smaller builds and less RAM for small chips | ✅ (README, "Feature levels") |
 
 Done for 7.1:

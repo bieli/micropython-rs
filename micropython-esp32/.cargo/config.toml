@@ -15,6 +15,11 @@ rustflags = ["-C", "link-arg=-nostartfiles"]
 runner = "espflash flash --monitor --chip esp32c3"
 rustflags = ["-C", "force-frame-pointers"]
 
+# ESP32-C6: RISC-V with the atomic extension (A), also linked by rust-lld
+[target.riscv32imac-unknown-none-elf]
+runner = "espflash flash --monitor --chip esp32c6"
+rustflags = ["-C", "force-frame-pointers"]
+
 [build]
 
 target = "xtensa-esp32-none-elf"

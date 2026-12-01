@@ -14,7 +14,7 @@ use core::sync::atomic::Ordering;
 
 use critical_section::Mutex;
 use esp_hal::{handler, Blocking};
-#[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+#[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
 use esp_hal::{peripherals::USB_DEVICE, usb_serial_jtag::UsbSerialJtag};
 #[cfg(feature = "esp32")]
 use esp_hal::{
@@ -55,7 +55,7 @@ impl Ring {
 
 #[cfg(feature = "esp32")]
 static UART: Mutex<RefCell<Option<Uart<'static, Blocking>>>> = Mutex::new(RefCell::new(None));
-#[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+#[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
 static USB: Mutex<RefCell<Option<UsbSerialJtag<'static, Blocking>>>> =
     Mutex::new(RefCell::new(None));
 static RING: Mutex<RefCell<Ring>> = Mutex::new(RefCell::new(Ring {
@@ -78,7 +78,7 @@ pub fn init(uart0: UART0<'static>, rx: GPIO3<'static>) {
 
 /// Starts receiving on the USB-Serial/JTAG port. Call once at boot. Output
 /// keeps going through `esp_println`, which writes to the same port.
-#[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+#[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
 pub fn init(usb: USB_DEVICE<'static>) {
     let mut usb = UsbSerialJtag::new(usb);
     usb.set_interrupt_handler(on_usb_rx);
@@ -100,10 +100,10 @@ fn received(ring: &mut Ring, bytes: &[u8]) {
 
 /// When output was last written to the USB-Serial/JTAG port (microseconds
 /// since boot, wrapping at 32 bits), or 0 when it has been flushed since.
-#[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+#[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
 static OUTPUT_AT_US: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-#[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+#[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
 fn now_us() -> u32 {
     esp_hal::time::Instant::now()
         .duration_since_epoch()
@@ -116,7 +116,7 @@ fn now_us() -> u32 {
 /// REPL's `\x04>`) would wait in its buffer until the next write. So while
 /// the board waits for input, `read_byte` flushes once more.
 pub fn output_written() {
-    #[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+    #[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
     OUTPUT_AT_US.store(now_us().max(1), Ordering::Relaxed);
 }
 
@@ -125,7 +125,7 @@ pub fn output_written() {
 /// while the host hasn't read it yet (`serial_in_ep_data_free` is 0, e.g.
 /// between two `mpremote` commands), a flush would be ignored again, so it
 /// waits for the next call instead of giving up.
-#[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+#[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
 fn flush_pending_output() {
     let at = OUTPUT_AT_US.load(Ordering::Relaxed);
     if at == 0 || now_us().wrapping_sub(at) < 1000 {
@@ -141,7 +141,7 @@ fn flush_pending_output() {
 
 /// The next received byte, if any.
 pub fn read_byte() -> Option<u8> {
-    #[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+    #[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
     flush_pending_output();
     critical_section::with(|cs| RING.borrow_ref_mut(cs).pop())
 }
@@ -184,7 +184,7 @@ fn on_uart_rx() {
     });
 }
 
-#[cfg(any(feature = "esp32s3", feature = "esp32c3"))]
+#[cfg(any(feature = "esp32s3", feature = "esp32c3", feature = "esp32c6"))]
 #[handler]
 fn on_usb_rx() {
     critical_section::with(|cs| {

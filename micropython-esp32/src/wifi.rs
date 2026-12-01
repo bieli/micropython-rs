@@ -67,7 +67,7 @@ pub struct WifiParts {
     pub wifi: WIFI<'static>,
     pub timg1: TIMG1<'static>,
     /// RISC-V (ESP32-C3): the scheduler switches tasks with software interrupt 0
-    #[cfg(feature = "esp32c3")]
+    #[cfg(any(feature = "esp32c3", feature = "esp32c6"))]
     pub sw_int0: esp_hal::interrupt::software::SoftwareInterrupt<'static, 0>,
 }
 
@@ -143,7 +143,7 @@ impl Wifi {
         let timg1 = TimerGroup::new(parts.timg1);
         esp_rtos::start(
             timg1.timer0,
-            #[cfg(feature = "esp32c3")]
+            #[cfg(any(feature = "esp32c3", feature = "esp32c6"))]
             parts.sw_int0,
         );
         let radio = esp_radio::init().map_err(io)?;

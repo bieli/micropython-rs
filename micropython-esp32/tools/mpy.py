@@ -106,7 +106,7 @@ def flash_command(info):
     """The `make flash` that builds firmware like the board's (from
     `firmware_dir`)."""
     if info is None:
-        return ("make flash [CHIP=esp32s3|esp32c3] [FEATURES=tft,wifi]  (the options it was built with;\n"
+        return ("make flash [CHIP=esp32s3|esp32c3|esp32c6] [FEATURES=tft,wifi]  (the options it was built with;\n"
                 "    a XIAO MG24: make flash, from micropython-mg24/; an nRF52840: from micropython-nrf52/;\n"
                 "    an ESP8266: from micropython-esp8266/; an RP2040: from micropython-rp2040/)")
     if info.get("chip") == "rp2040":

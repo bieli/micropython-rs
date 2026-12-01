@@ -29,6 +29,8 @@ pub fn build_options(out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         "esp32s3"
     } else if cfg!(feature = "esp32c3") {
         "esp32c3"
+    } else if cfg!(feature = "esp32c6") {
+        "esp32c6"
     } else {
         "esp32"
     };
