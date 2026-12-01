@@ -2572,7 +2572,7 @@ tools/mpy.py exec "print(6 * 7)"
 tools/mpy.py save scripts/blink.py       # store as main.py in flash: it runs at every boot
 tools/mpy.py cat                         # print the saved main.py
 tools/mpy.py erase                       # remove it (the built-in script runs again)
-tools/mpy.py reset                       # soft reset
+tools/mpy.py reset                       # soft reset, as Ctrl-D: runs main.py again
 tools/mpy.py ls                          # files on the board (see "Files on the board")
 tools/mpy.py put lib.py                  # copy a file to the board
 tools/mpy.py get data.txt                # copy a file from the board

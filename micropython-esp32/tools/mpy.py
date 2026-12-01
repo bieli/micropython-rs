@@ -14,7 +14,7 @@ firmware doesn't need reflashing to try or replace a script.
     tools/mpy.py put local.txt remote.txt  # ... under another name
     tools/mpy.py get remote.txt [local]    # copy a file from the board
     tools/mpy.py rm remote.txt             # delete a file on the board
-    tools/mpy.py reset                     # soft reset: clears variables, reruns main.py
+    tools/mpy.py reset                     # soft reset, as Ctrl-D: clears variables, runs main.py
     tools/mpy.py watch scripts/voltmeter.py         # rerun the file on the board at every save
     tools/mpy.py watch scripts/voltmeter.py --save  # ... and store each version as main.py
 
@@ -230,9 +230,26 @@ class Board:
         self.serial.write(b"\r\x02")
 
     def soft_reset(self):
+        """A soft reset in the raw REPL: a clean interpreter, without main.py
+        (like MicroPython's), back at the raw prompt."""
         self.serial.write(b"\x04")
         self.read_until(b"soft reboot\r\n")
         self.read_until(RAW_PROMPT)
+
+    def reset_and_run_main(self, seconds=1.0):
+        """Ctrl-D at the normal REPL's prompt, as a person types it: unlike
+        the raw REPL's soft reset, this one runs main.py (or the built-in
+        script) afterwards. Returns what the board prints in `seconds` after
+        the reboot (which script started). The board is left running it."""
+        self.exit_raw()
+        self.read_until(b">>> ")
+        self.serial.write(b"\x04")
+        self.read_until(b"soft reboot\r\n")
+        out = b""
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            out += self.serial.read(256)
+        return out.decode("utf-8", "replace")
 
     def send_code(self, code):
         """Sends `code` to the raw REPL and starts it (Ctrl-D, then `OK`)."""
@@ -460,6 +477,13 @@ def main():
         )
     if not args.no_check:
         check_firmware(board)
+    if args.command == "reset":
+        # Outside the try below: its exit_raw() would type into the script
+        # that the reset just started
+        started = board.reset_and_run_main()
+        sys.stdout.write(started if started.endswith("\n") or not started else started + "\n")
+        print("soft reset done (main.py runs, as after Ctrl-D)")
+        return 0
     if args.command == "watch":
         watcher = Watcher(board, args.arg, args.save)
         try:
@@ -476,11 +500,6 @@ def main():
                 return file_command(board, args)
             except FileCommandError as err:
                 sys.exit(f"Error: {err}")
-        if args.command == "reset":
-            board.soft_reset()
-            print("soft reset done")
-            return 0
-
         if args.command == "run":
             with open(args.arg, "rb") as f:
                 code = f.read()
