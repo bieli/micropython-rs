@@ -43,12 +43,21 @@ if nic is not None:
             body = s.read()
             s.close()
             check('socket: TCP client (example.com:80)', status.find(b' 200 ') > 0 and body.find(b'Example') >= 0, '%d bytes' % len(body))
+            # UDP may lose a datagram: up to 3 requests, and a failure here
+            # doesn't stop the checks after it
             u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             u.settimeout(2)
-            u.sendto(b'\x1b' + bytes(47), (lan_resolve('pool.ntp.org'), 123))
-            data, frm = u.recvfrom(64)
+            data, frm, tries = b'', ('', 0), 0
+            while tries < 3 and not data:
+                tries += 1
+                try:
+                    u.sendto(b'\x1b' + bytes(47), (lan_resolve('pool.ntp.org'), 123))
+                    data, frm = u.recvfrom(64)
+                except OSError:
+                    pass
             u.close()
-            check('socket: UDP sendto/recvfrom (NTP)', len(data) == 48 and frm[1] == 123, frm[0])
+            check('socket: UDP sendto/recvfrom (NTP)', len(data) == 48 and frm[1] == 123,
+                  '%s, try %d' % (frm[0], tries) if data else 'no reply in 3 tries')
             import urequests
             r = urequests.get('http://example.com/')
             check('HTTP GET (urequests)', r.status_code == 200 and 'Example' in r.text, '%d, %d bytes' % (r.status_code, len(r.content)))
