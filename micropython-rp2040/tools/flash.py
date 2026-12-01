@@ -105,12 +105,27 @@ def picotool():
 
 
 def main():
-    if len(sys.argv) != 2:
+    # --port /dev/ttyACMn: restart only that board (with several connected,
+    # the first one found would be flashed)
+    args = sys.argv[1:]
+    port = None
+    if "--port" in args:
+        i = args.index("--port")
+        port = args[i + 1]
+        del args[i:i + 2]
+    if len(args) != 1:
         sys.exit(__doc__)
-    uf2 = sys.argv[1]
+    uf2 = args[0]
     tool = picotool()
+    if port and find(BOOTSEL):
+        sys.exit("flash.py: a board is in BOOTSEL already: it, not %s, would be written" % port)
     if not find(BOOTSEL):
         ours, mpy = find(OURS), find(MICROPYTHON)
+        if port:
+            ours = [d for d in ours if d[3] == port]
+            mpy = [d for d in mpy if d[3] == port]
+            if not ours and not mpy:
+                sys.exit("flash.py: %s is no board of ours (or MicroPython's)" % port)
         if ours and ours[0][3]:
             print("flash.py: %s: restarting our firmware into BOOTSEL (1200-baud touch)" % ours[0][3])
             touch_1200(ours[0][3])
@@ -119,6 +134,8 @@ def main():
             micropython_bootloader(mpy[0][3])
         if not wait(BOOTSEL, 10):
             sys.exit("flash.py: no board in BOOTSEL mode: hold BOOTSEL while plugging it in, then again")
+    if len(find(BOOTSEL)) > 1:
+        sys.exit("flash.py: more than one board in BOOTSEL: unplug the others")
     r = subprocess.run([tool, "load", "-x", uf2])
     if r.returncode != 0:
         sys.exit("flash.py: picotool load failed")

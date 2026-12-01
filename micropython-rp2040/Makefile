@@ -6,6 +6,7 @@
 #   make build | uf2 | clippy
 #   make flash LEVEL=medium  # the interpreter's level: full (default), medium, minimal
 #   make flash FLOAT=32      # 32-bit floats (64-bit by default: no FPU, software either way)
+#   make flash PORT=/dev/ttyACM1   # that board only, with several connected
 #   make flash RAM_CODE=0    # the interpreter's hot loop from flash (default: from RAM)
 #
 # Needs: rustup target add thumbv6m-none-eabi; picotool (on $PATH, $PICOTOOL
@@ -35,8 +36,9 @@ build:
 uf2: build
 	python3 tools/uf2.py $(ELF) $(UF2)
 
+# PORT=/dev/ttyACMn: that board only (with several connected)
 flash: uf2
-	python3 tools/flash.py $(UF2)
+	python3 tools/flash.py $(UF2) $(if $(PORT),--port $(PORT))
 
 clippy:
 	MPY_GIT_COMMIT="$(GIT_COMMIT)" cargo clippy --release $(FEATURES_FLAG) -- -D warnings

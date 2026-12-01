@@ -1904,7 +1904,8 @@ label: here it's the board's `hw::toggle`.
 
 #### Waveshare RP2040-Zero (and its clones): in progress
 
-The RP2040 port (`micropython-rp2040/`) built for the RP2040-Zero: `make flash BOARD=zero`. The same chip and firmware
+The RP2040 port (`micropython-rp2040/`) built for the RP2040-Zero: `make flash BOARD=zero` (with several RP2040 boards connected, `PORT=/dev/ttyACMn` picks
+the one to restart and write: `tools/flash.py` refuses when more than one is in BOOTSEL). The same chip and firmware
 as the W5500-EVB-Pico's, without the Ethernet: no `network`, `socket`, `ssl`, `urequests` modules and no `lan_*`
 functions (the W5500 and TLS code is still linked, unused: 452 KB), and every GPIO is the scripts' (GP0-29; on the
 Pico build GP16-19 are the W5500's). Checked on a Chinese RP2040-Zero clone (2 MB flash, JEDEC 684015): it came blank
