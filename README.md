@@ -3196,11 +3196,15 @@ What Wi-Fi costs (the reason it's a feature, not in every build):
 
 | | Without `wifi` | With `wifi` |
 |-|---------------:|------------:|
-| App image (TTGO) | 424 KB | 882 KB |
-| IRAM | 48 KB | 101 KB (the driver's interrupt code) |
-| Static RAM | 11 KB | 89 KB (a 72 KB heap for the driver: 37 KB used with the station, 49 KB with the station and the access point, 55 KB at most with a device joined, pings and scans) |
-| Main stack | 181 KB | 102 KB (recursion ends with `RecursionError` at about 95 KB instead of 154 KB) |
+| App image (TTGO) | 486 KB | 945 KB |
+| IRAM | 51 KB | 103 KB (the driver's interrupt code) |
+| Static RAM (main data RAM) | 23 KB | 101 KB (52 KB of the driver's 68 KB heap, the other 16 KB in `dram2`: 37 KB used with the station, 49 KB with the station and the access point, 55 KB at most with a device joined, pings and scans) |
+| Main stack | 169 KB | 91 KB (when it was 181 and 102 KB, recursion ended with `RecursionError` at about 95 KB instead of 154 KB) |
 | Speed with Wi-Fi off / connected | | the same / 2 % slower (the scheduler's ticks) |
+
+(Sizes: `make report` at 16cafdb, `FEATURES=tft` and `FEATURES=tft,wifi`; the heap's use and the recursion depth were
+measured on the board with an earlier build. The Wi-Fi build's 91 KB stack hasn't run on the TTGO yet: starting the
+REPL needed 102 KB then, before a session's start took 15-27 KB less.)
 
 The time over Wi-Fi, as on MicroPython:
 

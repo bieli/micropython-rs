@@ -611,8 +611,11 @@ const BOOT_SCRIPT: BootScript = BootScript {
 /// access point busy, the driver used up to about 60 KB.
 ///
 /// ESP32: 52 KB of main RAM (68 KB in all, the driver's most seen was 55 KB):
-/// the 4 KB less than before hold the REPL's statement cache, so the stack
-/// keeps the 102 KB that starting the REPL needs.
+/// the 4 KB less than before hold the REPL's statement cache. The stack was
+/// then 102 KB, what starting the REPL needed (3ec8457); it is 91 KB now
+/// (`make report` at 16cafdb), and a session starts with 15-27 KB less
+/// since 61c9afe (the interpreter no longer copied onto the stack). The TTGO
+/// hasn't run a Wi-Fi build with the smaller stack yet.
 #[cfg(all(feature = "wifi", feature = "esp32"))]
 fn wifi_heap() {
     esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 16 * 1024);
