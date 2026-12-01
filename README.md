@@ -2255,8 +2255,11 @@ The chip is a Cargo feature (`esp32`, the default, `esp32s3`, `esp32c3` or `esp3
 | I2C (default pins) | SDA 21, SCL 22 | SDA 5, SCL 6 (the XIAO's D4/D5) | SDA 6, SCL 7 (8 is the LED, 9 the BOOT button) | SDA 22, SCL 23 (the XIAO's D4/D5) |
 | Script pins | see `GENERIC_PINS` | 0, 4, 7-18, 21, 38-48 (the XIAO's D3 = 4, D6/D7 = 43/44, D8-D10 = 7-9) | 2, 4, 5, 8 (LED), 9 (BOOT, the `buttons` LEFT), 10, 20, 21 | 3-11, 14-21 (the XIAO's D3 = 21, D6/D7 = 16/17, D8-D10 = 19/20/18; 15 the LED, 9 BOOT, 3/14 the RF switch) |
 | SPI (`spi_init`) | SPI3 | SPI3 | SPI2 (its only one for scripts) | SPI2 (the same) |
-| Main stack | 181 KB, 102 KB with Wi-Fi | 195 KB, 141 KB with Wi-Fi (the driver's heap goes in `dram2`) | 178 KB, 115 KB with Wi-Fi | 279 KB, 191 KB with Wi-Fi |
-| App image | 380 KB, 882 KB with Wi-Fi | 396 KB, 808 KB with Wi-Fi | 417 KB, 851 KB with Wi-Fi | 462 KB, 968 KB with Wi-Fi |
+| Main stack | 170 KB, 91 KB with Wi-Fi | 170 KB, 116 KB with Wi-Fi (the driver's heap goes in `dram2`) | 156 KB, 93 KB with Wi-Fi | 279 KB, 191 KB with Wi-Fi |
+| App image | 442 KB, 902 KB with Wi-Fi | 440 KB, 854 KB with Wi-Fi | 462 KB, 896 KB with Wi-Fi | 462 KB, 968 KB with Wi-Fi |
+
+(`make report`, `LEVEL=full` and 64-bit floats, at commit 16cafdb. The stack shrank as the firmware grew: the C3's
+was 115 KB with Wi-Fi in its first build, and 85 KB when it passed the hardware suite.)
 
 The C3's core has no atomic instructions: the firmware's read-modify-write atomics go through `portable-atomic`, which
 esp-hal sets up for a single core (the C6's core has them, so there they are the native ones). `make report` reads
@@ -2276,7 +2279,8 @@ buttons (it comes up as `303a:1001`); the REPL, `tools/mpy.py`, the LED, pins, p
 callbacks), `machine.Timer`, I2C, ADC; Wi-Fi with its small on-board antenna: 14 networks in 0.74 s, connected in 4.7
 s, NTP in 59 ms, the access point next to the station. Speed: a 20 000-pass loop in 3.3 s, the same as the S3 (1.5 s with
 `CPU_MHZ=160`, the C3's top speed); 2000 float operations in 0.44 s (software floats). Stack with Wi-Fi: 42.8 KB for a top-level statement, 6.6 KB per call
-(RISC-V frames are smaller), the worst case found 109 KB of the 115 KB.
+(RISC-V frames are smaller), the worst case found 109 KB of the 115 KB. (Those are the first C3 firmware's figures;
+since then a call takes less stack, and the 85 KB stack of a later build passed the hardware suite with Wi-Fi.)
 
 The first flash of a board that runs other firmware (Arduino, CircuitPython) needs its bootloader: hold BOOT (the
 XIAO's B button), press and release RESET (R), keep BOOT down a second more, then release it. The chip then shows up
