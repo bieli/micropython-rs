@@ -60,7 +60,8 @@ static mut STMT_CACHE: MaybeUninit<[StmtCache<'static>; STMT_CACHE_SLOTS]> = May
 /// `network`, `time` and `ntptime` take 69. The S3 has room for 128 (59 left
 /// for scripts) and still fits 8 nested calls with Wi-Fi, the interpreter's
 /// limit; the C3 112 (43 left; at 128 its Wi-Fi build fit 7 calls, not 8).
-/// The ESP32 keeps 96 (27 left): its stack next to the Wi-Fi driver fits 5.
+/// The ESP32 keeps 96 (27 left): its stack next to the Wi-Fi driver fits 7
+/// (5 when this was first measured).
 /// The C6 has 112 KB more SRAM than the C3: 128, like the S3.
 const FUNC_SLOTS: usize = if cfg!(any(feature = "esp32s3", feature = "esp32c6")) {
     128

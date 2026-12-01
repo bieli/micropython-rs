@@ -3199,12 +3199,13 @@ What Wi-Fi costs (the reason it's a feature, not in every build):
 | App image (TTGO) | 486 KB | 945 KB |
 | IRAM | 51 KB | 103 KB (the driver's interrupt code) |
 | Static RAM (main data RAM) | 23 KB | 101 KB (52 KB of the driver's 68 KB heap, the other 16 KB in `dram2`: 37 KB used with the station, 49 KB with the station and the access point, 55 KB at most with a device joined, pings and scans) |
-| Main stack | 169 KB | 91 KB (when it was 181 and 102 KB, recursion ended with `RecursionError` at about 95 KB instead of 154 KB) |
+| Main stack | 169 KB | 91 KB: 7 nested calls at the top level; the deepest case of `scripts/stack_budget.py` (methods, `with`, `try`, `**kwargs`, f-strings) used 82 KB before `RecursionError`, the same with the station and the access point on |
 | Speed with Wi-Fi off / connected | | the same / 2 % slower (the scheduler's ticks) |
 
-(Sizes: `make report` at 16cafdb, `FEATURES=tft` and `FEATURES=tft,wifi`; the heap's use and the recursion depth were
-measured on the board with an earlier build. The Wi-Fi build's 91 KB stack hasn't run on the TTGO yet: starting the
-REPL needed 102 KB then, before a session's start took 15-27 KB less.)
+(Sizes: `make report` at 16cafdb, `FEATURES=tft` and `FEATURES=tft,wifi`; the heap's use was measured on the board
+with an earlier build. The stack: on the TTGO with firmware 225fa42, `tft,wifi`, 2026-11-29; the hardware suite passed
+75 of 75 checks there, 7 skipped. An earlier build had 102 KB of stack, what starting the REPL then needed; since
+61c9afe a session starts with 15-27 KB less.)
 
 The time over Wi-Fi, as on MicroPython:
 
@@ -3572,6 +3573,7 @@ Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
 | Board | Build | Passed | Failed | Skipped | Time |
 |---|---|---|---|---|---|
 | TTGO T-Display (ESP32) | `tft,vga` | 68 | 0 | 6 | 74 s |
+| TTGO T-Display (ESP32), 2026-11-29, firmware 225fa42 | `tft,wifi` | 75 | 0 | 7 | 74 s |
 | XIAO ESP32-S3 | `wifi,psram` | 67 | 0 | 7 | 54 s |
 | ESP32-C3 Super Mini | `wifi` | 67 | 0 | 7 | 55 s |
 | XIAO MG24 (Sense) | default | 72 | 0 | 5 | 55 s |
