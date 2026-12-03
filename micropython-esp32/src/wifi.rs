@@ -119,6 +119,9 @@ pub struct Wifi {
     ip: Option<(Ipv4Cidr, Option<Ipv4Address>, Option<Ipv4Address>)>,
     /// `connect()` was called (and not `disconnect()` since).
     connecting: bool,
+    /// ESP-NOW (the `espnow` feature), which esp-radio sets up with Wi-Fi
+    #[cfg(feature = "espnow")]
+    espnow: crate::espnow::EspNowLink,
 }
 
 fn now() -> smoltcp::time::Instant {
@@ -217,6 +220,8 @@ impl Wifi {
             ap_config,
             ip: None,
             connecting: false,
+            #[cfg(feature = "espnow")]
+            espnow: crate::espnow::EspNowLink::new(interfaces.esp_now),
         })
     }
 
@@ -503,8 +508,6 @@ impl Wifi {
         n
     }
 
-    /// `wlan.scan()`: one record per access point:
-    /// `len, ssid[len], bssid[6], channel, rssi (i8), authmode`.
     /// `wlan.scan()`: a list of (ssid, bssid, channel, RSSI, security,
     /// hidden) tuples, as MicroPython gives them (ssid and bssid as bytes).
     pub fn scan(&mut self, out: &mut Returns<'_>) -> Result<(), Error> {
@@ -547,6 +550,51 @@ impl Wifi {
             out.end()?;
         }
         out.end()
+    }
+
+    /// The radio's channel (`WLAN.config('channel')`): the access point's
+    /// while one is on or the station is connected, otherwise the one set
+    /// with `set_channel` (ESP-NOW peers must share it).
+    pub fn channel(&self) -> Result<i64, Error> {
+        let (mut primary, mut second) = (0u8, 0u32);
+        // SAFETY: the driver is initialized (`start`), both pointers are valid
+        match unsafe { esp_wifi_get_channel(&mut primary, &mut second) } {
+            0 => Ok(primary as i64),
+            _ => Err(Error::IoError),
+        }
+    }
+
+    /// `WLAN(STA_IF).config(channel=n)`: the station's channel while it
+    /// isn't connected (for ESP-NOW). Needs an active interface; the driver
+    /// refuses it while the station is connected (`OSError`).
+    pub fn set_channel(&mut self, channel: i64) -> Result<(), Error> {
+        if !(1..=14).contains(&channel) {
+            return Err(Error::ValueError);
+        }
+        if !self.started {
+            return Err(Error::IoError);
+        }
+        // SAFETY: the driver is started; no secondary channel (HT20)
+        match unsafe { esp_wifi_set_channel(channel as u8, 0) } {
+            0 => Ok(()),
+            _ => Err(Error::IoError),
+        }
+    }
+
+    /// ESP-NOW, which needs an active interface to turn on (MicroPython:
+    /// activate a `WLAN` first).
+    #[cfg(feature = "espnow")]
+    pub fn espnow_set_active(&mut self, on: bool) -> Result<(), Error> {
+        if on && !self.started {
+            return Err(Error::IoError);
+        }
+        self.espnow.set_active(on);
+        Ok(())
+    }
+
+    #[cfg(feature = "espnow")]
+    pub fn espnow(&mut self) -> &mut crate::espnow::EspNowLink {
+        &mut self.espnow
     }
 
     /// `wlan.status('rssi')`.
@@ -663,6 +711,14 @@ impl Wifi {
         };
         Ok((secs - NTP_TO_2000) * 1_000_000 + (frac * 1_000_000 >> 32) + round_trip_us / 2)
     }
+}
+
+// The driver's channel functions (in its binary libraries, which esp-radio
+// links; it wraps only `set` and only for ESP-NOW). `second` is a
+// `wifi_second_chan_t`: 0 none, 1 above, 2 below.
+extern "C" {
+    fn esp_wifi_get_channel(primary: *mut u8, second: *mut u32) -> i32;
+    fn esp_wifi_set_channel(primary: u8, second: u32) -> i32;
 }
 
 /// Seconds from 1900 (NTP's epoch) to 2000-01-01.

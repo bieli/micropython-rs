@@ -12,6 +12,8 @@ pub mod stack;
 pub mod storage;
 #[cfg(feature = "wifi")]
 pub mod wifi;
+#[cfg(feature = "espnow")]
+pub mod espnow;
 
 /// Set by Ctrl-C on the serial port; stops the running script (the REPL's,
 /// in `micropython-port`).
@@ -47,6 +49,7 @@ pub fn build_options(out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         (cfg!(feature = "tft"), "tft"),
         (cfg!(feature = "vga"), "vga"),
         (cfg!(feature = "wifi"), "wifi"),
+        (cfg!(feature = "espnow"), "espnow"),
         (cfg!(feature = "psram"), "psram"),
     ] {
         if on {

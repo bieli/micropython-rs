@@ -132,13 +132,17 @@ class WLAN:
         return wifi_ap_ifconfig() if self._if == AP_IF else wifi_ifconfig()
 
     def config(self, *args, **kwargs):
-        # Station: config('mac'), config('ssid'), config('hostname'); setting
-        # hostname= (reconnects=, txpower=, pm= are accepted and ignored).
+        # Station: config('mac'), config('ssid'), config('hostname'),
+        # config('channel'); setting hostname=, and channel= while not
+        # connected (for ESP-NOW; reconnects=, txpower=, pm= are accepted and
+        # ignored).
         # Access point: ssid/essid, key/password, authmode/security, channel,
         # hidden, max_clients (a key without authmode means WPA2-PSK)
         if kwargs:
             if 'hostname' in kwargs:
                 hostname(kwargs['hostname'])
+            if self._if == STA_IF and 'channel' in kwargs:
+                wifi_channel(kwargs['channel'])
             if self._if == AP_IF:
                 names = {'essid': 'ssid', 'password': 'key', 'security': 'authmode'}
                 for k in kwargs:
@@ -165,4 +169,6 @@ class WLAN:
                 return _ap[name]
         elif key in ('ssid', 'essid'):
             return self._ssid
+        elif key == 'channel':
+            return wifi_channel()
         raise ValueError('unknown config param')

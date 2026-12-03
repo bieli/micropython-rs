@@ -88,6 +88,9 @@ full = ["micropython-rs/full", "machine"]
 machine = ["micropython-rs/full"]
 # Wi-Fi and MicroPython's `network` module (network.WLAN)
 wifi = ["dep:esp-radio", "dep:esp-rtos", "dep:esp-alloc", "dep:smoltcp"]
+# ESP-NOW and MicroPython's `espnow` module (espnow.ESPNow): messages between
+# boards without an access point (`make flash FEATURES=espnow`; turns Wi-Fi on)
+espnow = ["wifi", "esp-radio/esp-now"]
 # Single precision floats (`make flash FLOAT=32`): the ESP32's FPU computes
 # them in hardware; double precision (the default) runs in software
 float32 = ["micropython-rs/float32"]

@@ -201,6 +201,32 @@ macro_rules! board_functions {
             micropython_rs::HwFn::new("wifi_rssi", "", "Signal strength of the connection, dBm"),
             #[cfg(feature = "wifi")]
             micropython_rs::HwFn::with_args("wifi_ntp", 1, 2, "host, [timeout_ms]", "Time from an NTP server: microseconds since 2000-01-01 (use ntptime)"),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::with_args("wifi_channel", 0, 1, "[channel]", "The radio's channel; sets the station's while it isn't connected"),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::with_args("espnow_active", 0, 1, "[on]", "ESP-NOW on/off (a WLAN must be active); returns whether it's on"),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_send", "mac, msg, sync", "Send up to 250 bytes; with sync, whether the peer acknowledged"),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_recv", "", "The oldest message: (mac, msg, rssi), or None (use espnow.ESPNow)").returning_values(),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_any", "", "Whether a message is waiting"),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_add_peer", "mac, lmk, channel, ifidx, encrypt", "Add a peer (lmk b'' for none)"),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_mod_peer", "mac, lmk, channel, ifidx, encrypt", "Change a peer"),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_del_peer", "mac", "Remove a peer"),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_get_peer", "mac", "(mac, lmk, channel, ifidx, encrypt)").returning_values(),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_get_peers", "", "The unicast peers, as espnow_get_peer gives them").returning_values(),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_peer_count", "", "(total, encrypted)").returning_values(),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_set_pmk", "pmk", "The primary master key (16 bytes)"),
+            #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_stats", "", "(tx_pkts, tx_responses, tx_failures, rx_packets, rx_dropped)").returning_values(),
             $($extra),*
         ]
     };
@@ -544,6 +570,60 @@ impl<'d> Board<'d> {
                 };
                 self.wifi()?.ntp(args[0].str()?, timeout).map(Some)
             }
+            #[cfg(feature = "wifi")]
+            "wifi_channel" => {
+                let wifi = self.wifi()?;
+                if let Some(channel) = args.first() {
+                    wifi.set_channel(channel.int()?)?;
+                }
+                wifi.channel().map(Some)
+            }
+            #[cfg(feature = "espnow")]
+            "espnow_active" => {
+                if let Some(on) = args.first() {
+                    let on = on.int()? != 0;
+                    match self.station.as_mut() {
+                        Some(wifi) => wifi.espnow_set_active(on)?,
+                        None if on => return Err(Error::IoError), // no WLAN active
+                        None => {}
+                    }
+                }
+                Ok(Some(
+                    self.station
+                        .as_mut()
+                        .is_some_and(|s| s.espnow().is_active()) as i64,
+                ))
+            }
+            #[cfg(feature = "espnow")]
+            "espnow_send" => {
+                let (mac, msg, sync) = (args[0].bytes()?, args[1].bytes()?, int(2)? != 0);
+                let acked = self.wifi()?.espnow().send(mac, msg, sync)?;
+                Ok(Some(acked as i64))
+            }
+            #[cfg(feature = "espnow")]
+            "espnow_any" => Ok(Some(self.wifi()?.espnow().any()? as i64)),
+            #[cfg(feature = "espnow")]
+            "espnow_add_peer" | "espnow_mod_peer" => {
+                let (mac, lmk) = (args[0].bytes()?, args[1].bytes()?);
+                let (channel, ifidx, encrypt) = (int(2)?, int(3)?, int(4)? != 0);
+                let modify = name == "espnow_mod_peer";
+                self.wifi()?
+                    .espnow()
+                    .add_peer(mac, lmk, channel, ifidx, encrypt, modify)
+                    .map(|()| None)
+            }
+            #[cfg(feature = "espnow")]
+            "espnow_del_peer" => self
+                .wifi()?
+                .espnow()
+                .del_peer(args[0].bytes()?)
+                .map(|()| None),
+            #[cfg(feature = "espnow")]
+            "espnow_set_pmk" => self
+                .wifi()?
+                .espnow()
+                .set_pmk(args[0].bytes()?)
+                .map(|()| None),
             "pwm_stop" => self.pwm_stop(pin_number(int(0)?)?).map(|()| None),
             "i2c_probe" => Ok(Some(self.i2c_probe(i2c_addr(int(0)?)?) as i64)),
             "i2c_write" => {
@@ -669,6 +749,19 @@ impl<'d> Board<'d> {
             (None, "wifi_ap_ifconfig") => {
                 crate::wifi::write_addresses(out, self.wifi_started()?.ap_ifconfig())
             }
+            #[cfg(feature = "espnow")]
+            (None, "espnow_recv") => self.wifi()?.espnow().recv(out),
+            #[cfg(feature = "espnow")]
+            (None, "espnow_get_peer") => {
+                let mac = args.first().ok_or(Error::TypeError)?.bytes()?;
+                self.wifi()?.espnow().get_peer(mac, out)
+            }
+            #[cfg(feature = "espnow")]
+            (None, "espnow_get_peers") => self.wifi()?.espnow().get_peers(out),
+            #[cfg(feature = "espnow")]
+            (None, "espnow_peer_count") => self.wifi()?.espnow().peer_count(out),
+            #[cfg(feature = "espnow")]
+            (None, "espnow_stats") => self.wifi()?.espnow().stats(out),
             (None, "cpu_info") => cpu_info(out),
             (Some("time" | "utime"), "gmtime" | "localtime") => {
                 let secs = match args.first() {
@@ -1016,6 +1109,11 @@ impl<'d> Board<'d> {
         }
         self.events.reset();
         self.events.on = false;
+        // ESP-NOW is turned off, as MicroPython's soft reset deinitializes it
+        #[cfg(feature = "espnow")]
+        if let Some(wifi) = self.station.as_mut() {
+            let _ = wifi.espnow_set_active(false);
+        }
     }
 
     /// Wi-Fi, once a script has activated it.

@@ -203,6 +203,12 @@ jobs:
             features: tft,wifi
             level: full
             min_stack: 80
+          # ESP-NOW (the `espnow` module) on top of Wi-Fi
+          - board: TTGO T-Display + ESP-NOW
+            id: ttgo-espnow
+            features: tft,espnow
+            level: full
+            min_stack: 80
           # ESP32-S3 (Seeed XIAO ESP32-S3): console on the chip's USB port
           - board: XIAO ESP32-S3
             id: s3-full

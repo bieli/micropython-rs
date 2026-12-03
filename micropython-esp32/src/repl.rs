@@ -189,4 +189,6 @@ static FROZEN_MODULES: &[(&str, &str)] = &[
     ("network", include_str!("../modules/network.py")),
     #[cfg(all(feature = "wifi", feature = "machine"))]
     ("ntptime", include_str!("../modules/ntptime.py")),
+    #[cfg(feature = "espnow")]
+    ("espnow", include_str!("../modules/espnow.py")),
 ];

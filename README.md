@@ -2767,6 +2767,7 @@ terminal against it on a PC without a board.
 | [`scripts/yard_lights.py`](micropython-esp32/scripts/yard_lights.py) | Yard lights: an LED strip on at sunset and off at sunrise, for months. Sunrise/sunset computed from the location, the clock from NTP, EU summer time, a watchdog, a status screen. See [Yard lights app](#yard-lights-app) (`FEATURES=tft,wifi`) |
 | [`scripts/wifi_scanner.py`](micropython-esp32/scripts/wifi_scanner.py) | A Wi-Fi scanner app in the calculator's style: networks strongest first with signal bars, dBm, channel and security; a details page with signal quality and BSSID; two-button navigation (`FEATURES=tft,wifi`) |
 | [`scripts/wifi_ap.py`](micropython-esp32/scripts/wifi_ap.py) | `network.WLAN(network.AP_IF)`: the board's own Wi-Fi network, showing devices as they join and leave (`FEATURES=wifi`) |
+| [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) | `espnow`: boards broadcasting to each other and sending direct messages, with no access point; the same script on each (`FEATURES=espnow`) |
 | [`scripts/wifi_connect.py`](micropython-esp32/scripts/wifi_connect.py) | `network.WLAN`: scan, connect with error handling, `ifconfig()` (`FEATURES=wifi`) |
 | [`scripts/machine_demo.py`](micropython-esp32/scripts/machine_demo.py) | `from machine import Pin, ADC, PWM, I2C, UART, SPI, WDT`: the `machine` module, checked with two jumper wires |
 | [`scripts/stack_budget.py`](micropython-esp32/scripts/stack_budget.py) | How much native stack calls, blocks and recursion take (`stack_peak()`) |
@@ -3148,6 +3149,7 @@ print(wlan.ifconfig())                   # ('192.168.0.111', '255.255.255.0', '1
 | `status('rssi')` | Signal strength in dBm |
 | `ifconfig()` | `(ip, netmask, gateway, dns)` from DHCP, `'0.0.0.0'` when not connected |
 | `config('mac')`, `config('ssid')`, `config('hostname')`, `config(hostname=...)` | MAC address (bytes), the network, the host name (`network.hostname()` too) |
+| `config('channel')`, `config(channel=n)` | The radio's channel; setting it works while the station isn't connected (for ESP-NOW, below) |
 | `disconnect()` | Leaves the network |
 | constants | `STA_IF AP_IF`, `STAT_*`, `AUTH_OPEN AUTH_WEP AUTH_WPA_PSK AUTH_WPA2_PSK AUTH_WPA_WPA2_PSK AUTH_WPA2_ENTERPRISE AUTH_WPA3_PSK AUTH_WPA2_WPA3_PSK`, and `WLAN.IF_STA IF_AP SEC_*` |
 
@@ -3223,6 +3225,59 @@ no answer (UDP), and NTP servers ignore a repeat within a few seconds, so retry 
 Not there yet: static addresses (`ifconfig((...))`), and sockets (`socket`, `urequests`), which are next. `network`
 takes 12 function slots, `time` and `ntptime` 2 each, so a script using `machine`, `network` and `ntptime` has 27 of
 the 96 left.
+
+#### The `espnow` module (ESP-NOW), EXPERIMENTAL
+
+With `FEATURES=espnow` (it turns `wifi` on too: `make flash FEATURES=tft,espnow` on the TTGO), MicroPython's `espnow`
+sends short messages (up to 250 bytes) straight between boards: no access point, no IP, a few milliseconds per
+message. The calls are those of MicroPython's ESP32 port:
+
+```python
+import network, espnow
+
+sta = network.WLAN(network.STA_IF)
+sta.active(True)                          # ESP-NOW needs an active interface
+sta.config(channel=1)                     # the same channel on every board
+
+e = espnow.ESPNow()
+e.active(True)
+peer = b'\x24\x0a\xc4\x12\x34\x56'        # the other board's sta.config('mac')
+e.add_peer(peer)
+print(e.send(peer, 'hello'))              # True: the peer acknowledged it
+host, msg = e.recv(1000)                  # [None, None] after 1 s without a message
+print(host, msg, e.peers_table)           # {mac: [rssi, ticks_ms]} of each board heard from
+```
+
+| Call | Does |
+|------|------|
+| `ESPNow()` | The ESP-NOW object (all of them share the one radio) |
+| `active([flag])` | Turns ESP-NOW on or off (`OSError` when no `WLAN` is active); either way the peers and the messages waiting are dropped, as is a soft reset |
+| `add_peer(mac, [lmk], [channel], [ifidx], [encrypt])`, `mod_peer(...)`, `del_peer(mac)` | The peers: `lmk` a 16-byte key (encrypted when given), `channel` 0 for the current one, `ifidx` 0 the station's interface, 1 the access point's. Broadcasting needs the peer `b'\xff' * 6`, as on MicroPython. Up to 20 peers, 6 encrypted |
+| `get_peer(mac)`, `get_peers()`, `peer_count()` | `(mac, lmk, channel, ifidx, encrypt)`; those of every unicast peer; `(total, encrypted)` |
+| `send(mac, msg, [sync])`, `send(msg)` | `msg` a str or bytes. With `sync` (the default) waits for the peer's acknowledgement and returns whether it came (a broadcast always succeeds); `send(msg)` goes to every unicast peer. `OSError` for a MAC address that isn't a peer |
+| `recv([timeout_ms])`, `irecv(...)` | `[mac, msg]` of the oldest message, or `[None, None]` when `timeout_ms` passes (0: don't wait, negative: forever, default `config('timeout_ms')`, 5 minutes). Waits with `sleep_ms`: Ctrl-C, the watchdog, `Pin.irq`/`Timer` callbacks and Wi-Fi go on meanwhile |
+| `any()`, `peers_table`, `stats()` | Whether a message is waiting; each sender's signal and time; `(tx_pkts, tx_responses, tx_failures, rx_packets, rx_dropped)` |
+| `config(timeout_ms=)`, `set_pmk(pmk)` | `recv()`'s default wait; the primary master key (16 bytes) |
+| constants | `MAX_DATA_LEN KEY_LEN MAX_TOTAL_PEER_NUM MAX_ENCRYPT_PEER_NUM` |
+
+**The channel.** Boards hear each other only on the same channel. `WLAN(STA_IF).config(channel=n)` (with this
+feature or `wifi`) sets the station's while it isn't connected; a connected station is on its access point's channel
+(`config('channel')` tells which), so a board that is also on Wi-Fi needs its peers on that channel.
+
+How it works ([`src/espnow.rs`](micropython-esp32/src/espnow.rs), [`modules/espnow.py`](micropython-esp32/modules/espnow.py)):
+esp-radio sets ESP-NOW up with Wi-Fi (its `esp-now` feature), and the firmware keeps it next to the `WLAN`
+interfaces; `espnow` is a frozen Python module over the `espnow_*` functions. Received messages wait in the driver's
+queue of 10 (the oldest is dropped beyond that), and `recv()` polls it every millisecond. `espnow` takes 8 function
+slots (the thin calls are the firmware's functions as `staticmethod`s): a script with `machine`, `network` and
+`espnow` has about 20 of the ESP32's 96 left. What it costs on top of `wifi` (TTGO, `make report`): 23 KB of app
+image (969 KB), 0.2 KB of static RAM and of main stack (90.6 KB left); the messages waiting take up to about 3 KB of
+the driver's heap.
+
+Not there: iterating over an `ESPNow` object (`for mac, msg in e`), `recvinto()`, `config(rate=)` (esp-radio 0.17
+numbers the rates differently from ESP-IDF), `rxbuf=` (accepted, ignored), and counting dropped messages
+(`rx_dropped` is 0). A `send(..., sync=False)` followed at once by a synchronous one can report the first one's
+result. Status: built for the four chips and checked against a mock radio (`tests/espnow_module.rs`), not yet run
+between two boards; [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) is the test to run on two.
 
 #### Modules
 
