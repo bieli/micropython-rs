@@ -48,6 +48,16 @@ make run FILE=hello.py
 make all
 ```
 
+### On a PC, without a board (Linux, macOS, Windows)
+
+The interpreter runs on PCs too: `mpy-cli script.py` runs a script, `mpy-cli --repl` gives the boards' REPL on
+stdin/stdout. Build it with `cargo build --release --bin mpy-cli` (`target/release/mpy-cli`), or take a ready
+binary: the [Desktop workflow](.github/workflows/desktop.yml) builds it for Linux, macOS and Windows on x86_64 and
+ARM64 (Raspberry Pi, Apple Silicon) on every push (the run's artifacts), and a `v*` tag publishes them as a release.
+Scripts with Windows (CRLF) or old Mac (CR) line endings run as CPython reads them. Still board-sized for now: no
+`time` or `input()`, files in RAM, 8 nested calls, a 1 MB heap; [ROADMAP](ROADMAP.md) phase 8 grows it into a
+desktop interpreter.
+
 
 ## Supported Python subset
 

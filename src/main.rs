@@ -37,7 +37,9 @@ fn main() {
 
     let path = &args[1];
     let script = match fs::read_to_string(path) {
-        Ok(content) => content,
+        // Windows (CRLF) and old Mac (CR) line endings become `\n`, as CPython
+        // reads source: in triple-quoted strings too
+        Ok(content) => content.replace("\r\n", "\n").replace('\r', "\n"),
         Err(err) => {
             eprintln!("Error reading '{}': {}", path, err);
             process::exit(1);

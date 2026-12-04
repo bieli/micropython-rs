@@ -1,0 +1,5 @@
+# Text files keep LF line endings on every OS: the tests embed .py and .out
+# files (include_str!) and compare output byte for byte, which CRLF from a
+# Windows checkout would break. Git detects binary files (the PNGs) itself.
+* text=auto eol=lf
+*.png binary

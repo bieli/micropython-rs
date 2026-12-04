@@ -305,6 +305,23 @@ Done for 7.7:
 * Not done: level triggers, hard interrupts (Python in the interrupt itself), `Signal`,
   `micropython.schedule()`. (`RTC`: done in 7.9.)
 
+## Phase 8: The interpreter on PCs (desktop port, the light plan)
+
+The core is `no_std` and has no chip code, so `mpy-cli` (scripts, and a REPL that Thonny and mpremote speak to)
+already runs on a PC. This phase makes it a desktop interpreter, MicroPython's unix/windows port in spirit, without
+touching the boards.
+
+| # | Feature | Why | Status |
+|---|---------|-----|--------|
+| 8.1 | **Builds and CI on three OSes** (`.github/workflows/desktop.yml`): tests and `mpy-cli` on Linux, macOS and Windows, x86_64 and ARM64 (macOS x86_64 cross-built); each conformance script through the binary; binaries for every push, a GitHub release for a `v*` tag; LF line endings everywhere (`.gitattributes`), CRLF and CR scripts read as CPython reads them | Scripts on any laptop or Raspberry Pi | 🚧 workflow written; checked locally: Windows and Android ARM64 type-check, the conformance scripts pass with stacks down to 256 KB (Windows gives 1 MB); first CI run on GitHub pending |
+| 8.2 | **`micropython-pc/`**: `mpy-cli` in its own crate, `time` (the boards' frozen `time.py` on the OS clock), `sys.argv`, `sys.platform`, `sys.exit(code)`, `input()`, Ctrl-C; no panic on a closed pipe (`mpy-cli x.py \| head`) | Ordinary desktop scripts | ⬜ |
+| 8.3 | **Real files**: a folder as the file system (`--root DIR`, the current one by default), the flat names first | Scripts that read and write data files | ⬜ |
+| 8.4 | **PC-sized limits**: a `host` level (deeper recursion, more variables, a larger heap), the interpreter in a thread with a large stack; `MemoryError` instead of a collection per allocation when the heap is full (a 70 000-item list takes 1.8 s, 100 000 over 10 s with `mpy-cli`'s 1 MB heap) | Programs bigger than a board's | ⬜ |
+
+Later (the deep plan): sizes chosen at run time, `os` with folders, `socket`, `json`; `machine` on Linux GPIO, I²C,
+SPI and serial ports; a TTGO simulator window (`display`, `buttons`, ESP-NOW over UDP) for VIBE RADAR on two laptops;
+WebAssembly for a browser playground; generators.
+
 ## Recommended order
 
 1. **1.1, 1.2, 1.4**: calls in expressions, line numbers, step limit. Small, and later work depends on them.

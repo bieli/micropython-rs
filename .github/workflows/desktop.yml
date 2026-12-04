@@ -1,0 +1,129 @@
+# The interpreter on PCs (the desktop port, ROADMAP 8.1, phase L1): the tests
+# and the `mpy-cli` binary on Linux, macOS and Windows, x86_64 and ARM64.
+# A tag `v*` also publishes the binaries as a GitHub release.
+name: Desktop
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - name: Linux ARM64 (Raspberry Pi 4/5 class)
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - name: macOS ARM64 (Apple Silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+          # Built on Apple Silicon (not run: the runner may have no Rosetta)
+          - name: macOS x86_64 (Intel, cross-built)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            cross: true
+          - name: Windows x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            exe: .exe
+          - name: Windows ARM64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            exe: .exe
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      # rust-toolchain.toml picks stable (with the boards' targets); the
+      # host's target is there already, a cross target is added
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Add the cross target
+        if: matrix.cross
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # Everything the interpreter does: unit tests, the CPython conformance
+      # scripts (tests/cpython), the module tests against mock hardware
+      - name: Tests
+        if: ${{ !matrix.cross }}
+        run: cargo test
+
+      - name: Build mpy-cli (release)
+        run: cargo build --release --bin mpy-cli --target ${{ matrix.target }}
+
+      # The binary itself: hello.py, then each conformance script against
+      # the output CPython gave (LF line endings: .gitattributes)
+      - name: Run scripts with the binary
+        if: ${{ !matrix.cross }}
+        run: |
+          bin=target/${{ matrix.target }}/release/mpy-cli${{ matrix.exe }}
+          "$bin" hello.py
+          failed=0
+          for f in tests/cpython/*.py; do
+            if ! "$bin" "$f" | diff -u "${f%.py}.out" - > /dev/null; then
+              echo "::error file=$f::output differs from ${f%.py}.out"
+              failed=1
+            fi
+          done
+          exit $failed
+
+      - name: Name the binary for its platform
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/mpy-cli${{ matrix.exe }} \
+             dist/mpy-cli-${{ matrix.target }}${{ matrix.exe }}
+
+      - name: Keep the binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpy-cli-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Release the binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Get the binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mpy-cli-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum mpy-cli-* > SHA256SUMS)
+          gh release create "${{ github.ref_name }}" dist/* \
+            --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
