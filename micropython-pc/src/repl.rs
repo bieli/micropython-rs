@@ -6,11 +6,10 @@
 //!
 //! The session keeps its variables between commands, like a board; Ctrl-D in
 //! an empty raw REPL (or at `>>> `) is a soft reboot that starts a new
-//! interpreter. Files live in RAM for the whole process. `input()` reads
+//! interpreter. Files are the folder's (or in RAM with `--ram`). `input()` reads
 //! from the same bytes as the REPL.
 
 use crate::bridge::{self, Input, PcBridge, Stdout, ABORT};
-use micropython_rs::flatfs::{FlatFs, RamFlash, SLOT_SIZE};
 use micropython_rs::{Error, FileSystem, Interpreter, Output};
 use std::cell::RefCell;
 use std::io::{Read, Write};
@@ -108,10 +107,7 @@ fn banner() {
     ));
 }
 
-pub fn main() -> ! {
-    let flash: &'static mut [u8] = Box::leak(vec![0u8; 30 * SLOT_SIZE as usize].into_boxed_slice());
-    let fs = FlatFs::mount(RamFlash::new(flash)).expect("RAM file system");
-    let files: &'static RefCell<dyn FileSystem> = Box::leak(Box::new(RefCell::new(fs)));
+pub fn main(files: &'static RefCell<dyn FileSystem>) -> ! {
     let input = Rc::new(reader());
     let mut vm = new_vm(files, &input);
     let mut raw = false;

@@ -22,6 +22,7 @@ import argparse
 import os
 import pty
 import subprocess
+import tempfile
 import sys
 import tty
 
@@ -83,7 +84,8 @@ else:
     # mpy-cli on one side of a pseudo-terminal, Thonny on the other
     master, slave = pty.openpty()
     tty.setraw(slave)
-    device = subprocess.Popen([MPY_CLI, "--repl"], stdin=master, stdout=master)
+    # Its files: an empty temporary folder
+    device = subprocess.Popen([MPY_CLI, "--root", tempfile.mkdtemp(prefix="mpy-cli-"), "--repl"], stdin=master, stdout=master)
     port = os.ttyname(slave)
 
 be = Backend(SerialConnection(port, thonny.BAUDRATE))

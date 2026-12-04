@@ -230,3 +230,108 @@ fn ctrl_c_raises_keyboard_interrupt() {
         );
     }
 }
+
+/// An empty folder of its own, in the temporary folder.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mpy-cli-root-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run_in(dir: &PathBuf, options: &[&str], source: &str) -> Output {
+    std::fs::write(dir.join("main.py"), source).unwrap();
+    Command::new(BIN)
+        .current_dir(dir)
+        .args(options)
+        .arg("main.py")
+        .output()
+        .unwrap()
+}
+
+/// `open()`, `os` and `import` work on the folder's files, with the boards'
+/// names: nothing outside the folder, no subfolders.
+#[test]
+fn files_are_the_folders() {
+    let dir = folder("files");
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("has space.txt"), "x").unwrap();
+    std::fs::write(dir.join("greet.py"), "def hi(n):\n    return 'hi ' + n\n").unwrap();
+    let out = run_in(
+        &dir,
+        &[],
+        "import os, greet\n\
+         print(greet.hi('pc'))\n\
+         print(sorted(os.listdir()))\n\
+         with open('data.txt', 'w') as f:\n    f.write('line 1\\n')\n\
+         with open('data.txt', 'a') as f:\n    f.write('line 2\\n')\n\
+         print(open('data.txt').read().split('\\n'), os.stat('data.txt')[6])\n\
+         os.rename('data.txt', 'kept.txt')\n\
+         f = open('unclosed.txt', 'w')\n\
+         f.write('saved anyway')\n\
+         for bad in ('sub/x.txt', '../escape.txt', 'has space.txt', 'sub'):\n\
+         \x20   try:\n\
+         \x20       open(bad)\n\
+         \x20   except OSError as e:\n\
+         \x20       print(bad, e.args[0])\n\
+         os.remove('greet.py')\n\
+         print(sorted(os.listdir()))\n",
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "hi pc\n\
+         ['greet.py', 'main.py']\n\
+         ['line 1', 'line 2', ''] 14\n\
+         sub/x.txt 22\n\
+         ../escape.txt 22\n\
+         has space.txt 22\n\
+         sub 2\n\
+         ['kept.txt', 'main.py', 'unclosed.txt']\n",
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("kept.txt")).unwrap(),
+        "line 1\nline 2\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("unclosed.txt")).unwrap(),
+        "saved anyway"
+    );
+    assert!(!dir.parent().unwrap().join("escape.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `--root DIR` and `--ram` choose the files; a bad root is an error.
+#[test]
+fn root_and_ram_options() {
+    let dir = folder("options");
+    let data = folder("options-data");
+    std::fs::write(data.join("in.txt"), "from the root").unwrap();
+    let root = data.to_str().unwrap();
+    let out = run_in(
+        &dir,
+        &["--root", root],
+        "print(open('in.txt').read())\nopen('out.txt', 'w').write('x')\n",
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "from the root\n",
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(data.join("out.txt").exists());
+    // In RAM: the folder's files aren't there, and nothing is left behind
+    let out = run_in(
+        &dir,
+        &["--ram"],
+        "import os\nprint(os.listdir())\nwith open('ram.txt', 'w') as f:\n    f.write('x')\nprint(os.listdir())\n",
+    );
+    assert_eq!(text(&out.stdout), "[]\n['ram.txt']\n");
+    assert!(!dir.join("ram.txt").exists());
+    let out = run_in(&dir, &["--root", "no-such-folder"], "print(1)\n");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("--root no-such-folder"));
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(data);
+}

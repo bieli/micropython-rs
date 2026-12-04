@@ -19,7 +19,8 @@ MPY_CLI = os.path.join(HERE, "..", "micropython-pc", "target", "debug", "mpy-cli
 
 master, slave = pty.openpty()
 tty.setraw(slave)  # bytes as they are: no echo, no newline translation
-device = subprocess.Popen([MPY_CLI, "--repl"], stdin=master, stdout=master)
+# Files in RAM (as on a board): Thonny can't touch the folder it ran in
+device = subprocess.Popen([MPY_CLI, "--ram", "--repl"], stdin=master, stdout=master)
 print(os.ttyname(slave), flush=True)
 try:
     device.wait()

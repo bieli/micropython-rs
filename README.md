@@ -72,8 +72,9 @@ release. On top of the boards' interpreter a script gets:
 | Ctrl-C | `KeyboardInterrupt`, also in a `sleep()` or a waiting `input()` |
 | `mpy-cli x.py \| head` | Ends quietly when the reader stops (status 141, as SIGPIPE) |
 | line endings | Scripts with Windows (CRLF) or old Mac (CR) line endings run as CPython reads them |
+| files | `open()`, `os` and `import` of `.py` modules work on a folder: the current one, or `--root DIR` (`--ram`: a board's file system in RAM, gone at the end). With the boards' names (1-40 of `A-Z a-z 0-9 . _ -`), so a script sees the folder's files, not its subfolders, and can't reach outside it (`../x`, `sub/x`: `OSError` 22). Writing works as in CPython: `open(name, 'w')` empties the file and each `write()` reaches it at once; a file never closed is still saved. No 32 KB limit; `os.statvfs()` reports 1 GB free, not the disk's |
 
-Still board-sized for now: files in RAM (gone at the end), 8 nested calls, a 1 MB heap; [ROADMAP](ROADMAP.md)
+Still board-sized for now: no subfolders, 8 nested calls, a 1 MB heap; [ROADMAP](ROADMAP.md)
 phase 8 grows it further.
 
 
@@ -2740,7 +2741,8 @@ os.remove('old.txt')
   never closed isn't saved, so use `with`.
 * Errors are `OSError` with the usual numbers and names: `[Errno 2] ENOENT: no such file` (`e.errno == 2`), 22 for a bad name, 27
   for a file over 32 KB, 28 when all 30 slots are taken.
-* On a PC, `mpy-cli` gives scripts a file system in RAM with the same rules (it's gone when the script ends).
+* On a PC, `mpy-cli` gives scripts a folder's files with the same names (`--ram`: this file system in RAM, gone when
+  the script ends); see "On a PC, without a board" above.
 * Embedding: `Interpreter::with_files(&RefCell<dyn FileSystem>)`; `flatfs::FlatFs` implements `FileSystem` for any
   `Flash`, and `flatfs::RamFlash` keeps one in RAM.
 

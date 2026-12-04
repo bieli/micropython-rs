@@ -19,7 +19,8 @@ MPREMOTE = [sys.executable, "-m", "mpremote"]
 
 master, slave = pty.openpty()
 tty.setraw(slave)
-device = subprocess.Popen([MPY_CLI, "--repl"], stdin=master, stdout=master)
+# Its files: an empty temporary folder
+device = subprocess.Popen([MPY_CLI, "--root", tempfile.mkdtemp(prefix="mpy-cli-"), "--repl"], stdin=master, stdout=master)
 port = os.ttyname(slave)
 failures = 0
 
