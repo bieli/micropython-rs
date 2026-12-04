@@ -10,6 +10,7 @@
 //! from the same bytes as the REPL.
 
 use crate::bridge::{self, Input, PcBridge, Stdout, ABORT};
+use crate::memory::Memory;
 use micropython_rs::{Error, FileSystem, Interpreter, Output};
 use std::cell::RefCell;
 use std::io::{Read, Write};
@@ -58,26 +59,33 @@ fn keep(source: Vec<u8>) -> Result<&'static str, Error> {
 
 type Vm = Interpreter<'static, Stdout, PcBridge>;
 
-fn new_vm(files: &'static RefCell<dyn FileSystem>, input: &Rc<Receiver<u8>>) -> Vm {
+/// A new interpreter on `memory`.
+///
+/// # Safety
+///
+/// The interpreter that had `memory` before must be gone (dropped).
+unsafe fn new_vm(
+    files: &'static RefCell<dyn FileSystem>,
+    input: &Rc<Receiver<u8>>,
+    memory: &mut Memory,
+) -> Vm {
     let out: &'static mut Stdout = Box::leak(Box::new(Stdout));
     let hw: &'static mut PcBridge =
         Box::leak(Box::new(PcBridge::new(Input::shared(input.clone()))));
-    let heap: &'static mut [u8] = Box::leak(vec![0u8; 1024 * 1024].into_boxed_slice());
-    let heap_table =
-        Box::leak(vec![micropython_rs::heap::HeapEntry::FREE; 32 * 1024].into_boxed_slice());
-    let modules: &'static mut [u8] = Box::leak(vec![0u8; 256 * 1024].into_boxed_slice());
-    let cache = Box::leak(vec![micropython_rs::StmtCache::EMPTY; 64].into_boxed_slice());
+    // SAFETY: the caller's promise
+    let parts = unsafe { memory.parts() };
     let mut vm = Interpreter::with_hardware(out, hw)
-        .with_heap(heap)
-        .with_heap_table(heap_table)
+        .with_heap(parts.heap)
+        .with_heap_table(parts.table)
         .with_files(files)
-        .with_module_memory(modules)
-        .with_stmt_cache(cache)
-        .with_func_slots(Box::leak(vec![None; 255].into_boxed_slice()))
+        .with_module_memory(parts.modules)
+        .with_stmt_cache(parts.cache)
+        .with_func_slots(parts.funcs)
         .with_frozen_modules(bridge::FROZEN)
         // sys.argv: [''] at an interactive prompt, as CPython
         .with_sys(bridge::platform(), &[""]);
     vm.set_abort_flag(&ABORT);
+    vm.set_stack_floor(crate::memory::stack_floor());
     vm
 }
 
@@ -107,9 +115,10 @@ fn banner() {
     ));
 }
 
-pub fn main(files: &'static RefCell<dyn FileSystem>) -> ! {
+pub fn main(files: &'static RefCell<dyn FileSystem>, mut memory: Memory) -> ! {
     let input = Rc::new(reader());
-    let mut vm = new_vm(files, &input);
+    // SAFETY: the first interpreter
+    let mut vm = unsafe { new_vm(files, &input, &mut memory) };
     let mut raw = false;
     let mut line: Vec<u8> = Vec::new();
     banner();
@@ -139,7 +148,9 @@ pub fn main(files: &'static RefCell<dyn FileSystem>) -> ! {
             }
             CTRL_D if line.is_empty() => {
                 // Soft reboot: a new interpreter (files stay)
-                vm = new_vm(files, &input);
+                // SAFETY: the old interpreter (it has no destructor) isn't
+                // used again: the new one takes its place and its memory
+                vm = unsafe { new_vm(files, &input, &mut memory) };
                 if raw {
                     write("OK\r\n"); // like MicroPython: the empty command is acknowledged
                 }

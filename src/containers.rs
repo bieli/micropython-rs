@@ -395,8 +395,16 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         if self.heap.realloc(r, size) {
             return Ok(());
         }
-        // Try again with exactly what's needed
-        let size = HEADER + need * Self::slot_size(self.heap.kind(r));
+        // Not room to double: three quarters of the room there is (the rest
+        // for other objects), at least what's needed. Growing by exactly one
+        // element ran a collection for every `append` near a full heap.
+        let slot = Self::slot_size(self.heap.kind(r));
+        let needed = HEADER + need * slot;
+        let room = self.heap.realloc_room(r);
+        if room < needed {
+            return Err(Error::OutOfMemory);
+        }
+        let size = needed + (room - needed) / 4 * 3 / slot * slot;
         if self.heap.realloc(r, size) {
             Ok(())
         } else {

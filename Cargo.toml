@@ -28,6 +28,11 @@ medium = ["minimal", "float", "classes", "format"]
 # full: + files (`open`, `os`), importing `.py` and frozen modules, `sys` and
 #   `binascii`: everything Thonny and mpremote need. Largest tables.
 full = ["medium", "files", "modules", "stdlib"]
+# host: full, with a PC's limits (micropython-pc): 1000 nested calls (as
+#   CPython's recursion limit) and room to match for variables, values in
+#   flight and nested blocks. Run it on a big native stack, with
+#   `Interpreter::set_stack_floor` as the safety net.
+host = ["full"]
 
 # The parts the levels are made of (can also be chosen one by one)
 float = ["dep:libm"]

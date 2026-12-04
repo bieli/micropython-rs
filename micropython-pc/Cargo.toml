@@ -12,7 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 # The interpreter at its largest level (files, modules, sys, floats, classes)
-micropython-rs = { path = "..", features = ["full"] }
+# with a PC's limits (1000 nested calls, ...)
+micropython-rs = { path = "..", features = ["host"] }
 # The local time zone for time.localtime() and time.mktime()
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Ctrl-C (SIGINT, a Windows console's Ctrl-C) stops the running script

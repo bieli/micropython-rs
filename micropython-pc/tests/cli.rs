@@ -335,3 +335,62 @@ fn root_and_ram_options() {
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(data);
 }
+
+/// The `host` level on a big stack: CPython's recursion depth, and
+/// `RecursionError` (not a crash) beyond it, however deep.
+#[test]
+fn deep_recursion_as_cpython() {
+    let out = run(
+        "recursion",
+        "def f(n):\n    return 0 if n == 0 else 1 + f(n - 1)\n\
+         print(f(990))\n\
+         try:\n    f(100000)\nexcept RecursionError:\n    print('RecursionError')\n\
+         def g():\n    return g()\n\
+         try:\n    g()\nexcept RecursionError:\n    print('endless: RecursionError')\n",
+        &[],
+        "",
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "990\nRecursionError\nendless: RecursionError\n",
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// A 64 MB heap by default; a full heap is a quick `MemoryError` (a list
+/// growing into the last free bytes once took a collection per `append`).
+#[test]
+fn big_heap_and_quick_memory_error() {
+    let out = run(
+        "bigheap",
+        "x = list(range(1000000))\nprint(len(x), sum(x))\n",
+        &[],
+        "",
+    );
+    assert_eq!(text(&out.stdout), "1000000 499999500000\n");
+    let path = script(
+        "full",
+        "l = []\ntry:\n    while True:\n        l.append(len(l))\n\
+         except MemoryError:\n    print('MemoryError', len(l) > 50000)\n",
+    );
+    let started = std::time::Instant::now();
+    let out = Command::new(BIN)
+        .args(["--heap", "1"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(path);
+    assert_eq!(
+        text(&out.stdout),
+        "MemoryError True\n",
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    let bad = Command::new(BIN)
+        .args(["--heap", "0", "x.py"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+}

@@ -5,15 +5,18 @@
 //! mpy-cli [options]                       the REPL (also: --repl)
 //!   --root DIR   the scripts' files are DIR's (default: the current folder)
 //!   --ram        ... a board's flat file system in RAM, gone at the end
+//!   --heap MB    the heap for objects (default 64)
 //! ```
 //!
 //! Scripts get the boards' interpreter with `time` (the PC's clock),
 //! `input()`, `sys.argv`, `sys.platform` and `sys.exit(code)`; Ctrl-C raises
 //! `KeyboardInterrupt`. `open()`, `os` and `import` work on a folder's files
-//! (`dirfs`), with the boards' names: no subfolders.
+//! (`dirfs`), with the boards' names: no subfolders. A PC's limits (the
+//! `host` level: 1000 nested calls; `memory`).
 
 mod bridge;
 mod dirfs;
+mod memory;
 mod repl;
 
 use std::cell::RefCell;
@@ -34,10 +37,12 @@ pub fn catch_ctrl_c() {
 
 fn usage(program: &str) -> ! {
     eprintln!(
-        "usage: {program} [--root DIR | --ram] [script.py [args...]]\n\
+        "usage: {program} [--root DIR | --ram] [--heap MB] [script.py [args...]]\n\
          \x20 no script (or --repl): the REPL\n\
          \x20 --root DIR  the scripts' files: DIR's (default: the current folder)\n\
-         \x20 --ram       the scripts' files: in RAM, gone at the end (as a board's)"
+         \x20 --ram       the scripts' files: in RAM, gone at the end (as a board's)\n\
+         \x20 --heap MB   memory for objects (default {})",
+        memory::DEFAULT_HEAP_MB
     );
     process::exit(2);
 }
@@ -68,11 +73,17 @@ fn mount(files: &Files, program: &str) -> &'static RefCell<dyn FileSystem> {
 }
 
 fn main() {
+    // Deep recursion needs a deep native stack (see `memory`)
+    memory::on_big_stack(run);
+}
+
+fn run() {
     let args: Vec<String> = env::args().collect();
     let program = args.first().map_or("mpy-cli", String::as_str);
     // Options, then the script and its arguments
     let mut files = Files::Folder(PathBuf::from("."));
     let mut repl = false;
+    let mut heap_mb = memory::DEFAULT_HEAP_MB;
     let mut i = 1;
     while let Some(arg) = args.get(i) {
         match arg.as_str() {
@@ -87,6 +98,13 @@ fn main() {
                 files = Files::Ram;
                 i += 1;
             }
+            "--heap" => {
+                match args.get(i + 1).and_then(|mb| mb.parse().ok()) {
+                    Some(mb @ 1..=65536) => heap_mb = mb,
+                    _ => usage(program),
+                }
+                i += 2;
+            }
             "--repl" => {
                 repl = true;
                 i += 1;
@@ -97,9 +115,10 @@ fn main() {
         }
     }
     let files = mount(&files, program);
+    let memory = memory::Memory::new(heap_mb);
     if i == args.len() {
         catch_ctrl_c();
-        repl::main(files);
+        repl::main(files, memory);
     }
     if repl {
         usage(program);
@@ -123,39 +142,35 @@ fn main() {
             .into_boxed_slice(),
     );
     catch_ctrl_c();
-    process::exit(run_script(&script, path, argv, files));
+    // The interpreter keeps the script's text (it lives as long as the program)
+    let script: &'static str = Box::leak(script.into_boxed_str());
+    process::exit(run_script(script, path, argv, files, memory));
 }
 
 /// Runs a script; the process's exit status (0, `sys.exit(n)`'s, 1 after an
 /// uncaught exception, 130 after Ctrl-C, as CPython).
 fn run_script(
-    script: &str,
+    script: &'static str,
     path: &str,
     argv: &'static [&'static str],
     files: &'static RefCell<dyn FileSystem>,
+    mut memory: memory::Memory,
 ) -> i32 {
-    let mut out = Stdout;
-    let mut hw = PcBridge::new(Input::stdin());
-    // Objects created at runtime (strings, lists, ...) live here
-    let mut heap = vec![0u8; 1024 * 1024];
-    // One object table entry per 32 bytes of heap
-    let mut heap_table = vec![micropython_rs::heap::HeapEntry::FREE; 32 * 1024];
-    // The source of imported `.py` modules (from the file system)
-    let mut module_memory = vec![0u8; 256 * 1024];
-    // Parsed statements kept for loops and functions (see `with_stmt_cache`)
-    let mut stmt_cache = vec![micropython_rs::StmtCache::EMPTY; 64];
-    // As many functions as a script may have alive at once (the most there can be)
-    let mut func_slots = vec![None; 255];
-    let mut vm = Interpreter::with_hardware(&mut out, &mut hw)
-        .with_heap(&mut heap)
-        .with_heap_table(&mut heap_table)
+    let out: &'static mut Stdout = Box::leak(Box::new(Stdout));
+    let hw: &'static mut PcBridge = Box::leak(Box::new(PcBridge::new(Input::stdin())));
+    // SAFETY: the only interpreter they're lent to
+    let parts = unsafe { memory.parts() };
+    let mut vm = Interpreter::with_hardware(out, hw)
+        .with_heap(parts.heap)
+        .with_heap_table(parts.table)
         .with_files(files)
-        .with_module_memory(&mut module_memory)
-        .with_stmt_cache(&mut stmt_cache)
-        .with_func_slots(&mut func_slots)
+        .with_module_memory(parts.modules)
+        .with_stmt_cache(parts.cache)
+        .with_func_slots(parts.funcs)
         .with_frozen_modules(bridge::FROZEN)
         .with_sys(bridge::platform(), argv);
     vm.set_abort_flag(&ABORT);
+    vm.set_stack_floor(memory::stack_floor());
 
     let Err(err) = vm.eval(script) else {
         return 0;

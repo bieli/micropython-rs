@@ -56,6 +56,8 @@ spirit):
 ```bash
 mpy-cli script.py [args...]     # run a script
 mpy-cli                         # the REPL (also: mpy-cli --repl), the boards' protocol on stdin/stdout
+mpy-cli --root DIR | --ram ...  # the scripts' files: DIR's (default: the current folder), or in RAM
+mpy-cli --heap MB ...           # memory for objects (default 64)
 ```
 
 Build it with `cd micropython-pc && cargo build --release` (`micropython-pc/target/release/mpy-cli`), or take a
@@ -72,10 +74,12 @@ release. On top of the boards' interpreter a script gets:
 | Ctrl-C | `KeyboardInterrupt`, also in a `sleep()` or a waiting `input()` |
 | `mpy-cli x.py \| head` | Ends quietly when the reader stops (status 141, as SIGPIPE) |
 | line endings | Scripts with Windows (CRLF) or old Mac (CR) line endings run as CPython reads them |
+| limits | The `host` [feature level](#feature-levels): 1000 nested calls as CPython's recursion limit (deeper: `RecursionError`, never a crash: the interpreter runs on a 256 MB stack with a stack floor), 8192 variables, a 64 MB heap (`--heap MB`). `hello.py` starts in under 10 ms with 6 MB of RAM; untouched heap and stack cost nothing |
 | files | `open()`, `os` and `import` of `.py` modules work on a folder: the current one, or `--root DIR` (`--ram`: a board's file system in RAM, gone at the end). With the boards' names (1-40 of `A-Z a-z 0-9 . _ -`), so a script sees the folder's files, not its subfolders, and can't reach outside it (`../x`, `sub/x`: `OSError` 22). Writing works as in CPython: `open(name, 'w')` empties the file and each `write()` reaches it at once; a file never closed is still saved. No 32 KB limit; `os.statvfs()` reports 1 GB free, not the disk's |
 
-Still board-sized for now: no subfolders, 8 nested calls, a 1 MB heap; [ROADMAP](ROADMAP.md)
-phase 8 grows it further.
+Still the boards' design underneath: at most 65 535 objects alive (object references are 16-bit: 70 000 strings in
+a list are a `MemoryError`) and 255 functions; dicts search their keys in turn (a 20 000-entry dict takes 1.7 s to
+build, 200 000 entries 168 s); no subfolders. [ROADMAP](ROADMAP.md) phase 8 lists what's next.
 
 
 ## Supported Python subset
@@ -336,7 +340,7 @@ Limits (in `src/interpreter.rs`), for the `full` [feature level](#feature-levels
 | `MAX_VARS` | 128 (48 / 96) | Variables: globals plus the locals of all active calls | `OutOfMemory` |
 | `MAX_FUNCS` | 96 (16 / 32) | `def` functions, methods and lambdas (the firmware's `machine` module takes 48, `network` 11) | `OutOfMemory` |
 | `MAX_GLOBAL_DECLS` | 16 (8 / 16) | Names declared `global` by all active calls together | `OutOfMemory` |
-| `MAX_CALL_DEPTH` | 8 (6 / 8) | Nested function calls, recursion included | `RecursionLimit` |
+| `MAX_CALL_DEPTH` | 8 (6 / 8; `host`: 1000) | Nested function calls, recursion included | `RecursionLimit` |
 | `MAX_NESTING` | 40 (24 / 40) | Nested blocks (`if`/`while`/function bodies) running at once | `RecursionLimit` |
 
 Native stack use grows with each nested call (an RPN buffer and parser state per call, about 7.8 KB on the ESP32,
@@ -711,6 +715,7 @@ one before:
 | `minimal` | ints, bools, `None`, strings, bytes, lists, tuples, dicts, comprehensions, `if`/`while`/`for`, `def` with defaults and keyword arguments, `lambda`, closures, decorators, exceptions, native modules and hardware functions, `builtins` | 16 / 48 / 6 |
 | `medium` | + floats and `math`, classes (`class`, `super()`, `@classmethod`, `__str__`, `__call__`, your own exceptions), string formatting (`%`, `str.format`, f-strings, `format()`, `hex()`/`bin()`/`oct()`) | 32 / 96 / 8 |
 | `full` | + files (`open()`, `os`), importing `.py` files and frozen modules, `sys`, `binascii`, `gc`: everything Thonny and mpremote need | 96 / 128 / 8 |
+| `host` | `full` with a PC's limits ([`micropython-pc`](micropython-pc)): an `Interpreter` of about 0.5 MB, for a big native stack with `set_stack_floor` | functions from `with_func_slots` (255) / 8192 / 1000 |
 
 ```toml
 micropython-rs = { path = "...", default-features = false, features = ["medium"] }

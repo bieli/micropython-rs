@@ -78,6 +78,7 @@ jobs:
         if: ${{ !matrix.cross }}
         run: |
           cargo test
+          RUST_MIN_STACK=268435456 cargo test --features host
           cargo test --manifest-path micropython-pc/Cargo.toml
 
       - name: Build mpy-cli (release)

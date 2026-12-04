@@ -62,19 +62,28 @@ use crate::{Arg, Error, FileSystem, HardwareBridge, HwFn, Module, NoHardware, Ou
 // they size the `Interpreter` struct, i.e. its RAM.
 
 /// Variable slots, shared by globals and the locals of active function calls.
-pub const MAX_VARS: usize = level(48, 96, 128);
+pub const MAX_VARS: usize = host_or(8192, level(48, 96, 128));
 /// Number of `def` functions that can exist at the same time.
 pub const MAX_FUNCS: usize = level(16, 32, 96);
 /// Maximum depth of nested user function calls (recursion included).
-pub const MAX_CALL_DEPTH: usize = level(6, 8, 8);
+pub const MAX_CALL_DEPTH: usize = host_or(1000, level(6, 8, 8));
 /// `global` names declared by all active function calls together.
-pub const MAX_GLOBAL_DECLS: usize = level(8, 16, 16);
+pub const MAX_GLOBAL_DECLS: usize = host_or(1024, level(8, 16, 16));
 /// Maximum nesting of blocks (`if`/`while`/function bodies) being run at once.
-pub const MAX_NESTING: usize = level(24, 40, 40);
+pub const MAX_NESTING: usize = host_or(8000, level(24, 40, 40));
 /// Values in flight: the operands of every expression being evaluated,
 /// including those of the calling functions. They are roots for the garbage
 /// collector, which is why there is one shared stack instead of one per call.
-pub const VALUE_STACK: usize = level(64, 128, 128);
+pub const VALUE_STACK: usize = host_or(8192, level(64, 128, 128));
+
+/// A PC's limit (the `host` feature), or the level's.
+const fn host_or(host: usize, other: usize) -> usize {
+    if cfg!(feature = "host") {
+        host
+    } else {
+        other
+    }
+}
 
 /// The value of a limit for the feature level being built.
 pub(crate) const fn level(minimal: usize, medium: usize, full: usize) -> usize {
@@ -4590,6 +4599,8 @@ print(fact(6), fib(6))
     }
 
     #[test]
+    // (the boards' RAM budget: a PC's `host` level is far bigger)
+    #[cfg(not(feature = "host"))]
     fn test_memory_footprint() {
         // Documented in README: keep an eye on these when changing limits
         let interp = core::mem::size_of::<Interpreter<'_, MockOut, MockHardware>>();
@@ -4645,6 +4656,8 @@ print(fact(6), fib(6))
     }
 
     #[test]
+    // (a board's nesting limit: a PC's `host` level is far bigger)
+    #[cfg(not(feature = "host"))]
     fn test_nesting_limit() {
         // 50 nested ifs exceed MAX_NESTING without overflowing the native stack
         let mut buf = [0u8; 4096];

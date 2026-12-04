@@ -41,6 +41,10 @@ levels:
 		cargo test --no-default-features --features $$level && \
 		cargo build --lib --target $(EMBEDDED_ARM) --no-default-features --features $$level || exit 1; \
 	done
+	# A PC's limits (micropython-pc): its interpreter is ~0.5 MB, so test
+	# threads get a big stack, as mpy-cli's interpreter thread does
+	cargo clippy --all-targets --features host -- -D warnings
+	RUST_MIN_STACK=268435456 cargo test --features host
 
 # Hardware regression tests on every connected board (tests/hardware/run.sh):
 # make hwtest, make hwtest ARGS="--flash --slow"

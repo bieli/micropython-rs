@@ -276,6 +276,18 @@ impl<'a> Heap<'a> {
     /// (new bytes are zeroed). Without collecting; `false` if it doesn't fit.
     /// A grown object that isn't the last one moves to the top; its old
     /// bytes are reclaimed by the next collection.
+    /// The largest `new_len` that `realloc(r, new_len)` can give now: the
+    /// object grows in place at the top of the heap, or moves there.
+    pub fn realloc_room(&self, r: ObjRef) -> usize {
+        let e = self.entries()[r.0 as usize];
+        let (off, len) = (e.offset as usize, e.len as usize);
+        if off + len == self.top {
+            self.mem.len() - off
+        } else {
+            (self.mem.len() - self.top).max(len)
+        }
+    }
+
     pub fn realloc(&mut self, r: ObjRef, new_len: usize) -> bool {
         let e = self.entries()[r.0 as usize];
         let (off, len) = (e.offset as usize, e.len as usize);
