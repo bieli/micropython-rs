@@ -2767,6 +2767,7 @@ terminal against it on a PC without a board.
 | [`scripts/yard_lights.py`](micropython-esp32/scripts/yard_lights.py) | Yard lights: an LED strip on at sunset and off at sunrise, for months. Sunrise/sunset computed from the location, the clock from NTP, EU summer time, a watchdog, a status screen. See [Yard lights app](#yard-lights-app) (`FEATURES=tft,wifi`) |
 | [`scripts/wifi_scanner.py`](micropython-esp32/scripts/wifi_scanner.py) | A Wi-Fi scanner app in the calculator's style: networks strongest first with signal bars, dBm, channel and security; a details page with signal quality and BSSID; two-button navigation (`FEATURES=tft,wifi`) |
 | [`scripts/wifi_ap.py`](micropython-esp32/scripts/wifi_ap.py) | `network.WLAN(network.AP_IF)`: the board's own Wi-Fi network, showing devices as they join and leave (`FEATURES=wifi`) |
+| [`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py) | VIBE RADAR: how far away is the other board? ESP-NOW distance from the signal both ways, a radar, an RSSI scope, link stats, hot & cold, boops; TTGO with `L`/`R` buttons, headless (LED, serial) on other boards (`FEATURES=tft,espnow`) |
 | [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) | `espnow`: boards broadcasting to each other and sending direct messages, with no access point; the same script on each (`FEATURES=espnow`) |
 | [`scripts/wifi_connect.py`](micropython-esp32/scripts/wifi_connect.py) | `network.WLAN`: scan, connect with error handling, `ifconfig()` (`FEATURES=wifi`) |
 | [`scripts/machine_demo.py`](micropython-esp32/scripts/machine_demo.py) | `from machine import Pin, ADC, PWM, I2C, UART, SPI, WDT`: the `machine` module, checked with two jumper wires |
@@ -3278,6 +3279,28 @@ numbers the rates differently from ESP-IDF), `rxbuf=` (accepted, ignored), and c
 (`rx_dropped` is 0). A `send(..., sync=False)` followed at once by a synchronous one can report the first one's
 result. Status: built for the four chips and checked against a mock radio (`tests/espnow_module.rs`), not yet run
 between two boards; [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) is the test to run on two.
+On one TTGO (80 MHz) the module itself was checked: a broadcast takes 7.8 ms, a unicast to a board that isn't there
+returns `False` after the driver's retries (105 ms).
+
+**VIBE RADAR** ([`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py)): a demo of what ESP-NOW and a
+radio's signal strength can do, for two boards running the same script. Each gets a name from its MAC address
+(`FERAL KOI`, `COZY AXOLOTL`, ...), they find each other with broadcast hellos, then ping each other 4 times a second
+with acknowledged unicasts that also carry the RSSI each one hears. The distance comes from the log-distance path loss
+model, `d = 10 ** ((RSSI at 1 m - RSSI) / (10 * n))`, on the RSSI of both directions, smoothed:
+
+| TTGO | Does |
+|------|------|
+| `L` | Next screen: RADAR (a sweeping radar with the friend's blip on a log scale, the distance, a "vibe" from BESTIES to BARELY THERE, WARMER / COLDER for hot & cold, signal bars), SCOPE (the RSSI of the last 30 s, its jitter, the 1 m level), STATS (RSSI both ways and their asymmetry, ACK rate and times, packets, the model and the range it predicts at -90 dBm) |
+| hold `L` | Calibrate: hold the boards 1 m apart for 3 s; saved in `vibe.cfg` |
+| `R` | BOOP: the friend's screen flashes pink with your name |
+| hold `R` | The environment: the path loss exponent `n`, 2.0 OPEN AIR, 2.7 INDOOR, 3.5 THRU WALLS |
+
+On a board without a display it runs headless: the LED blinks faster the closer the friend is, BOOT boops (hold:
+calibrate), and a status line goes to the serial port every 2 s. Measured on the TTGO at 240 MHz: a radar frame takes
+38-41 ms, the stats 46 ms, the scope 144 ms; the loop runs about 30 times a second.
+What it shows on the way: RSSI is noisy and differs between the two directions (antennas, how the boards are held),
+the MAC-level ACK is the link's real quality, and beyond 1 m the exponent `n` decides the distance, so treat it as a
+vibe, not a tape measure.
 
 #### Modules
 
