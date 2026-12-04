@@ -80,7 +80,8 @@ try:
     f = open(CFG)
     parts = f.read().split()
     f.close()
-    rssi_1m = int(parts[0])
+    if -80 <= int(parts[0]) <= -20:
+        rssi_1m = int(parts[0])
     env = int(parts[1]) % len(ENVS)
 except (OSError, ValueError, IndexError):
     pass
@@ -408,12 +409,15 @@ while True:
     # 4. Calibration: 3 s of samples at 1 m
     if cal_until and time.ticks_diff(now, cal_until) >= 0:
         cal_until = 0
-        if cal_n >= 5:
-            rssi_1m = int(cal_sum / cal_n)
+        level = int(cal_sum / cal_n) if cal_n else 0
+        if cal_n < 5:
+            toast = 'no friend: not calibrated'
+        elif level > -20 or level < -80:
+            toast = '%d dBm at 1 m? not saved' % level      # not believable
+        else:
+            rssi_1m = level
             save_cfg()
             toast = '1 m = %d dBm, saved' % rssi_1m
-        else:
-            toast = 'no friend: not calibrated'
         toast_until = time.ticks_add(now, 2500)
         dirty = True
 

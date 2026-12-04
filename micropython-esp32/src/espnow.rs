@@ -137,7 +137,9 @@ impl EspNowLink {
         out.begin_tuple()?;
         out.bytes(&received.info.src_address)?;
         out.bytes(received.data())?;
-        out.int(received.info.rx_control.rssi as i64)?;
+        // The driver's `signed rssi:8` bitfield arrives zero-extended (209
+        // for -47 dBm on the ESP32): its low byte, signed
+        out.int(received.info.rx_control.rssi as i8 as i64)?;
         out.end()
     }
 
