@@ -16,9 +16,10 @@
 # station isn't connected (a connected station takes its access point's).
 #
 # recv() waits with sleep_ms(): Ctrl-C, the watchdog, Pin.irq/Timer callbacks
-# and Wi-Fi go on meanwhile. Not here: iterating over an ESPNow object,
-# recvinto(), config(rate=); rxbuf= is accepted and ignored (the driver keeps
-# the last 10 messages), and stats() counts no dropped messages.
+# and Wi-Fi go on meanwhile. Not here: iterating over an ESPNow object and
+# recvinto() (the interpreter has neither __iter__ nor bytearray); rxbuf= is
+# accepted and ignored (the driver keeps the last 10 messages), and stats()
+# counts no dropped messages.
 
 MAX_DATA_LEN = 250
 KEY_LEN = 16
@@ -44,9 +45,15 @@ class ESPNow:
     def config(self, *args, **kwargs):
         if kwargs:
             for k in kwargs:
-                if k not in _config:
+                if k == 'rate':
+                    # ESP-IDF's wifi_phy_rate_t: 0 1 Mbps (the default), 11
+                    # 6 Mbps, 12 54 Mbps, 41/42 long range 250/500 kbps.
+                    # Write-only, as on MicroPython
+                    espnow_rate(kwargs[k])
+                elif k in _config:
+                    _config[k] = kwargs[k]
+                else:
                     raise ValueError('unknown config param')
-                _config[k] = kwargs[k]
             return
         if len(args) != 1:
             raise TypeError('config() takes one parameter name')

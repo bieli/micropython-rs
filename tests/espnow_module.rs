@@ -29,6 +29,7 @@ const FUNCTIONS: &[HwFn] = &[
     HwFn::new("espnow_peer_count", "", "").returning_values(),
     HwFn::new("espnow_set_pmk", "pmk", ""),
     HwFn::new("espnow_stats", "", "").returning_values(),
+    HwFn::new("espnow_rate", "rate", ""),
 ];
 
 const PEER: [u8; 6] = [0x24, 0x0a, 0xc4, 0x12, 0x34, 0x56];
@@ -142,6 +143,14 @@ impl HardwareBridge for MockRadio {
                     .ok_or(Error::IoError)?;
                 self.peers.remove(i);
                 Ok(None)
+            }
+            "espnow_rate" => {
+                // ESP-IDF's wifi_phy_rate_t (no 4), as the firmware checks it
+                match args[0].int()? {
+                    0..=3 | 5..=31 | 41 | 42 if self.espnow => Ok(None),
+                    0..=3 | 5..=31 | 41 | 42 => Err(Error::IoError),
+                    _ => Err(Error::ValueError),
+                }
             }
             "espnow_set_pmk" => {
                 if args[0].bytes()?.len() != 16 {
@@ -274,7 +283,9 @@ fn send_and_receive_like_micropython() {
          e.config(timeout_ms=20, rxbuf=1024)\n\
          t = ticks_ms()\n\
          print(e.recv(), ticks_ms() - t, e.config('rxbuf'))\n\
-         try:\n    e.config(rate=1)\nexcept ValueError:\n    print('rate: ValueError')\n\
+         e.config(rate=11)\n\
+         try:\n    e.config(rate=4)\nexcept ValueError:\n    print('rate 4: ValueError')\n\
+         try:\n    e.config('rate')\nexcept ValueError:\n    print('rate: write-only')\n\
          print(e.stats())\n\
          print(e.active(False), e.peers_table)\n",
         &mut radio,
@@ -292,7 +303,8 @@ fn send_and_receive_like_micropython() {
          [b'$\\n\\xc4\\x124V', b'later'] 250\n\
          250 300000\n\
          [None, None] 20 1024\n\
-         rate: ValueError\n\
+         rate 4: ValueError\n\
+         rate: write-only\n\
          (3, 3, 1, 2, 0)\n\
          False {}\n"
     );
@@ -301,7 +313,7 @@ fn send_and_receive_like_micropython() {
             "espnow_add_peer([24, 0a, c4, 12, 34, 56],[],0,0,0)\n\
              espnow_send([24, 0a, c4, 12, 34, 56],\"hello\",1)\n\
              espnow_send([24, 0a, c4, 12, 34, 56],[72, 61, 77],0)\n"
-        ),
+        ) && radio.log.contains("espnow_rate(11)\n"),
         "{}",
         radio.log
     );

@@ -226,6 +226,8 @@ macro_rules! board_functions {
             #[cfg(feature = "espnow")]
             micropython_rs::HwFn::new("espnow_set_pmk", "pmk", "The primary master key (16 bytes)"),
             #[cfg(feature = "espnow")]
+            micropython_rs::HwFn::new("espnow_rate", "rate", "The transmit rate: ESP-IDF's wifi_phy_rate_t number (0: 1 Mbps, 11: 6 Mbps, 41: LR 250 kbps)"),
+            #[cfg(feature = "espnow")]
             micropython_rs::HwFn::new("espnow_stats", "", "(tx_pkts, tx_responses, tx_failures, rx_packets, rx_dropped)").returning_values(),
             $($extra),*
         ]
@@ -624,6 +626,8 @@ impl<'d> Board<'d> {
                 .espnow()
                 .set_pmk(args[0].bytes()?)
                 .map(|()| None),
+            #[cfg(feature = "espnow")]
+            "espnow_rate" => self.wifi()?.espnow().set_rate(int(0)?).map(|()| None),
             "pwm_stop" => self.pwm_stop(pin_number(int(0)?)?).map(|()| None),
             "i2c_probe" => Ok(Some(self.i2c_probe(i2c_addr(int(0)?)?) as i64)),
             "i2c_write" => {

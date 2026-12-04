@@ -218,6 +218,24 @@ impl EspNowLink {
         out.end()
     }
 
+    /// `config(rate=)`: the transmit rate, as ESP-IDF's `wifi_phy_rate_t`
+    /// numbers (MicroPython's). Not esp-radio's `set_rate`: its
+    /// `WifiPhyRate` misses ESP-IDF's gap at 4, so from `Rate2mS` on it
+    /// hands the driver the next rate down's neighbour.
+    pub fn set_rate(&mut self, rate: i64) -> Result<(), Error> {
+        self.require_active()?;
+        // The C6 (Wi-Fi 6) has MCS8 and MCS9 too, so its SGI rates go to 35
+        let last_mcs = if cfg!(feature = "esp32c6") { 35 } else { 31 };
+        if !matches!(rate, 0..=3 | 41 | 42) && !(5..=last_mcs).contains(&rate) {
+            return Err(Error::ValueError);
+        }
+        // SAFETY: ESP-NOW is set up (esp-radio's `wifi::new`) and active
+        match unsafe { esp_wifi_config_espnow_rate(WIFI_IF_STA, rate as u32) } {
+            0 => Ok(()),
+            _ => Err(Error::IoError),
+        }
+    }
+
     pub fn set_pmk(&mut self, pmk: &[u8]) -> Result<(), Error> {
         self.require_active()?;
         let pmk: [u8; KEY_LEN] = pmk.try_into().map_err(|_| Error::ValueError)?;
@@ -240,6 +258,13 @@ impl EspNowLink {
         }
         out.end()
     }
+}
+
+/// `wifi_interface_t`'s station.
+const WIFI_IF_STA: u32 = 0;
+
+extern "C" {
+    fn esp_wifi_config_espnow_rate(ifx: u32, rate: u32) -> i32;
 }
 
 fn write_peer(out: &mut Returns<'_>, peer: &PeerInfo) -> Result<(), Error> {

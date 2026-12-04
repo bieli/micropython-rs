@@ -3258,7 +3258,7 @@ print(host, msg, e.peers_table)           # {mac: [rssi, ticks_ms]} of each boar
 | `send(mac, msg, [sync])`, `send(msg)` | `msg` a str or bytes. With `sync` (the default) waits for the peer's acknowledgement and returns whether it came (a broadcast always succeeds); `send(msg)` goes to every unicast peer. `OSError` for a MAC address that isn't a peer |
 | `recv([timeout_ms])`, `irecv(...)` | `[mac, msg]` of the oldest message, or `[None, None]` when `timeout_ms` passes (0: don't wait, negative: forever, default `config('timeout_ms')`, 5 minutes). Waits with `sleep_ms`: Ctrl-C, the watchdog, `Pin.irq`/`Timer` callbacks and Wi-Fi go on meanwhile |
 | `any()`, `peers_table`, `stats()` | Whether a message is waiting; each sender's signal and time; `(tx_pkts, tx_responses, tx_failures, rx_packets, rx_dropped)` |
-| `config(timeout_ms=)`, `set_pmk(pmk)` | `recv()`'s default wait; the primary master key (16 bytes) |
+| `config(timeout_ms=)`, `config(rate=)`, `set_pmk(pmk)` | `recv()`'s default wait; the transmit rate (ESP-NOW on), as ESP-IDF's `wifi_phy_rate_t` numbers like on MicroPython: 0 1 Mbps (the default), 11 6 Mbps, 12 54 Mbps, 16-31 (16-35 on the C6) the 802.11n MCS rates, 41/42 long range 250/500 kbps; write-only, as on MicroPython; the primary master key (16 bytes) |
 | constants | `MAX_DATA_LEN KEY_LEN MAX_TOTAL_PEER_NUM MAX_ENCRYPT_PEER_NUM` |
 
 **The channel.** Boards hear each other only on the same channel. `WLAN(STA_IF).config(channel=n)` (with this
@@ -3274,13 +3274,19 @@ slots (the thin calls are the firmware's functions as `staticmethod`s): a script
 image (969 KB), 0.2 KB of static RAM and of main stack (90.6 KB left); the messages waiting take up to about 3 KB of
 the driver's heap.
 
-Not there: iterating over an `ESPNow` object (`for mac, msg in e`), `recvinto()`, `config(rate=)` (esp-radio 0.17
-numbers the rates differently from ESP-IDF), `rxbuf=` (accepted, ignored), and counting dropped messages
-(`rx_dropped` is 0). A `send(..., sync=False)` followed at once by a synchronous one can report the first one's
-result. Status: built for the four chips and checked against a mock radio (`tests/espnow_module.rs`), not yet run
-between two boards; [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) is the test to run on two.
-On one TTGO (80 MHz) the module itself was checked: a broadcast takes 7.8 ms, a unicast to a board that isn't there
-returns `False` after the driver's retries (105 ms).
+`config(rate=)` calls the driver's `esp_wifi_config_espnow_rate` itself: esp-radio 0.17's `set_rate` takes a
+`WifiPhyRate` numbered without ESP-IDF's gap at 4, so from `Rate2mS` on it would set the wrong rate.
+
+Not there: iterating over an `ESPNow` object (`for mac, msg in e`) and `recvinto()` (the interpreter has neither
+`__iter__` nor `bytearray`), `rxbuf=` (accepted, ignored), and counting dropped messages (`rx_dropped` is 0). A `send(..., sync=False)` followed at once by a synchronous one can report the first one's
+result. Status: built for the four chips and checked against a mock radio (`tests/espnow_module.rs`). On one TTGO
+(80 MHz): a broadcast takes 7.8 ms, a unicast to a board that isn't there returns `False` after the driver's retries
+(105 ms). Between two TTGOs (240 MHz, VIBE RADAR below, on a desk): they found each other 212 ms after starting,
+every acknowledged unicast came back (4.9-16.7 ms, 6.6 ms on average), the RSSI was -40 dBm one way and -44 dBm the
+other. That run found the RSSI coming out positive (209 for -47 dBm: esp-radio hands the driver's signed 8-bit field
+over zero-extended); `recv()` and `peers_table` give it signed. Not yet run on boards: encrypted peers, ESP-NOW next to
+a connected station, the S3, C3 and C6; [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) is the
+test for those.
 
 **VIBE RADAR** ([`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py)): a demo of what ESP-NOW and a
 radio's signal strength can do, for two boards running the same script. Each gets a name from its MAC address
@@ -3291,13 +3297,14 @@ model, `d = 10 ** ((RSSI at 1 m - RSSI) / (10 * n))`, on the RSSI of both direct
 | TTGO | Does |
 |------|------|
 | `L` | Next screen: RADAR (a sweeping radar with the friend's blip on a log scale, the distance, a "vibe" from BESTIES to BARELY THERE, WARMER / COLDER for hot & cold, signal bars), SCOPE (the RSSI of the last 30 s, its jitter, the 1 m level), STATS (RSSI both ways and their asymmetry, ACK rate and times, packets, the model and the range it predicts at -90 dBm) |
-| hold `L` | Calibrate: hold the boards 1 m apart for 3 s; saved in `vibe.cfg` |
+| hold `L` | Calibrate: hold the boards 1 m apart for 3 s; saved in `vibe.cfg` (a level outside -80..-20 dBm, or fewer than 5 pings, isn't saved) |
 | `R` | BOOP: the friend's screen flashes pink with your name |
 | hold `R` | The environment: the path loss exponent `n`, 2.0 OPEN AIR, 2.7 INDOOR, 3.5 THRU WALLS |
 
 On a board without a display it runs headless: the LED blinks faster the closer the friend is, BOOT boops (hold:
 calibrate), and a status line goes to the serial port every 2 s. Measured on the TTGO at 240 MHz: a radar frame takes
-38-41 ms, the stats 46 ms, the scope 144 ms; the loop runs about 30 times a second.
+38-41 ms, the stats 46 ms, the scope 144 ms; the loop runs about 30 times a second (27 with a friend to ping). Two
+TTGOs side by side on a desk: 0.78 m, SAME DESK, before any calibration.
 What it shows on the way: RSSI is noisy and differs between the two directions (antennas, how the boards are held),
 the MAC-level ACK is the link's real quality, and beyond 1 m the exponent `n` decides the distance, so treat it as a
 vibe, not a tape measure.
