@@ -1,5 +1,6 @@
-# The interpreter on PCs (the desktop port, ROADMAP 8.1, phase L1): the tests
-# and the `mpy-cli` binary on Linux, macOS and Windows, x86_64 and ARM64.
+# The interpreter on PCs (the desktop port, ROADMAP 8.1-8.2): the tests and
+# the `mpy-cli` binary (micropython-pc/) on Linux, macOS and Windows, x86_64
+# and ARM64.
 # A tag `v*` also publishes the binaries as a GitHub release.
 name: Desktop
 
@@ -66,22 +67,28 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+          workspaces: |
+            . -> target
+            micropython-pc -> target
 
       # Everything the interpreter does: unit tests, the CPython conformance
-      # scripts (tests/cpython), the module tests against mock hardware
+      # scripts (tests/cpython), the module tests against mock hardware; then
+      # mpy-cli as a user runs it (arguments, stdin, exit status, Ctrl-C)
       - name: Tests
         if: ${{ !matrix.cross }}
-        run: cargo test
+        run: |
+          cargo test
+          cargo test --manifest-path micropython-pc/Cargo.toml
 
       - name: Build mpy-cli (release)
-        run: cargo build --release --bin mpy-cli --target ${{ matrix.target }}
+        run: cargo build --release --manifest-path micropython-pc/Cargo.toml --target ${{ matrix.target }}
 
       # The binary itself: hello.py, then each conformance script against
       # the output CPython gave (LF line endings: .gitattributes)
       - name: Run scripts with the binary
         if: ${{ !matrix.cross }}
         run: |
-          bin=target/${{ matrix.target }}/release/mpy-cli${{ matrix.exe }}
+          bin=micropython-pc/target/${{ matrix.target }}/release/mpy-cli${{ matrix.exe }}
           "$bin" hello.py
           failed=0
           for f in tests/cpython/*.py; do
@@ -95,7 +102,7 @@ jobs:
       - name: Name the binary for its platform
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/mpy-cli${{ matrix.exe }} \
+          cp micropython-pc/target/${{ matrix.target }}/release/mpy-cli${{ matrix.exe }} \
              dist/mpy-cli-${{ matrix.target }}${{ matrix.exe }}
 
       - name: Keep the binary

@@ -3,7 +3,7 @@
 `mpy-cli --repl` on a pseudo-terminal: copying files both ways (text and
 binary), ls, cat, rm, exec, eval and run.
 
-    pip install mpremote && cargo build && python3 tools/mpremote_e2e.py
+    pip install mpremote && cargo build --manifest-path micropython-pc/Cargo.toml && python3 tools/mpremote_e2e.py
 """
 
 import os
@@ -14,7 +14,7 @@ import tempfile
 import tty
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MPY_CLI = os.path.join(HERE, "..", "target", "debug", "mpy-cli")
+MPY_CLI = os.path.join(HERE, "..", "micropython-pc", "target", "debug", "mpy-cli")
 MPREMOTE = [sys.executable, "-m", "mpremote"]
 
 master, slave = pty.openpty()

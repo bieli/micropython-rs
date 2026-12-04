@@ -48,6 +48,7 @@ const CLASSES: &[(&str, u8)] = &[
     ("SystemExit", BASE),
     ("SyntaxError", EXCEPTION),
     ("IndentationError", 23),
+    ("EOFError", EXCEPTION),
 ];
 
 const BASE: u8 = 0;
@@ -108,6 +109,7 @@ fn error_class(err: Error) -> u8 {
         Error::IndexError => "IndexError",
         Error::KeyError => "KeyError",
         Error::NotEnabled => "NotImplementedError",
+        Error::EndOfFile => "EOFError",
     };
     class_by_name(name).unwrap_or(RUNTIME_ERROR)
 }
@@ -292,6 +294,35 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             "value" if n > 0 => Ok(self.slot(r, 1)),
             _ => Err(Error::AttributeError),
+        }
+    }
+
+    /// The exit status for `err` if it is `SystemExit` (`sys.exit()`,
+    /// `raise SystemExit(...)`), as CPython gives it: 0 without an argument
+    /// or with `None`, the argument if it's an int, otherwise 1 after
+    /// writing the argument to `out` (`sys.exit('bad input')`).
+    pub fn exit_status(&self, err: Error, out: &mut dyn Output) -> Option<i32> {
+        let system_exit = class_by_name("SystemExit")?;
+        if err != Error::Exception || self.exc_class(self.exc) != Some(system_exit) {
+            return None;
+        }
+        let Value::Obj(r) = self.exc else {
+            return None;
+        };
+        let view = self.heap.view();
+        if super::containers::count(&view, r) < 2 {
+            return Some(0);
+        }
+        match super::containers::slot(&view, r, 1) {
+            Value::None => Some(0),
+            Value::Int(code) => Some(code as i32),
+            arg => {
+                let (hw_modules, hw_funcs) = super::hw_tables(&self.hw);
+                let lookup = |i: u8| super::lookup_names(hw_modules, hw_funcs, i);
+                super::containers::render(&view, &lookup, arg, false, 0, &mut |p| out.write_str(p));
+                out.write_str("\n");
+                Some(1)
+            }
         }
     }
 

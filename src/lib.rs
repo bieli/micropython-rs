@@ -90,6 +90,8 @@ pub enum Error {
     /// A Python exception from `raise` (or an error re-raised by `raise`):
     /// `Interpreter::write_exception` prints its class and message.
     Exception,
+    /// Nothing more to read: `input()` at the end of its input (`EOFError`).
+    EndOfFile,
     /// From a hardware function that waits (a sleep): it stopped early, with
     /// this many milliseconds left, because events are waiting for their
     /// handlers (`HardwareBridge::poll_event`). The interpreter runs them and
@@ -124,6 +126,7 @@ impl Error {
             Error::NotEnabled => "not enabled in this build",
             Error::Exception => "",
             Error::Pending(_) => "interrupted by an event",
+            Error::EndOfFile => "EOF when reading a line",
         }
     }
 }

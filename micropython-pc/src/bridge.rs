@@ -1,0 +1,349 @@
+//! What a PC gives scripts on top of the interpreter: the native `utime`
+//! under the boards' frozen `time.py` (the OS clock, the local time zone),
+//! `input()`, and the output on stdout.
+//!
+//! The clock follows MicroPython's unix port (and CPython) rather than the
+//! boards: `time()` is a float counting seconds since 1970-01-01 UTC, and
+//! `localtime()`/`mktime()` use the PC's time zone. Ticks count from the
+//! start of the program and don't wrap.
+
+use std::io::{BufRead, Write};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use chrono::{Datelike, Local, Offset, TimeZone, Timelike};
+use micropython_rs::{Arg, Error, HardwareBridge, HwFn, Module, Output, Returns};
+
+/// Set by Ctrl-C (`ctrlc`'s handler, or the REPL's reader): stops the
+/// running script with `KeyboardInterrupt`.
+pub static ABORT: AtomicBool = AtomicBool::new(false);
+
+/// Seconds from 1970-01-01 (the PC's epoch) to 2000-01-01 (the boards' and
+/// `micropython_rs::calendar`'s).
+const EPOCH_2000: i64 = 946_684_800;
+
+/// The output: stdout, flushed as it goes (a prompt shows before `input()`).
+/// A closed pipe (`mpy-cli x.py | head`) ends the program quietly, with the
+/// status a shell gives a process stopped by SIGPIPE.
+pub struct Stdout;
+
+impl Output for Stdout {
+    fn write_str(&mut self, s: &str) {
+        let mut out = std::io::stdout().lock();
+        if out
+            .write_all(s.as_bytes())
+            .and_then(|()| out.flush())
+            .is_err()
+        {
+            std::process::exit(141);
+        }
+    }
+}
+
+/// Errors and tracebacks: stderr.
+pub struct Stderr;
+
+impl Output for Stderr {
+    fn write_str(&mut self, s: &str) {
+        let _ = std::io::stderr().lock().write_all(s.as_bytes());
+    }
+}
+
+/// The native module under `time.py` (micropython-esp32/modules), as the
+/// boards have it.
+const UTIME: Module = Module {
+    name: "utime",
+    doc: "The PC's clock: sleeps, ticks, time(), gmtime(), localtime()",
+    functions: &[
+        HwFn::new("sleep", "s", "Wait s seconds (a float too)"),
+        HwFn::new("sleep_ms", "ms", "Wait ms milliseconds"),
+        HwFn::new("sleep_us", "us", "Wait us microseconds"),
+        HwFn::new("ticks_ms", "", "Milliseconds since the program started"),
+        HwFn::new("ticks_us", "", "Microseconds since the program started"),
+        HwFn::new("ticks_diff", "new, old", "new - old"),
+        HwFn::new("ticks_add", "ticks, delta", "ticks + delta"),
+        HwFn::new("time", "", "Seconds since 1970-01-01 UTC (a float)").returning_values(),
+        HwFn::new("time_ns", "", "Nanoseconds since 1970-01-01 UTC"),
+        HwFn::with_args("gmtime", 0, 1, "[secs]", "A UTC time tuple").returning_values(),
+        HwFn::with_args("localtime", 0, 1, "[secs]", "A local time tuple").returning_values(),
+        HwFn::new(
+            "_mktime",
+            "year, month, mday, hour, minute, second",
+            "Seconds since 1970 of a local time",
+        ),
+    ],
+    constants: &[],
+};
+
+const FUNCTIONS: &[HwFn] = &[HwFn::with_args(
+    "input",
+    0,
+    1,
+    "[prompt]",
+    "A line from stdin, without its line ending",
+)
+.returning_values()];
+
+/// Where `input()` reads: bytes from a thread reading stdin, so a waiting
+/// `input()` still sees Ctrl-C.
+pub struct Input {
+    rx: Option<Rc<Receiver<u8>>>,
+    /// The REPL's terminal: echo what's typed, and Enter is `\r`
+    echo: bool,
+}
+
+impl Input {
+    /// For a script: stdin is read (by a thread started then) at the first
+    /// `input()`.
+    pub fn stdin() -> Self {
+        Input {
+            rx: None,
+            echo: false,
+        }
+    }
+
+    /// For the REPL, which reads stdin itself and shares its bytes.
+    pub fn shared(rx: Rc<Receiver<u8>>) -> Self {
+        Input {
+            rx: Some(rx),
+            echo: true,
+        }
+    }
+
+    fn receiver(&mut self) -> Rc<Receiver<u8>> {
+        self.rx
+            .get_or_insert_with(|| {
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let mut stdin = std::io::stdin().lock();
+                    while let Ok(buf) = stdin.fill_buf() {
+                        if buf.is_empty() {
+                            break;
+                        }
+                        let n = buf.len();
+                        if buf.iter().any(|&b| tx.send(b).is_err()) {
+                            break;
+                        }
+                        stdin.consume(n);
+                    }
+                });
+                Rc::new(rx)
+            })
+            .clone()
+    }
+
+    /// The next line (`EndOfFile` when stdin ended before any of it).
+    fn line(&mut self) -> Result<String, Error> {
+        let rx = self.receiver();
+        let mut line = Vec::new();
+        loop {
+            if ABORT.load(Ordering::Relaxed) {
+                return Err(Error::Interrupted);
+            }
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(b'\n') => break,
+                Ok(b'\r') if self.echo => break,
+                Ok(b'\r') => {}
+                Ok(byte) => {
+                    line.push(byte);
+                    if self.echo {
+                        Stdout.write_str(&String::from_utf8_lossy(&[byte]));
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) if line.is_empty() => {
+                    return Err(Error::EndOfFile)
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if self.echo {
+            Stdout.write_str("\r\n");
+        }
+        String::from_utf8(line).map_err(|_| Error::ValueError)
+    }
+}
+
+pub struct PcBridge {
+    start: Instant,
+    input: Input,
+}
+
+impl PcBridge {
+    pub fn new(input: Input) -> Self {
+        PcBridge {
+            start: Instant::now(),
+            input,
+        }
+    }
+
+    /// Waits, in slices, so Ctrl-C stops a long sleep.
+    fn sleep(&self, total: Duration) -> Result<(), Error> {
+        let end = Instant::now() + total;
+        loop {
+            if ABORT.load(Ordering::Relaxed) {
+                return Err(Error::Interrupted);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+}
+
+/// Seconds (and the fraction) since 1970-01-01 UTC.
+fn now_since_1970() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+}
+
+/// A time tuple: (year, month, mday, hour, minute, second, weekday, yearday),
+/// weekday 0 being Monday.
+fn time_tuple(out: &mut Returns<'_>, t: [i64; 8]) -> Result<(), Error> {
+    out.begin_tuple()?;
+    for v in t {
+        out.int(v)?;
+    }
+    out.end()
+}
+
+/// UTC, from the boards' calendar (which counts from 2000).
+fn gmtime(secs: i64) -> [i64; 8] {
+    let t = micropython_rs::calendar::gmtime(secs - EPOCH_2000);
+    [
+        t.year, t.month, t.mday, t.hour, t.minute, t.second, t.weekday, t.yearday,
+    ]
+}
+
+/// The PC's time zone (UTC for a moment chrono can't place).
+fn localtime(secs: i64) -> [i64; 8] {
+    match Local.timestamp_opt(secs, 0).earliest() {
+        Some(t) => [
+            t.year() as i64,
+            t.month() as i64,
+            t.day() as i64,
+            t.hour() as i64,
+            t.minute() as i64,
+            t.second() as i64,
+            t.weekday().num_days_from_monday() as i64,
+            t.ordinal() as i64,
+        ],
+        None => gmtime(secs),
+    }
+}
+
+/// Seconds since 1970 of a local time; fields out of range carry over (a
+/// month 13 is January of the next year), as on MicroPython.
+fn mktime(f: [i64; 6]) -> i64 {
+    let as_utc = micropython_rs::calendar::mktime(f[0], f[1], f[2], f[3], f[4], f[5]) + EPOCH_2000;
+    // The zone's offset at that moment (near enough across a DST change)
+    let offset = Local
+        .timestamp_opt(as_utc, 0)
+        .earliest()
+        .map_or(0, |t| t.offset().fix().local_minus_utc() as i64);
+    as_utc - offset
+}
+
+impl HardwareBridge for PcBridge {
+    fn functions(&self) -> &[HwFn] {
+        FUNCTIONS
+    }
+
+    fn modules(&self) -> &[Module] {
+        &[UTIME]
+    }
+
+    fn call_module(
+        &mut self,
+        _module: &str,
+        name: &str,
+        args: &[Arg<'_>],
+    ) -> Result<Option<i64>, Error> {
+        let int = |i: usize| args[i].int();
+        match name {
+            "sleep" => {
+                let secs = match args[0] {
+                    Arg::Float(f) => f,
+                    _ => int(0)? as f64,
+                };
+                // (NaN too)
+                if secs.is_nan() || secs < 0.0 {
+                    return Err(Error::ValueError);
+                }
+                self.sleep(Duration::from_secs_f64(secs.min(1e9)))
+                    .map(|()| None)
+            }
+            "sleep_ms" => self
+                .sleep(Duration::from_millis(int(0)?.max(0) as u64))
+                .map(|()| None),
+            "sleep_us" => self
+                .sleep(Duration::from_micros(int(0)?.max(0) as u64))
+                .map(|()| None),
+            "ticks_ms" => Ok(Some(self.start.elapsed().as_millis() as i64)),
+            "ticks_us" => Ok(Some(self.start.elapsed().as_micros() as i64)),
+            "ticks_diff" => Ok(Some(int(0)?.wrapping_sub(int(1)?))),
+            "ticks_add" => Ok(Some(int(0)?.wrapping_add(int(1)?))),
+            "time_ns" => Ok(Some(now_since_1970().as_nanos() as i64)),
+            "_mktime" => Ok(Some(mktime([
+                int(0)?,
+                int(1)?,
+                int(2)?,
+                int(3)?,
+                int(4)?,
+                int(5)?,
+            ]))),
+            _ => Err(Error::UnknownIdentifier),
+        }
+    }
+
+    fn call_values(
+        &mut self,
+        module: Option<&str>,
+        name: &str,
+        args: &[Arg<'_>],
+        out: &mut Returns<'_>,
+    ) -> Result<(), Error> {
+        let secs = || match args.first() {
+            Some(Arg::Float(f)) => Ok(f.floor() as i64),
+            Some(arg) => arg.int(),
+            None => Ok(now_since_1970().as_secs() as i64),
+        };
+        match (module, name) {
+            (Some("utime"), "time") => out.float(now_since_1970().as_secs_f64()),
+            (Some("utime"), "gmtime") => time_tuple(out, gmtime(secs()?)),
+            (Some("utime"), "localtime") => time_tuple(out, localtime(secs()?)),
+            (None, "input") => {
+                match args.first() {
+                    Some(Arg::Str(prompt)) => Stdout.write_str(prompt),
+                    Some(Arg::Int(n)) => Stdout.write_str(&n.to_string()),
+                    Some(Arg::Float(f)) => Stdout.write_str(&f.to_string()),
+                    Some(Arg::Bytes(_)) => return Err(Error::TypeError),
+                    None => {}
+                }
+                let line = self.input.line()?;
+                out.str(&line)
+            }
+            _ => Err(Error::UnknownIdentifier),
+        }
+    }
+}
+
+/// `sys.platform` as CPython and MicroPython's unix port name it.
+pub fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
+/// The frozen modules: the boards' `time.py` over the `utime` above.
+pub const FROZEN: &[(&str, &str)] = &[(
+    "time",
+    include_str!("../../micropython-esp32/modules/time.py"),
+)];

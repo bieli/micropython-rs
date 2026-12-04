@@ -55,6 +55,14 @@ jobs:
           cargo build --target thumbv7em-none-eabihf
           cargo build --target thumbv7em-none-eabihf --features vga
 
+      # The interpreter on PCs (mpy-cli): formatting and lints here, its
+      # tests on every OS in the Desktop workflow
+      - name: Desktop interpreter (micropython-pc)
+        working-directory: micropython-pc
+        run: |
+          cargo fmt -- --check
+          cargo clippy --all-targets -- -D warnings
+
       # The XIAO MG24 firmware (EFR32MG24, Cortex-M33): formatting, lints,
       # the release build and its flash/RAM use
       - name: XIAO MG24 firmware (micropython-mg24)
@@ -154,7 +162,7 @@ jobs:
         run: |
           # Thonny's plugin package imports tkinter (no window is opened)
           sudo apt-get install -y --no-install-recommends python3-tk > /dev/null
-          cargo build
+          cargo build --manifest-path micropython-pc/Cargo.toml
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install --quiet pyserial jedi asttokens mpremote
           /tmp/venv/bin/pip download --quiet --no-deps thonny==3.2.7 -d /tmp/thonny

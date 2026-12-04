@@ -12,7 +12,7 @@ Usage (Thonny isn't needed as an app, only its sources):
 
     pip download --no-deps thonny==3.2.7 -d /tmp/thonny  # Thonny 3.2.7 = Ubuntu 20.04's
     cd /tmp/thonny && python3 -m zipfile -e thonny-3.2.7-py3-none-any.whl src
-    cargo build && python3 tools/thonny_e2e.py /tmp/thonny/src [--port /dev/ttyACM0]
+    cargo build --manifest-path micropython-pc/Cargo.toml && python3 tools/thonny_e2e.py /tmp/thonny/src [--port /dev/ttyACM0]
 
 With `--port`, the same test runs against a real board (it creates and
 deletes files named `t_*` there; `main.py` isn't touched).
@@ -26,7 +26,7 @@ import sys
 import tty
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MPY_CLI = os.path.join(HERE, "..", "target", "debug", "mpy-cli")
+MPY_CLI = os.path.join(HERE, "..", "micropython-pc", "target", "debug", "mpy-cli")
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("thonny_src", help="directory with the extracted `thonny` package")

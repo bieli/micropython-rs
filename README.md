@@ -50,13 +50,31 @@ make all
 
 ### On a PC, without a board (Linux, macOS, Windows)
 
-The interpreter runs on PCs too: `mpy-cli script.py` runs a script, `mpy-cli --repl` gives the boards' REPL on
-stdin/stdout. Build it with `cargo build --release --bin mpy-cli` (`target/release/mpy-cli`), or take a ready
-binary: the [Desktop workflow](.github/workflows/desktop.yml) builds it for Linux, macOS and Windows on x86_64 and
-ARM64 (Raspberry Pi, Apple Silicon) on every push (the run's artifacts), and a `v*` tag publishes them as a release.
-Scripts with Windows (CRLF) or old Mac (CR) line endings run as CPython reads them. Still board-sized for now: no
-`time` or `input()`, files in RAM, 8 nested calls, a 1 MB heap; [ROADMAP](ROADMAP.md) phase 8 grows it into a
-desktop interpreter.
+The interpreter runs on PCs too, as `mpy-cli` ([`micropython-pc/`](micropython-pc), MicroPython's unix port in
+spirit):
+
+```bash
+mpy-cli script.py [args...]     # run a script
+mpy-cli                         # the REPL (also: mpy-cli --repl), the boards' protocol on stdin/stdout
+```
+
+Build it with `cd micropython-pc && cargo build --release` (`micropython-pc/target/release/mpy-cli`), or take a
+ready binary: the [Desktop workflow](.github/workflows/desktop.yml) builds it for Linux, macOS and Windows on x86_64
+and ARM64 (Raspberry Pi, Apple Silicon) on every push (the run's artifacts), and a `v*` tag publishes them as a
+release. On top of the boards' interpreter a script gets:
+
+| | On a PC |
+|---|---|
+| `time` | The boards' `time` module on the PC's clock, as MicroPython's unix port (and CPython): `time()` a float counting seconds since 1970-01-01 UTC, `localtime()` and `mktime()` in the PC's time zone, `gmtime()` UTC; `sleep(0.5)`, `sleep_ms`, `sleep_us`, `ticks_ms`/`ticks_us` from the start of the program (they don't wrap), `ticks_diff`, `ticks_add`, `time_ns()` |
+| `input([prompt])` | A line from stdin without its line ending (`\n` or `\r\n`); `EOFError` at the end of the input. At the REPL it reads what's typed there |
+| `sys.argv`, `sys.platform` | `['script.py', 'args', ...]` (`['']` at the REPL); `'linux'`, `'darwin'`, `'win32'` |
+| exit status | 0; `sys.exit(n)`'s `n` (`sys.exit('message')`: the message on stderr, 1); 1 after an uncaught exception (the traceback on stderr); 130 after Ctrl-C; 2 for a script it can't open |
+| Ctrl-C | `KeyboardInterrupt`, also in a `sleep()` or a waiting `input()` |
+| `mpy-cli x.py \| head` | Ends quietly when the reader stops (status 141, as SIGPIPE) |
+| line endings | Scripts with Windows (CRLF) or old Mac (CR) line endings run as CPython reads them |
+
+Still board-sized for now: files in RAM (gone at the end), 8 nested calls, a 1 MB heap; [ROADMAP](ROADMAP.md)
+phase 8 grows it further.
 
 
 ## Supported Python subset
@@ -2754,7 +2772,7 @@ pip download --no-deps thonny==3.2.7 -d /tmp/thonny
 python3 -m zipfile -e /tmp/thonny/thonny-3.2.7-py3-none-any.whl /tmp/thonny/src
 pip download --no-deps thonny==5.0.0 -d /tmp/thonny5
 python3 -m zipfile -e /tmp/thonny5/thonny-5.0.0-py3-none-any.whl /tmp/thonny5/src
-cargo build
+cargo build --manifest-path micropython-pc/Cargo.toml
 python3 tools/thonny_e2e.py /tmp/thonny/src             # add --port /dev/ttyACM0 to test a real board
 python3 tools/thonny5_e2e.py /tmp/thonny5/src
 python3 tools/mpremote_e2e.py

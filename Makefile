@@ -24,9 +24,9 @@ test:
 coverage:
 	cargo llvm-cov --lib --fail-under-lines $(MIN_COVERAGE)
 
-# Run the host CLI runner (src/main.rs) with a Python script
+# Run a Python script on the PC (micropython-pc: mpy-cli)
 run:
-	cargo run -- $(FILE)
+	cargo run --manifest-path micropython-pc/Cargo.toml -- $(FILE)
 
 # Verify that src/lib.rs compiles cleanly in strict #![no_std] mode
 build-embedded:

@@ -304,6 +304,9 @@ pub struct Interpreter<'a, O: Output, H: HardwareBridge = NoHardware> {
     hw: Option<&'a mut H>,
     /// Set from outside (e.g. a UART Ctrl-C handler) to stop a running script.
     abort: Option<&'a AtomicBool>,
+    /// `sys.platform` and `sys.argv` (see `with_sys`).
+    sys_platform: &'a str,
+    sys_argv: &'a [&'a str],
     /// The Python function that handles hardware events (`_irq_handler`),
     /// and whether it's running (it isn't called again meanwhile).
     event_handler: Value<'a>,
@@ -424,6 +427,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             step_limit: None,
             steps: 0,
             abort: None,
+            sys_platform: "micropython-rs",
+            sys_argv: &[],
             event_handler: Value::None,
             in_event: false,
             interactive: false,
@@ -543,6 +548,14 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// system comes first.
     pub fn with_frozen_modules(mut self, modules: &'a [(&'a str, &'a str)]) -> Self {
         self.frozen = modules;
+        self
+    }
+
+    /// `sys.platform` and `sys.argv`: a PC's (`"linux"`, the script and its
+    /// arguments). Without it they are `"micropython-rs"` and `[]`.
+    pub fn with_sys(mut self, platform: &'a str, argv: &'a [&'a str]) -> Self {
+        self.sys_platform = platform;
+        self.sys_argv = argv;
         self
     }
 
@@ -3808,6 +3821,9 @@ mod tests {
                 len: 0,
             }
         }
+        fn clear(&mut self) {
+            self.len = 0;
+        }
         fn as_str(&self) -> &str {
             core::str::from_utf8(&self.buf[..self.len]).unwrap()
         }
@@ -6343,5 +6359,62 @@ print(outer(), count)
             "[10]\n"
         };
         assert_eq!(out.as_str(), expected);
+    }
+
+    /// `with_sys`: a PC's `sys.platform` and `sys.argv`; `exit_status`:
+    /// what `sys.exit()` gives the process, as in CPython.
+    #[test]
+    #[cfg(feature = "stdlib")]
+    fn test_sys_platform_argv_and_exit_status() {
+        let mut out = MockOut::new();
+        let mut heap = [0u8; 4096];
+        let argv = ["script.py", "-v", "data.txt"];
+        let mut vm = Interpreter::new(&mut out)
+            .with_heap(&mut heap)
+            .with_sys("linux", &argv);
+        vm.eval("import sys\nprint(sys.platform, sys.argv, len(sys.argv))")
+            .unwrap();
+        let mut message = MockOut::new();
+        for (src, status, printed) in [
+            ("sys.exit()", Some(0), ""),
+            ("sys.exit(None)", Some(0), ""),
+            ("sys.exit(3)", Some(3), ""),
+            ("raise SystemExit(4)", Some(4), ""),
+            ("raise SystemExit", Some(0), ""),
+            ("sys.exit('bad input')", Some(1), "bad input\n"),
+            ("raise ValueError('x')", None, ""),
+            ("1 / 0", None, ""),
+        ] {
+            let err = vm.eval(src).expect_err(src);
+            message.clear();
+            assert_eq!(vm.exit_status(err, &mut message), status, "{}", src);
+            assert_eq!(message.as_str(), printed, "{}", src);
+        }
+        assert_eq!(out.as_str(), "linux ['script.py', '-v', 'data.txt'] 3\n");
+        // Without `with_sys`: the boards' values
+        let mut out = MockOut::new();
+        let mut vm = Interpreter::new(&mut out).with_heap(&mut heap);
+        vm.eval("import sys\nprint(sys.platform, sys.argv)")
+            .unwrap();
+        assert_eq!(out.as_str(), "micropython-rs []\n");
+    }
+
+    /// `EOFError` (`input()` at the end of its input, `Error::EndOfFile`)
+    /// is an `Exception`, as in CPython.
+    #[test]
+    fn test_eof_error() {
+        let mut out = MockOut::new();
+        let mut heap = [0u8; 4096];
+        let mut vm = Interpreter::new(&mut out).with_heap(&mut heap);
+        vm.eval("try:\n    raise EOFError('end')\nexcept Exception as e:\n    print('caught', e)")
+            .unwrap();
+        let err = vm.eval("raise EOFError").expect_err("raises");
+        let mut message = MockOut::new();
+        vm.write_exception(err, &mut message);
+        assert_eq!(message.as_str(), "EOFError");
+        message.clear();
+        vm.write_exception(Error::EndOfFile, &mut message);
+        assert_eq!(message.as_str(), "EOFError: EOF when reading a line");
+        assert_eq!(out.as_str(), "caught end\n");
     }
 }

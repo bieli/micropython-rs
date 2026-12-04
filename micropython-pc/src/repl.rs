@@ -6,12 +6,15 @@
 //!
 //! The session keeps its variables between commands, like a board; Ctrl-D in
 //! an empty raw REPL (or at `>>> `) is a soft reboot that starts a new
-//! interpreter. Files live in RAM for the whole process.
+//! interpreter. Files live in RAM for the whole process. `input()` reads
+//! from the same bytes as the REPL.
 
+use crate::bridge::{self, Input, PcBridge, Stdout, ABORT};
 use micropython_rs::flatfs::{FlatFs, RamFlash, SLOT_SIZE};
 use micropython_rs::{Error, FileSystem, Interpreter, Output};
 use std::cell::RefCell;
 use std::io::{Read, Write};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -21,18 +24,7 @@ const CTRL_C: u8 = 0x03;
 const CTRL_D: u8 = 0x04;
 const CTRL_E: u8 = 0x05;
 
-static ABORT: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
-
-struct Stdout;
-
-impl Output for Stdout {
-    fn write_str(&mut self, s: &str) {
-        let mut out = std::io::stdout().lock();
-        let _ = out.write_all(s.as_bytes());
-        let _ = out.flush();
-    }
-}
 
 fn write(s: &str) {
     Stdout.write_str(s);
@@ -65,22 +57,27 @@ fn keep(source: Vec<u8>) -> Result<&'static str, Error> {
     Ok(Box::leak(text.into_boxed_str()))
 }
 
-type Vm = Interpreter<'static, Stdout>;
+type Vm = Interpreter<'static, Stdout, PcBridge>;
 
-fn new_vm(files: &'static RefCell<dyn FileSystem>) -> Vm {
+fn new_vm(files: &'static RefCell<dyn FileSystem>, input: &Rc<Receiver<u8>>) -> Vm {
     let out: &'static mut Stdout = Box::leak(Box::new(Stdout));
+    let hw: &'static mut PcBridge =
+        Box::leak(Box::new(PcBridge::new(Input::shared(input.clone()))));
     let heap: &'static mut [u8] = Box::leak(vec![0u8; 1024 * 1024].into_boxed_slice());
     let heap_table =
         Box::leak(vec![micropython_rs::heap::HeapEntry::FREE; 32 * 1024].into_boxed_slice());
     let modules: &'static mut [u8] = Box::leak(vec![0u8; 256 * 1024].into_boxed_slice());
     let cache = Box::leak(vec![micropython_rs::StmtCache::EMPTY; 64].into_boxed_slice());
-    let mut vm = Interpreter::new(out)
+    let mut vm = Interpreter::with_hardware(out, hw)
         .with_heap(heap)
         .with_heap_table(heap_table)
         .with_files(files)
         .with_module_memory(modules)
         .with_stmt_cache(cache)
-        .with_func_slots(Box::leak(vec![None; 255].into_boxed_slice()));
+        .with_func_slots(Box::leak(vec![None; 255].into_boxed_slice()))
+        .with_frozen_modules(bridge::FROZEN)
+        // sys.argv: [''] at an interactive prompt, as CPython
+        .with_sys(bridge::platform(), &[""]);
     vm.set_abort_flag(&ABORT);
     vm
 }
@@ -115,8 +112,8 @@ pub fn main() -> ! {
     let flash: &'static mut [u8] = Box::leak(vec![0u8; 30 * SLOT_SIZE as usize].into_boxed_slice());
     let fs = FlatFs::mount(RamFlash::new(flash)).expect("RAM file system");
     let files: &'static RefCell<dyn FileSystem> = Box::leak(Box::new(RefCell::new(fs)));
-    let input = reader();
-    let mut vm = new_vm(files);
+    let input = Rc::new(reader());
+    let mut vm = new_vm(files, &input);
     let mut raw = false;
     let mut line: Vec<u8> = Vec::new();
     banner();
@@ -146,7 +143,7 @@ pub fn main() -> ! {
             }
             CTRL_D if line.is_empty() => {
                 // Soft reboot: a new interpreter (files stay)
-                vm = new_vm(files);
+                vm = new_vm(files, &input);
                 if raw {
                     write("OK\r\n"); // like MicroPython: the empty command is acknowledged
                 }

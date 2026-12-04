@@ -10,10 +10,6 @@ description = "A minimal, no_std Python interpreter written in Rust"
 name = "micropython_rs"
 path = "src/lib.rs"
 
-[[bin]]
-name = "mpy-cli"
-path = "src/main.rs"
-
 [dependencies]
 # Math functions for floats without `std` (sqrt, sin, pow, ...): a Rust port of
 # musl's libm. Only with the `float` feature.

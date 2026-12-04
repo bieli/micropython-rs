@@ -376,7 +376,19 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     pub(super) fn sys_attr(&mut self, name: &str) -> Result<Option<Value<'a>>, Error> {
         let parts: &[Value<'a>] = match name {
             "path" => &[Value::Str(""), Value::Str("/lib")],
-            "argv" => &[],
+            "argv" => {
+                let argv = self.sys_argv;
+                let base = self.sp;
+                let result = (|| {
+                    for &arg in argv {
+                        self.push(Value::Str(arg))?;
+                    }
+                    self.build(Kind::List, argv.len())?;
+                    Ok(Some(self.stack[self.sp - 1]))
+                })();
+                self.sp = base;
+                return result;
+            }
             "version_info" => &[Value::Int(3), Value::Int(4), Value::Int(0)],
             "version" => {
                 return Ok(Some(Value::Str(concat!(
@@ -384,7 +396,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     env!("CARGO_PKG_VERSION")
                 ))))
             }
-            "platform" => return Ok(Some(Value::Str("micropython-rs"))),
+            "platform" => return Ok(Some(Value::Str(self.sys_platform))),
             "byteorder" => return Ok(Some(Value::Str("little"))),
             "modules" => {
                 return self

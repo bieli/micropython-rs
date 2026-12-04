@@ -7,7 +7,7 @@ Python class with `@classmethod`s that it loads onto the board first.
     pip install pyserial jedi asttokens
     pip download --no-deps thonny==5.0.0 -d /tmp/thonny5
     python3 -m zipfile -e /tmp/thonny5/thonny-5.0.0-py3-none-any.whl /tmp/thonny5/src
-    cargo build && python3 tools/thonny5_e2e.py /tmp/thonny5/src [--port /dev/ttyACM0]
+    cargo build --manifest-path micropython-pc/Cargo.toml && python3 tools/thonny5_e2e.py /tmp/thonny5/src [--port /dev/ttyACM0]
 """
 
 import argparse
@@ -19,7 +19,7 @@ import threading
 import tty
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MPY_CLI = os.path.join(HERE, "..", "target", "debug", "mpy-cli")
+MPY_CLI = os.path.join(HERE, "..", "micropython-pc", "target", "debug", "mpy-cli")
 
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument("thonny_src", help="directory with the extracted `thonny` package (4.x or 5.x)")
