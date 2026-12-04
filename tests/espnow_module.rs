@@ -36,6 +36,9 @@ const FUNCTIONS: &[HwFn] = &[
 const PEER: [u8; 6] = [0x24, 0x0a, 0xc4, 0x12, 0x34, 0x56];
 const BROADCAST: [u8; 6] = [0xff; 6];
 
+/// A peer as the firmware keeps it: (mac, lmk, channel, ifidx, encrypt)
+type Peer = ([u8; 6], Vec<u8>, i64, i64, bool);
+
 /// A radio with a clock that `sleep_ms` moves on; a message arrives from
 /// `PEER` once the clock reaches each `(ms, msg)` of `incoming`.
 #[derive(Default)]
@@ -48,7 +51,7 @@ struct MockRadio {
     /// The station's WIFI_PROTOCOL_* bits (0: the driver's default, b/g/n)
     protocol: i64,
     /// (mac, lmk, channel, ifidx, encrypt)
-    peers: Vec<([u8; 6], Vec<u8>, i64, i64, bool)>,
+    peers: Vec<Peer>,
     incoming: VecDeque<(i64, &'static [u8])>,
 }
 
@@ -185,7 +188,7 @@ impl HardwareBridge for MockRadio {
         args: &[Arg<'_>],
         out: &mut Returns<'_>,
     ) -> Result<(), Error> {
-        let peer = |out: &mut Returns<'_>, p: &([u8; 6], Vec<u8>, i64, i64, bool)| {
+        let peer = |out: &mut Returns<'_>, p: &Peer| {
             out.begin_tuple()?;
             out.bytes(&p.0)?;
             out.bytes(if p.1.is_empty() { &[0; 16] } else { &p.1[..] })?;

@@ -551,6 +551,19 @@ pub fn clear_stmt_cache(cache: &mut [StmtCache<'_>]) {
     }
 }
 
+/// Where the primary (an atom and its trailers: `a.b[c]`, `f(x).y`) parsed
+/// last begins and ends in the code: an assignment needs its whole target to
+/// be one (`x if c else y.z = 1` ends in `GetAttr` too). Scratch for the
+/// statement being parsed, not part of the parser's place: always equal.
+#[derive(Debug, Clone, Copy, Default)]
+struct LastPrimary(u16, u16);
+
+impl PartialEq for LastPrimary {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
@@ -566,6 +579,7 @@ pub struct Parser<'a> {
     /// The last statement ended with `;`, so another may follow on its line.
     after_semicolon: bool,
     depth: usize,
+    primary: LastPrimary,
 }
 
 /// A parser's place, small enough to keep (a function's body: 28 bytes on
@@ -610,6 +624,7 @@ impl<'a> ParserMark<'a> {
             stmt_line: self.stmt_line,
             after_semicolon: self.after_semicolon,
             depth: self.depth as usize,
+            primary: LastPrimary::default(),
         })
     }
 }
@@ -653,6 +668,7 @@ impl<'a> Parser<'a> {
             stmt_line: current_line,
             after_semicolon: false,
             depth: 0,
+            primary: LastPrimary::default(),
         })
     }
 
@@ -1063,6 +1079,12 @@ impl<'a> Parser<'a> {
                         let expr = self.parse_expr_list(code)?;
                         return Ok(Stmt::AssignMulti { targets, expr });
                     }
+                }
+                // Only a primary takes `.attr = ` or `[k] = `: not `a if c
+                // else b.attr`, `a or b[k]` (whose `IfElse`, `OrJump` would
+                // count the item removed below)
+                if (self.primary.0, self.primary.1) != (start as u16, code.len as u16) {
+                    return Err(Error::InvalidSyntax);
                 }
                 // `obj.attr = value`
                 if let Some(Item::GetAttr(attr)) = code.last() {
@@ -1679,6 +1701,7 @@ impl<'a> Parser<'a> {
     /// already on the stack when a trailer is applied.
     #[cfg_attr(feature = "iram", link_section = ".rwtext")]
     fn parse_postfix(&mut self, code: &mut Code<'a>) -> Result<(), Error> {
+        let begin = code.len;
         self.parse_atom(code)?;
         loop {
             match self.current {
@@ -1731,7 +1754,11 @@ impl<'a> Parser<'a> {
                     }
                     self.expect(Token::RBracket)?;
                 }
-                _ => return Ok(()),
+                _ => {
+                    // (the code is far shorter than 64 K items)
+                    self.primary = LastPrimary(begin as u16, code.len as u16);
+                    return Ok(());
+                }
             }
         }
     }

@@ -6306,4 +6306,42 @@ print(outer(), count)
         assert_eq!(vm.eval("123 = 456"), Err(Error::InvalidSyntax));
         assert_eq!(vm.eval("x = "), Err(Error::UnexpectedToken));
     }
+
+    /// `.attr = ` and `[k] = ` need the whole target to be one primary, as
+    /// in CPython: these used to panic (`IfElse`'s count ran past the code,
+    /// found by the fuzzer) or to assign to something else (`a or b.c`).
+    #[test]
+    fn test_assignment_target_must_be_a_primary() {
+        let mut out = MockOut::new();
+        let mut heap = [0u8; 4096];
+        let mut vm = Interpreter::new(&mut out).with_heap(&mut heap);
+        // (parse errors: the names needn't exist)
+        for src in [
+            "a if 0 else a.b = 1",
+            "a if 0 else a.b += 1",
+            "a.b if 1 else a.b = 1",
+            "x if 0 else x[0] = 2",
+            "a or a.b = 1",
+            "a and a.b = 1",
+            "a or x[0] = 1",
+            "not a.b = 1",
+            "-x[0] = 1",
+        ] {
+            assert_eq!(vm.eval(src), Err(Error::InvalidSyntax), "{}", src);
+        }
+        vm.eval("x = [1]\nx[1 if 0 else 0] = 9\nx[0] += 1\nprint(x)")
+            .unwrap();
+        #[cfg(feature = "classes")]
+        vm.eval(
+            "class A:\n    pass\na = A()\na.b = 0\nf = lambda v: v\n\
+             (a if 1 else a).b = 2\nf(a).c = 3\na.b += 1\nprint(a.b, a.c)",
+        )
+        .unwrap();
+        let expected = if cfg!(feature = "classes") {
+            "[10]\n3 3\n"
+        } else {
+            "[10]\n"
+        };
+        assert_eq!(out.as_str(), expected);
+    }
 }
