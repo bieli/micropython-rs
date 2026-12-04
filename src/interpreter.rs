@@ -2150,19 +2150,23 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             .position(|f| f.is_some_and(|f| f.named() && f.name == func.name))
         {
             Some(i) => i,
-            None => self.free_func_slot()?,
+            None => self.free_func_slot(func.defaults)?,
         };
         self.funcs.slots_mut()[slot] = Some(func);
         Ok(())
     }
 
     /// A free slot in the function table; unreachable lambdas and methods
-    /// are collected first if needed.
-    fn free_func_slot(&mut self) -> Result<usize, Error> {
+    /// are collected first if needed. `keep`: the new function's default
+    /// values, which the collection must not free (it isn't in the table yet).
+    fn free_func_slot(&mut self, keep: Value<'a>) -> Result<usize, Error> {
         if let Some(i) = self.funcs.slots().iter().position(Option::is_none) {
             return Ok(i);
         }
+        let base = self.sp;
+        self.push(keep)?;
         self.collect();
+        self.sp = base;
         self.funcs
             .slots()
             .iter()
@@ -2181,7 +2185,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             .position(|f| f.as_ref().is_some_and(same))
         {
             Some(i) => i,
-            None => self.free_func_slot()?,
+            None => self.free_func_slot(func.defaults)?,
         };
         self.funcs.slots_mut()[slot] = Some(func);
         Ok(slot as u8)
@@ -2761,7 +2765,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         let body = parser.mark()?;
         let (params, count, star, _) = parser.parse_lambda_parts(&mut Code::new())?;
         let params = FuncDef::pack_params(src, &params[..count])?;
-        let slot = self.free_func_slot()?;
+        let slot = self.free_func_slot(Value::None)?;
         self.funcs.slots_mut()[slot] = Some(FuncDef {
             name: src,
             params,
@@ -6397,6 +6401,29 @@ print(outer(), count)
         vm.eval("import sys\nprint(sys.platform, sys.argv)")
             .unwrap();
         assert_eq!(out.as_str(), "micropython-rs []\n");
+    }
+
+    /// A `def` that finds the function table full: the collection that
+    /// frees a slot must keep the new function's default values (they were
+    /// swept, and the function's `defaults` pointed at freed memory; found
+    /// by the fuzzer).
+    #[test]
+    fn test_def_defaults_survive_a_full_function_table() {
+        let mut out = MockOut::new();
+        let mut heap = [0u8; 4096];
+        let mut vm = Interpreter::new(&mut out).with_heap(&mut heap);
+        // The 16 slots of the inline table: lambdas nothing refers to after
+        let mut src = std::string::String::new();
+        for i in 0..INLINE_FUNCS {
+            src.push_str(&std::format!("x = (lambda: {i})()\n"));
+        }
+        src.push_str(
+            "def d(x, acc=[], tag='t'):\n    acc.append(x)\n    return acc, tag\n\
+             big = [str(i) * 20 for i in range(30)]\n\
+             print(d(1), d(2), x)\n",
+        );
+        vm.eval(&src).unwrap();
+        assert_eq!(out.as_str(), "([1, 2], 't') ([1, 2], 't') 15\n");
     }
 
     /// `EOFError` (`input()` at the end of its input, `Error::EndOfFile`)
