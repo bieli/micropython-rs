@@ -119,6 +119,10 @@ pub struct Wifi {
     ip: Option<(Ipv4Cidr, Option<Ipv4Address>, Option<Ipv4Address>)>,
     /// `connect()` was called (and not `disconnect()` since).
     connecting: bool,
+    /// `config(protocol=)`: the station's `WIFI_PROTOCOL_*` bits, set again
+    /// after each `set_config` (esp-radio's puts its own back); `None`: the
+    /// driver's default (802.11b/g/n)
+    protocol: Option<u8>,
     /// ESP-NOW (the `espnow` feature), which esp-radio sets up with Wi-Fi
     #[cfg(feature = "espnow")]
     espnow: crate::espnow::EspNowLink,
@@ -220,6 +224,7 @@ impl Wifi {
             ap_config,
             ip: None,
             connecting: false,
+            protocol: None,
             #[cfg(feature = "espnow")]
             espnow: crate::espnow::EspNowLink::new(interfaces.esp_now),
         })
@@ -270,6 +275,7 @@ impl Wifi {
             }
         }
         self.started = true;
+        self.apply_protocol()?;
         if self.sta_active && self.connecting {
             // The station reconnects after the restart
             LAST_REASON.store(0, Ordering::Relaxed);
@@ -377,6 +383,7 @@ impl Wifi {
         self.controller
             .set_config(&self.mode_config())
             .map_err(|_| Error::ValueError)?;
+        self.apply_protocol()?;
         LAST_REASON.store(0, Ordering::Relaxed);
         self.controller.connect().map_err(io)?;
         self.connecting = true;
@@ -581,6 +588,52 @@ impl Wifi {
         }
     }
 
+    /// `WLAN(STA_IF).config('protocol')`: the station's `WIFI_PROTOCOL_*`
+    /// bits (`network.MODE_11B` 1, `MODE_11G` 2, `MODE_11N` 4, `MODE_LR` 8,
+    /// `MODE_11AX` 64 on the C6).
+    pub fn protocol(&self) -> Result<i64, Error> {
+        if !(self.started && self.sta_active) {
+            return Ok(self.protocol.unwrap_or(DEFAULT_PROTOCOL) as i64);
+        }
+        let mut bits = 0u8;
+        // SAFETY: the driver is started in a mode with the station
+        match unsafe { esp_wifi_get_protocol(WIFI_IF_STA, &mut bits) } {
+            0 => Ok(bits as i64),
+            _ => Err(Error::IoError),
+        }
+    }
+
+    /// `WLAN(STA_IF).config(protocol=bits)`: what ESP-IDF allows, 802.11b,
+    /// b/g, b/g/n (b/g/n/ax on the C6), each with or without Espressif's
+    /// long range mode (LR: 250 or 500 kbps, `ESPNow().config(rate=41)`),
+    /// or LR alone. Kept for the next time the station starts.
+    pub fn set_protocol(&mut self, bits: i64) -> Result<(), Error> {
+        // Without LR: b, b/g, b/g/n, b/g/n/ax (the C6), or nothing (LR alone)
+        let others = bits & !(WIFI_PROTOCOL_LR as i64);
+        let allowed = matches!(others, 0 | 1 | 3 | 7)
+            || (cfg!(feature = "esp32c6") && others == 7 | WIFI_PROTOCOL_11AX);
+        if bits <= 0 || !allowed {
+            return Err(Error::ValueError);
+        }
+        self.protocol = Some(bits as u8);
+        self.apply_protocol()
+    }
+
+    /// Hands the driver the protocol a script set, when the station is on.
+    fn apply_protocol(&mut self) -> Result<(), Error> {
+        let Some(bits) = self.protocol else {
+            return Ok(());
+        };
+        if !(self.started && self.sta_active) {
+            return Ok(());
+        }
+        // SAFETY: the driver is started in a mode with the station
+        match unsafe { esp_wifi_set_protocol(WIFI_IF_STA, bits) } {
+            0 => Ok(()),
+            _ => Err(Error::IoError),
+        }
+    }
+
     /// ESP-NOW, which needs an active interface to turn on (MicroPython:
     /// activate a `WLAN` first).
     #[cfg(feature = "espnow")]
@@ -719,7 +772,16 @@ impl Wifi {
 extern "C" {
     fn esp_wifi_get_channel(primary: *mut u8, second: *mut u32) -> i32;
     fn esp_wifi_set_channel(primary: u8, second: u32) -> i32;
+    fn esp_wifi_get_protocol(ifx: u32, bitmap: *mut u8) -> i32;
+    fn esp_wifi_set_protocol(ifx: u32, bitmap: u8) -> i32;
 }
+
+/// `wifi_interface_t`'s station.
+const WIFI_IF_STA: u32 = 0;
+const WIFI_PROTOCOL_LR: u8 = 8;
+const WIFI_PROTOCOL_11AX: i64 = 64;
+/// esp-radio's `ClientConfig` default: 802.11b/g/n
+const DEFAULT_PROTOCOL: u8 = 1 | 2 | 4;
 
 /// Seconds from 1900 (NTP's epoch) to 2000-01-01.
 const NTP_TO_2000: i64 = 3_155_673_600;

@@ -202,6 +202,8 @@ macro_rules! board_functions {
             #[cfg(feature = "wifi")]
             micropython_rs::HwFn::with_args("wifi_ntp", 1, 2, "host, [timeout_ms]", "Time from an NTP server: microseconds since 2000-01-01 (use ntptime)"),
             #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::with_args("wifi_protocol", 0, 1, "[bits]", "The station's 802.11 protocols: MODE_11B 1, MODE_11G 2, MODE_11N 4, MODE_LR 8"),
+            #[cfg(feature = "wifi")]
             micropython_rs::HwFn::with_args("wifi_channel", 0, 1, "[channel]", "The radio's channel; sets the station's while it isn't connected"),
             #[cfg(feature = "espnow")]
             micropython_rs::HwFn::with_args("espnow_active", 0, 1, "[on]", "ESP-NOW on/off (a WLAN must be active); returns whether it's on"),
@@ -571,6 +573,14 @@ impl<'d> Board<'d> {
                     None => 1000,
                 };
                 self.wifi()?.ntp(args[0].str()?, timeout).map(Some)
+            }
+            #[cfg(feature = "wifi")]
+            "wifi_protocol" => {
+                let wifi = self.wifi()?;
+                if let Some(bits) = args.first() {
+                    wifi.set_protocol(bits.int()?)?;
+                }
+                wifi.protocol().map(Some)
             }
             #[cfg(feature = "wifi")]
             "wifi_channel" => {

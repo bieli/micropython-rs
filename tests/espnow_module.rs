@@ -17,6 +17,7 @@ const FUNCTIONS: &[HwFn] = &[
     HwFn::new("ticks_diff", "new, old", ""),
     HwFn::with_args("wifi_active", 0, 1, "[on]", ""),
     HwFn::with_args("wifi_channel", 0, 1, "[channel]", ""),
+    HwFn::with_args("wifi_protocol", 0, 1, "[bits]", ""),
     HwFn::with_args("espnow_active", 0, 1, "[on]", ""),
     HwFn::new("espnow_send", "mac, msg, sync", ""),
     HwFn::new("espnow_recv", "", "").returning_values(),
@@ -44,6 +45,8 @@ struct MockRadio {
     wlan: bool,
     espnow: bool,
     channel: i64,
+    /// The station's WIFI_PROTOCOL_* bits (0: the driver's default, b/g/n)
+    protocol: i64,
     /// (mac, lmk, channel, ifidx, encrypt)
     peers: Vec<([u8; 6], Vec<u8>, i64, i64, bool)>,
     incoming: VecDeque<(i64, &'static [u8])>,
@@ -87,6 +90,17 @@ impl HardwareBridge for MockRadio {
                     self.wlan = on.int()? != 0;
                 }
                 Ok(Some(self.wlan as i64))
+            }
+            "wifi_protocol" => {
+                if let Some(bits) = args.first() {
+                    // As the firmware: b, b/g, b/g/n, each with or without LR
+                    let bits = bits.int()?;
+                    if bits <= 0 || !matches!(bits & !8, 0 | 1 | 3 | 7) {
+                        return Err(Error::ValueError);
+                    }
+                    self.protocol = bits;
+                }
+                Ok(Some(if self.protocol == 0 { 7 } else { self.protocol }))
             }
             "wifi_channel" => {
                 if let Some(ch) = args.first() {
@@ -147,6 +161,8 @@ impl HardwareBridge for MockRadio {
             "espnow_rate" => {
                 // ESP-IDF's wifi_phy_rate_t (no 4), as the firmware checks it
                 match args[0].int()? {
+                    // ESP-IDF refuses the LR rates without MODE_LR
+                    41 | 42 if self.protocol & 8 == 0 => Err(Error::IoError),
                     0..=3 | 5..=31 | 41 | 42 if self.espnow => Ok(None),
                     0..=3 | 5..=31 | 41 | 42 => Err(Error::IoError),
                     _ => Err(Error::ValueError),
@@ -383,4 +399,40 @@ fn station_channel_for_espnow() {
     );
     assert_eq!(out, "1\n6\n");
     assert!(radio.log.contains("wifi_channel(6)\n"), "{}", radio.log);
+}
+
+#[test]
+fn long_range_protocol_for_espnow() {
+    let mut radio = MockRadio::default();
+    let out = run(
+        "import network, espnow\n\
+         sta = network.WLAN(network.STA_IF)\n\
+         sta.active(True)\n\
+         e = espnow.ESPNow()\n\
+         e.active(True)\n\
+         print(sta.config('protocol'))\n\
+         try:\n    e.config(rate=41)\nexcept OSError:\n    print('LR rate without MODE_LR: OSError')\n\
+         sta.config(protocol=network.MODE_11B | network.MODE_11G | network.MODE_11N | network.MODE_LR)\n\
+         print(sta.config('protocol'))\n\
+         e.config(rate=41)\n\
+         sta.config(protocol=network.MODE_LR)\n\
+         print(sta.config('protocol'))\n\
+         try:\n    sta.config(protocol=network.MODE_11G)\nexcept ValueError:\n    print('11g alone: ValueError')\n",
+        &mut radio,
+    );
+    assert_eq!(
+        out,
+        "7\n\
+         LR rate without MODE_LR: OSError\n\
+         15\n\
+         8\n\
+         11g alone: ValueError\n"
+    );
+    assert!(
+        radio
+            .log
+            .contains("wifi_protocol(15)\nwifi_protocol()\nespnow_rate(41)\n"),
+        "{}",
+        radio.log
+    );
 }

@@ -41,6 +41,15 @@ AUTH_WPA2_ENTERPRISE = 5
 AUTH_WPA3_PSK = 6
 AUTH_WPA2_WPA3_PSK = 7
 
+# config(protocol=): the station's 802.11 protocols, ORed (ESP-IDF allows b,
+# b/g, b/g/n, each with or without LR, or LR alone; 64 adds 802.11ax on the
+# C6). MODE_LR, Espressif's long range mode, is for ESP-NOW between ESP32s
+# (ESPNow().config(rate=41) or 42: 250 or 500 kbps)
+MODE_11B = 1
+MODE_11G = 2
+MODE_11N = 4
+MODE_LR = 8
+
 _hostname = 'micropython-rs'
 
 # The access point's settings (one radio, shared by all WLAN(AP_IF) objects);
@@ -133,14 +142,16 @@ class WLAN:
 
     def config(self, *args, **kwargs):
         # Station: config('mac'), config('ssid'), config('hostname'),
-        # config('channel'); setting hostname=, and channel= while not
-        # connected (for ESP-NOW; reconnects=, txpower=, pm= are accepted and
-        # ignored).
+        # config('channel'), config('protocol'); setting hostname=, protocol=,
+        # and channel= while not connected (for ESP-NOW; reconnects=,
+        # txpower=, pm= are accepted and ignored).
         # Access point: ssid/essid, key/password, authmode/security, channel,
         # hidden, max_clients (a key without authmode means WPA2-PSK)
         if kwargs:
             if 'hostname' in kwargs:
                 hostname(kwargs['hostname'])
+            if self._if == STA_IF and 'protocol' in kwargs:
+                wifi_protocol(kwargs['protocol'])
             if self._if == STA_IF and 'channel' in kwargs:
                 wifi_channel(kwargs['channel'])
             if self._if == AP_IF:
@@ -171,4 +182,6 @@ class WLAN:
             return self._ssid
         elif key == 'channel':
             return wifi_channel()
+        elif key == 'protocol':
+            return wifi_protocol()
         raise ValueError('unknown config param')

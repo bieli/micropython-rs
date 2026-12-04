@@ -3151,8 +3151,9 @@ print(wlan.ifconfig())                   # ('192.168.0.111', '255.255.255.0', '1
 | `ifconfig()` | `(ip, netmask, gateway, dns)` from DHCP, `'0.0.0.0'` when not connected |
 | `config('mac')`, `config('ssid')`, `config('hostname')`, `config(hostname=...)` | MAC address (bytes), the network, the host name (`network.hostname()` too) |
 | `config('channel')`, `config(channel=n)` | The radio's channel; setting it works while the station isn't connected (for ESP-NOW, below) |
+| `config('protocol')`, `config(protocol=bits)` | The station's 802.11 protocols, `MODE_11B MODE_11G MODE_11N MODE_LR` ORed (7, b/g/n, by default): ESP-IDF allows b, b/g, b/g/n (64 adds 802.11ax on the C6), each with or without `MODE_LR`, Espressif's long range mode, or `MODE_LR` alone. Kept while the station is turned off and on. Only between ESP32s: an access point doesn't understand LR |
 | `disconnect()` | Leaves the network |
-| constants | `STA_IF AP_IF`, `STAT_*`, `AUTH_OPEN AUTH_WEP AUTH_WPA_PSK AUTH_WPA2_PSK AUTH_WPA_WPA2_PSK AUTH_WPA2_ENTERPRISE AUTH_WPA3_PSK AUTH_WPA2_WPA3_PSK`, and `WLAN.IF_STA IF_AP SEC_*` |
+| constants | `STA_IF AP_IF`, `STAT_*`, `MODE_11B MODE_11G MODE_11N MODE_LR`, `AUTH_OPEN AUTH_WEP AUTH_WPA_PSK AUTH_WPA2_PSK AUTH_WPA_WPA2_PSK AUTH_WPA2_ENTERPRISE AUTH_WPA3_PSK AUTH_WPA2_WPA3_PSK`, and `WLAN.IF_STA IF_AP SEC_*` |
 
 Measured on the TTGO T-Display (80 MHz) with a WPA2 home network: the radio starts in 93 ms, a scan takes 0.5-1 s
 (5-19 networks around), `connect()` to `isconnected()` takes 2.7-5.3 s with DHCP, a wrong password is reported
@@ -3258,7 +3259,7 @@ print(host, msg, e.peers_table)           # {mac: [rssi, ticks_ms]} of each boar
 | `send(mac, msg, [sync])`, `send(msg)` | `msg` a str or bytes. With `sync` (the default) waits for the peer's acknowledgement and returns whether it came (a broadcast always succeeds); `send(msg)` goes to every unicast peer. `OSError` for a MAC address that isn't a peer |
 | `recv([timeout_ms])`, `irecv(...)` | `[mac, msg]` of the oldest message, or `[None, None]` when `timeout_ms` passes (0: don't wait, negative: forever, default `config('timeout_ms')`, 5 minutes). Waits with `sleep_ms`: Ctrl-C, the watchdog, `Pin.irq`/`Timer` callbacks and Wi-Fi go on meanwhile |
 | `any()`, `peers_table`, `stats()` | Whether a message is waiting; each sender's signal and time; `(tx_pkts, tx_responses, tx_failures, rx_packets, rx_dropped)` |
-| `config(timeout_ms=)`, `config(rate=)`, `set_pmk(pmk)` | `recv()`'s default wait; the transmit rate (ESP-NOW on), as ESP-IDF's `wifi_phy_rate_t` numbers like on MicroPython: 0 1 Mbps (the default), 11 6 Mbps, 12 54 Mbps, 16-31 (16-35 on the C6) the 802.11n MCS rates, 41/42 long range 250/500 kbps; write-only, as on MicroPython; the primary master key (16 bytes) |
+| `config(timeout_ms=)`, `config(rate=)`, `set_pmk(pmk)` | `recv()`'s default wait; the transmit rate (ESP-NOW on), as ESP-IDF's `wifi_phy_rate_t` numbers like on MicroPython: 0 1 Mbps (the default), 11 6 Mbps, 12 54 Mbps, 16-31 (16-35 on the C6) the 802.11n MCS rates, 41/42 long range 250/500 kbps (`OSError` unless the station has `MODE_LR`, below); write-only, as on MicroPython; the primary master key (16 bytes) |
 | constants | `MAX_DATA_LEN KEY_LEN MAX_TOTAL_PEER_NUM MAX_ENCRYPT_PEER_NUM` |
 
 **The channel.** Boards hear each other only on the same channel. `WLAN(STA_IF).config(channel=n)` (with this
@@ -3276,6 +3277,19 @@ the driver's heap.
 
 `config(rate=)` calls the driver's `esp_wifi_config_espnow_rate` itself: esp-radio 0.17's `set_rate` takes a
 `WifiPhyRate` numbered without ESP-IDF's gap at 4, so from `Rate2mS` on it would set the wrong rate.
+
+**Long range (LR).** Espressif's long range mode trades speed for range (more sensitive receivers, Espressif
+says up to about 1 km in the open); both boards need it:
+
+```python
+sta.config(protocol=network.MODE_11B | network.MODE_11G | network.MODE_11N | network.MODE_LR)
+e.config(rate=41)                         # 250 kbps (42: 500 kbps); after e.active(True)
+```
+
+`MODE_LR` alone keeps the board off ordinary Wi-Fi. A 200-byte broadcast on the TTGO (240 MHz) takes 5.2-5.9 ms at
+rate 0 (1 Mbps, the default), 3.5-3.8 ms at 11 (6 Mbps), 3.1 ms at 12 (54 Mbps), 7.6 ms at 42 and 12.6 ms at 41.
+The protocol is ESP-IDF's `esp_wifi_set_protocol`, set again after each of esp-radio's `set_config` (which puts its
+own back). Range with LR not measured yet.
 
 Not there: iterating over an `ESPNow` object (`for mac, msg in e`) and `recvinto()` (the interpreter has neither
 `__iter__` nor `bytearray`), `rxbuf=` (accepted, ignored), and counting dropped messages (`rx_dropped` is 0). A `send(..., sync=False)` followed at once by a synchronous one can report the first one's
