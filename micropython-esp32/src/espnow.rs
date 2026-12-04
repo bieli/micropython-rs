@@ -62,7 +62,8 @@ impl EspNowLink {
 
     /// `ESPNow().active(on)`: either way, the peers and the messages waiting
     /// are dropped (esp-radio's broadcast peer too: as on MicroPython, a
-    /// script adds `b'\xff' * 6` to broadcast).
+    /// script adds `b'\xff' * 6` to broadcast), and the rate goes back to
+    /// 1 Mbps.
     pub fn set_active(&mut self, on: bool) {
         if on != self.active {
             self.clear();
@@ -78,6 +79,12 @@ impl EspNowLink {
             }
         }
         let _ = self.now.remove_peer(&BROADCAST_ADDRESS);
+        // The driver keeps a `config(rate=)` until Wi-Fi is deinitialized:
+        // left at a long range rate, a board's next script would send what
+        // boards without MODE_LR can't hear
+        // SAFETY: ESP-NOW is set up (esp-radio's `wifi::new`); an error (the
+        // radio stopped) leaves nothing to undo
+        let _ = unsafe { esp_wifi_config_espnow_rate(WIFI_IF_STA, DEFAULT_RATE) };
         self.pending = None;
         while self.now.receive().is_some() {}
         self.tx_packets = 0;
@@ -262,6 +269,8 @@ impl EspNowLink {
 
 /// `wifi_interface_t`'s station.
 const WIFI_IF_STA: u32 = 0;
+/// ESP-NOW's rate until a script sets one: `WIFI_PHY_RATE_1M_L`.
+const DEFAULT_RATE: u32 = 0;
 
 extern "C" {
     fn esp_wifi_config_espnow_rate(ifx: u32, rate: u32) -> i32;

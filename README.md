@@ -3151,7 +3151,7 @@ print(wlan.ifconfig())                   # ('192.168.0.111', '255.255.255.0', '1
 | `ifconfig()` | `(ip, netmask, gateway, dns)` from DHCP, `'0.0.0.0'` when not connected |
 | `config('mac')`, `config('ssid')`, `config('hostname')`, `config(hostname=...)` | MAC address (bytes), the network, the host name (`network.hostname()` too) |
 | `config('channel')`, `config(channel=n)` | The radio's channel; setting it works while the station isn't connected (for ESP-NOW, below) |
-| `config('protocol')`, `config(protocol=bits)` | The station's 802.11 protocols, `MODE_11B MODE_11G MODE_11N MODE_LR` ORed (7, b/g/n, by default): ESP-IDF allows b, b/g, b/g/n (64 adds 802.11ax on the C6), each with or without `MODE_LR`, Espressif's long range mode, or `MODE_LR` alone. Kept while the station is turned off and on. Only between ESP32s: an access point doesn't understand LR |
+| `config('protocol')`, `config(protocol=bits)` | The station's 802.11 protocols, `MODE_11B MODE_11G MODE_11N MODE_LR` ORed (7, b/g/n, by default): ESP-IDF allows b, b/g, b/g/n (64 adds 802.11ax on the C6), each with or without `MODE_LR`, Espressif's long range mode, or `MODE_LR` alone. Kept while the station is turned off and on; a soft reset sets the default again. Only between ESP32s: an access point doesn't understand LR |
 | `disconnect()` | Leaves the network |
 | constants | `STA_IF AP_IF`, `STAT_*`, `MODE_11B MODE_11G MODE_11N MODE_LR`, `AUTH_OPEN AUTH_WEP AUTH_WPA_PSK AUTH_WPA2_PSK AUTH_WPA_WPA2_PSK AUTH_WPA2_ENTERPRISE AUTH_WPA3_PSK AUTH_WPA2_WPA3_PSK`, and `WLAN.IF_STA IF_AP SEC_*` |
 
@@ -3253,7 +3253,7 @@ print(host, msg, e.peers_table)           # {mac: [rssi, ticks_ms]} of each boar
 | Call | Does |
 |------|------|
 | `ESPNow()` | The ESP-NOW object (all of them share the one radio) |
-| `active([flag])` | Turns ESP-NOW on or off (`OSError` when no `WLAN` is active); either way the peers and the messages waiting are dropped, as is a soft reset |
+| `active([flag])` | Turns ESP-NOW on or off (`OSError` when no `WLAN` is active); either way the peers and the messages waiting are dropped and the rate is 1 Mbps again, as is a soft reset |
 | `add_peer(mac, [lmk], [channel], [ifidx], [encrypt])`, `mod_peer(...)`, `del_peer(mac)` | The peers: `lmk` a 16-byte key (encrypted when given), `channel` 0 for the current one, `ifidx` 0 the station's interface, 1 the access point's. Broadcasting needs the peer `b'\xff' * 6`, as on MicroPython. Up to 20 peers, 6 encrypted |
 | `get_peer(mac)`, `get_peers()`, `peer_count()` | `(mac, lmk, channel, ifidx, encrypt)`; those of every unicast peer; `(total, encrypted)` |
 | `send(mac, msg, [sync])`, `send(msg)` | `msg` a str or bytes. With `sync` (the default) waits for the peer's acknowledgement and returns whether it came (a broadcast always succeeds); `send(msg)` goes to every unicast peer. `OSError` for a MAC address that isn't a peer |
@@ -3289,7 +3289,9 @@ e.config(rate=41)                         # 250 kbps (42: 500 kbps); after e.act
 `MODE_LR` alone keeps the board off ordinary Wi-Fi. A 200-byte broadcast on the TTGO (240 MHz) takes 5.2-5.9 ms at
 rate 0 (1 Mbps, the default), 3.5-3.8 ms at 11 (6 Mbps), 3.1 ms at 12 (54 Mbps), 7.6 ms at 42 and 12.6 ms at 41.
 The protocol is ESP-IDF's `esp_wifi_set_protocol`, set again after each of esp-radio's `set_config` (which puts its
-own back). Range with LR not measured yet.
+own back). Range with LR not measured yet. The driver keeps a rate until Wi-Fi is deinitialized, so `active()` and a
+soft reset set 1 Mbps again: a test left a TTGO sending at rate 41, which the other TTGO (without `MODE_LR`) never
+heard, while it still heard the other one.
 
 Not there: iterating over an `ESPNow` object (`for mac, msg in e`) and `recvinto()` (the interpreter has neither
 `__iter__` nor `bytearray`), `rxbuf=` (accepted, ignored), and counting dropped messages (`rx_dropped` is 0). A `send(..., sync=False)` followed at once by a synchronous one can report the first one's
@@ -3314,6 +3316,7 @@ model, `d = 10 ** ((RSSI at 1 m - RSSI) / (10 * n))`, on the RSSI of both direct
 | hold `L` | Calibrate: hold the boards 1 m apart for 3 s; saved in `vibe.cfg` (a level outside -80..-20 dBm, or fewer than 5 pings, isn't saved) |
 | `R` | BOOP: the friend's screen flashes pink with your name |
 | hold `R` | The environment: the path loss exponent `n`, 2.0 OPEN AIR, 2.7 INDOOR, 3.5 THRU WALLS |
+| hold `L` and `R` | LONG RANGE on/off: Espressif's LR mode, 250 kbps instead of 1 Mbps (`LR` in the title bar); the friend switches too, a board without a display follows it. Both boards always listen with `MODE_LR`, so they hear each other at either rate; saved in `vibe.cfg` |
 
 On a board without a display it runs headless: the LED blinks faster the closer the friend is, BOOT boops (hold:
 calibrate), and a status line goes to the serial port every 2 s. Measured on the TTGO at 240 MHz: a radar frame takes

@@ -18,8 +18,11 @@
 # TTGO T-Display:
 #   LEFT  (GPIO0):  next screen: RADAR -> SCOPE -> STATS   (hold: calibrate at 1 m)
 #   RIGHT (GPIO35): BOOP your friend (their screen flashes) (hold: environment)
+#   hold both:      LONG RANGE on/off (Espressif's LR mode, 250 kbps instead
+#                   of 1 Mbps: further, slower); the friend switches too
 # Other boards (no display): the LED blinks faster the closer the friend is,
-# BOOT boops (hold: calibrate at 1 m), status lines go to the serial port.
+# BOOT boops (hold: calibrate at 1 m), status lines go to the serial port;
+# they follow the friend's LONG RANGE switch.
 #
 # What it teaches: RSSI is noisy (smoothing), it's not the same both ways
 # (antennas, orientation: see STATS), a MAC-level ACK tells link quality and
@@ -60,6 +63,7 @@ GHOST_MS = 3000              # nothing heard for this long: ghosted
 SENSITIVITY = -90            # dBm: about the weakest packet ESP-NOW still gets
 HISTORY = 115                # RSSI samples kept for the scope (2 px each)
 CFG = 'vibe.cfg'
+LR_RATE = 41                 # ESP-NOW rate in long range: 250 kbps (42: 500 kbps)
 
 # Path loss exponent presets: (name, n)
 ENVS = [('OPEN AIR', 2.0), ('INDOOR', 2.7), ('THRU WALLS', 3.5)]
@@ -73,9 +77,10 @@ ADJ = ['NEON', 'CHILL', 'COSMIC', 'SNEAKY', 'TURBO', 'PIXEL', 'LOFI', 'GLITCHY',
 ANIMAL = ['FOX', 'OTTER', 'AXOLOTL', 'CAPYBARA', 'GECKO', 'PANDA', 'RACCOON', 'CORGI',
           'FROG', 'LYNX', 'SHIBA', 'MOTH', 'KOI', 'YAK', 'NARWHAL', 'CRAB']
 
-# The calibration and environment survive a reset
+# The calibration, environment and long range survive a reset
 rssi_1m = -45
 env = 1
+lr = False
 try:
     f = open(CFG)
     parts = f.read().split()
@@ -83,6 +88,7 @@ try:
     if -80 <= int(parts[0]) <= -20:
         rssi_1m = int(parts[0])
     env = int(parts[1]) % len(ENVS)
+    lr = len(parts) > 2 and parts[2] == '1'
 except (OSError, ValueError, IndexError):
     pass
 
@@ -96,6 +102,27 @@ e = espnow.ESPNow()
 e.active(True)
 BROADCAST = b'\xff' * 6
 e.add_peer(BROADCAST)
+
+# Long range: with MODE_LR next to b/g/n a board hears both LR and normal
+# frames, so switching is just the rate it sends at (a firmware from before
+# config(protocol=) and config(rate=) has no long range)
+try:
+    sta.config(protocol=network.MODE_11B | network.MODE_11G | network.MODE_11N | network.MODE_LR)
+    LR_OK = True
+except Exception:
+    LR_OK = False
+lr = lr and LR_OK
+
+
+def set_lr(on):
+    global lr
+    e.config(rate=LR_RATE if on else 0)
+    lr = on
+
+
+# Every time: a rate another script left behind would make us inaudible
+if LR_OK:
+    set_lr(lr)
 HELLO = b'VRH' + me.encode()
 BOOP = b'VRB' + me.encode()
 
@@ -135,6 +162,7 @@ boop_shown = False
 cal_until = 0            # calibrating until then (0: not)
 cal_sum = 0
 cal_n = 0
+combo_until = now        # both buttons held: ignore the second long press
 led = False
 next_blink = now
 
@@ -166,7 +194,7 @@ if not HEADLESS:
 
 def save_cfg():
     f = open(CFG, 'w')
-    f.write('%d %d' % (rssi_1m, env))
+    f.write('%d %d %d' % (rssi_1m, env, 1 if lr else 0))
     f.close()
 
 
@@ -287,7 +315,7 @@ def draw_stats():
         ack_pct, len(acks), ack_min // 1000, ack_min // 100 % 10,
         ack_us // 1000, ack_us // 100 % 10, ack_max // 1000, ack_max // 100 % 10), WHITE)
     y += 11
-    display.text(2, y, 'PKTS tx %d  rx %d  ch %d' % (tx, rx, CHANNEL), WHITE)
+    display.text(2, y, 'PKTS tx %d  rx %d  ch %d  %s' % (tx, rx, CHANNEL, 'LR 250 kbps' if lr else '1 Mbps'), WHITE)
     y += 13
     n = ENVS[env][1]
     display.text(2, y, 'MODEL %d dBm @ 1 m, n=%.1f %s' % (rssi_1m, n, ENVS[env][0]), display.YELLOW)
@@ -303,7 +331,10 @@ def draw_frame():
     display.font(2)
     display.text(4, 2, 'VIBE RADAR', PINK)
     display.font(1)
-    display.text(96, 5, ['radar', 'scope', 'stats'][screen], WHITE)
+    name = ['radar', 'scope', 'stats'][screen]
+    display.text(96, 5, name, WHITE)
+    if lr:
+        display.text(102 + display.text_width(name), 5, 'LR', display.ORANGE)
     display.text(240 - display.text_width(me) - 4, 5, me, display.CYAN)
     display.text(2, 126, 'L: screen  hold: calibrate', DIM)
     display.text(150, 126, 'R: boop  hold: env', DIM)
@@ -349,6 +380,12 @@ while True:
         if kind == 80 and len(msg) >= 5 and msg[4] != 0:       # 'P' ping: what it hears us at
             theirs = msg[4] - 256 if msg[4] > 127 else msg[4]
             theirs_at = now
+        if kind == 77 and len(msg) >= 4 and LR_OK and (msg[3] == 1) != lr:   # 'M' mode
+            set_lr(msg[3] == 1)
+            save_cfg()
+            toast = 'friend: LONG RANGE ' + ('on' if lr else 'off')
+            toast_until = time.ticks_add(now, 2500)
+            dirty = True
         if kind == 66:
             booped_by = msg[3:].decode()
             boop_until = time.ticks_add(now, 1500)
@@ -429,6 +466,27 @@ while True:
         else:
             screen = (screen + 1) % 3
             dirty = True
+    if ev == buttons.LEFT_LONG or ev == buttons.RIGHT_LONG:
+        other = buttons.RIGHT if ev == buttons.LEFT_LONG else buttons.LEFT
+        if time.ticks_diff(combo_until, now) > 0:
+            ev = buttons.NONE                                  # the combo's other button
+        elif not HEADLESS and buttons.pressed(other):
+            # Both held: LONG RANGE on/off, the friend first (it hears us
+            # either way), so both send at the same rate
+            ev = buttons.NONE
+            combo_until = time.ticks_add(now, 2000)
+            if not LR_OK:
+                toast = 'no long range: reflash'
+            else:
+                told = peer is None or e.send(peer, b'VRM' + bytes([0 if lr else 1]))
+                tx += 1
+                set_lr(not lr)
+                save_cfg()
+                toast = 'LONG RANGE ' + ('on: 250 kbps' if lr else 'off: 1 Mbps')
+                if not told:
+                    toast += ' (friend missed it)'
+            toast_until = time.ticks_add(now, 2500)
+            dirty = True
     if ev == buttons.LEFT_LONG:
         cal_until = time.ticks_add(now, 3000)
         cal_sum = 0
@@ -472,9 +530,9 @@ while True:
                 print('%s: %s' % (me, 'searching...' if peer is None else 'ghosted by ' + peer_name))
             else:
                 d = distance(rssi)
-                print('%s <-> %s  %d/%s dBm  ~%.1f m  %s  ack %d%% %d us' % (
+                print('%s <-> %s  %d/%s dBm  ~%.1f m  %s  ack %d%% %d us%s' % (
                     me, peer_name, int(mine), '--' if theirs is None else '%d' % theirs,
-                    d, VIBES[vibe_index(d)][1], ack_pct, ack_us))
+                    d, VIBES[vibe_index(d)][1], ack_pct, ack_us, '  LR' if lr else ''))
         if booped_by:
             print('BOOPED by', booped_by)
             booped_by = ''

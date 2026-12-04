@@ -1123,10 +1123,13 @@ impl<'d> Board<'d> {
         }
         self.events.reset();
         self.events.on = false;
-        // ESP-NOW is turned off, as MicroPython's soft reset deinitializes it
-        #[cfg(feature = "espnow")]
+        // ESP-NOW is turned off (and its rate reset), as MicroPython's soft
+        // reset deinitializes it; the station's protocol is the default again
+        #[cfg(feature = "wifi")]
         if let Some(wifi) = self.station.as_mut() {
+            #[cfg(feature = "espnow")]
             let _ = wifi.espnow_set_active(false);
+            wifi.reset_protocol();
         }
     }
 

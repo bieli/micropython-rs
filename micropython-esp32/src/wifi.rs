@@ -619,6 +619,15 @@ impl Wifi {
         self.apply_protocol()
     }
 
+    /// After a soft reset: the driver's default protocol again (the next
+    /// script starts as after a boot; a station stays connected).
+    pub fn reset_protocol(&mut self) {
+        if self.protocol.take().is_some() && self.started && self.sta_active {
+            // SAFETY: the driver is started in a mode with the station
+            let _ = unsafe { esp_wifi_set_protocol(WIFI_IF_STA, DEFAULT_PROTOCOL) };
+        }
+    }
+
     /// Hands the driver the protocol a script set, when the station is on.
     fn apply_protocol(&mut self) -> Result<(), Error> {
         let Some(bits) = self.protocol else {
