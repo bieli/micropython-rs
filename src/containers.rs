@@ -29,6 +29,48 @@ const SLOT: usize = 9;
 /// Nesting depth up to which containers are printed (deeper: `[...]`).
 const MAX_RENDER_DEPTH: usize = 8;
 
+/// Dicts this big (entries) get a hash index; smaller ones are searched in
+/// turn (faster for a few keys, and no memory for an index).
+const INDEX_FROM: usize = 32;
+/// Hash indexes kept at once (the most recently made ones).
+pub(super) const DICT_INDEXES: usize = 4;
+
+/// A dict's hash index (see "dicts" below).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct DictIndex {
+    dict: Option<ObjRef>,
+    /// A `Bytes` object: a power of two of u32 entries
+    table: ObjRef,
+    /// Pairs `0..indexed` are in the table
+    indexed: u32,
+}
+
+impl DictIndex {
+    pub(super) const NONE: DictIndex = DictIndex {
+        dict: None,
+        table: ObjRef::from_index(0),
+        indexed: 0,
+    };
+
+    pub(super) fn is_some(&self) -> bool {
+        self.dict.is_some()
+    }
+}
+
+/// FNV-1a: strings and bytes as dict keys.
+fn fnv1a(data: &[u8]) -> u32 {
+    data.iter().fold(0x811C_9DC5, |h: u32, &b| {
+        (h ^ b as u32).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// A 64-bit value to 32 well-mixed bits (splitmix64's finalizer).
+fn mix(x: u64) -> u32 {
+    let x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (x ^ (x >> 31)) as u32
+}
+
 const T_NONE: u8 = 0;
 const T_FALSE: u8 = 1;
 const T_TRUE: u8 = 2;
@@ -400,10 +442,15 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         // element ran a collection for every `append` near a full heap.
         let slot = Self::slot_size(self.heap.kind(r));
         let needed = HEADER + need * slot;
+        // The dicts' hash indexes are only shortcuts: their memory goes first
+        if self.heap.realloc_room(r) < needed && self.drop_dict_indexes() {
+            self.collect();
+        }
         let room = self.heap.realloc_room(r);
         if room < needed {
             return Err(Error::OutOfMemory);
         }
+        // (`realloc` gives anything up to `realloc_room`)
         let size = needed + (room - needed) / 4 * 3 / slot * slot;
         if self.heap.realloc(r, size) {
             Ok(())
@@ -478,6 +525,19 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     }
 
     // ---- dicts -------------------------------------------------------
+    //
+    // A dict is its pairs in insertion order. A dict of `INDEX_FROM` entries
+    // or more gets a hash index when a key is set: an open-addressing table
+    // (a `Bytes` object of u32s, pair number + 1, 0 for empty) that the
+    // interpreter keeps for up to `DICT_INDEXES` dicts. It's a shortcut
+    // only: a match is checked with `==`, and without an index (none built,
+    // no room for one) keys are searched in turn. Keys are only appended, so
+    // an index covers the first `indexed` pairs and catches up later;
+    // `dict_remove` (which moves pairs) and `clear` drop it. A collection
+    // keeps the index of a dict it keeps (and drops one of a dict it frees,
+    // whose handle may be reused); an allocation that fails even after a
+    // collection drops them all and collects again, so an index never
+    // causes a `MemoryError`. Making one never collects.
 
     fn check_hashable(&self, key: Value<'a>) -> Result<(), Error> {
         match self.obj_kind(key) {
@@ -493,7 +553,160 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// Index of the pair with `key`.
     pub(super) fn dict_find(&self, r: ObjRef, key: Value<'a>) -> Result<Option<usize>, Error> {
         self.check_hashable(key)?;
-        Ok((0..self.count(r)).find(|&i| self.equal(self.slot(r, 2 * i), key)))
+        let n = self.count(r);
+        let Some(index) = self.dict_index_of(r) else {
+            return Ok((0..n).find(|&i| self.equal(self.slot(r, 2 * i), key)));
+        };
+        let hash = self.key_hash(key, 0);
+        let found = self.probe(index, hash, |i| self.equal(self.slot(r, 2 * i), key));
+        // Pairs added since the index was brought up to date
+        Ok(found.or_else(|| {
+            (index.indexed as usize..n).find(|&i| self.equal(self.slot(r, 2 * i), key))
+        }))
+    }
+
+    /// The index of dict `r`, if it has one that's still right.
+    fn dict_index_of(&self, r: ObjRef) -> Option<DictIndex> {
+        self.dict_index
+            .iter()
+            .find(|e| e.dict == Some(r))
+            .filter(|e| e.indexed as usize <= self.count(r))
+            .copied()
+    }
+
+    /// Looks `hash` up in `index`: the first pair `matches` accepts.
+    fn probe(&self, index: DictIndex, hash: u32, matches: impl Fn(usize) -> bool) -> Option<usize> {
+        let table = self.heap.bytes(index.table);
+        let mask = table.len() / 4 - 1;
+        let mut at = hash as usize & mask;
+        loop {
+            let e = &table[at * 4..at * 4 + 4];
+            let entry = u32::from_le_bytes([e[0], e[1], e[2], e[3]]) as usize;
+            if entry == 0 {
+                return None;
+            }
+            if matches(entry - 1) {
+                return Some(entry - 1);
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    /// A hash of a dict key that agrees with `==`: strings and bytes by
+    /// their content, numbers by their value (`1`, `1.0` and `True` alike),
+    /// tuples by their items; other objects by their kind (`==` checks them).
+    fn key_hash(&self, key: Value<'a>, depth: usize) -> u32 {
+        if let Some(s) = self.str_of(key) {
+            return fnv1a(s.as_bytes());
+        }
+        if let Some(b) = self.bytes_of(key) {
+            return fnv1a(b);
+        }
+        let number = match key {
+            Value::Float(f) => Some(f),
+            _ => key.as_int().map(|n| n as crate::Float),
+        };
+        if let Some(x) = number {
+            // Through the float type, as `==` compares an int with a float
+            // (a whole number hashes as that integer; `as` saturates)
+            let whole = x as i64;
+            // (a u32 with `float32`: the cast does something there)
+            #[allow(clippy::unnecessary_cast)]
+            let float_bits = x.to_bits() as u64;
+            let bits = if whole as crate::Float == x {
+                whole as u64
+            } else {
+                float_bits ^ 0x9E37_79B9_7F4A_7C15
+            };
+            return mix(bits);
+        }
+        match key {
+            Value::None => 0x6E6F_6E65,
+            Value::Obj(r) if self.heap.kind(r) == Kind::Tuple && depth < MAX_RENDER_DEPTH => {
+                (0..self.count(r)).fold(0x7475_706C, |h, i| {
+                    mix((h as u64) << 32 | self.key_hash(self.slot(r, i), depth + 1) as u64)
+                })
+            }
+            Value::Obj(r) => self.heap.kind(r) as u32,
+            _ => 1,
+        }
+    }
+
+    /// Brings dict `r`'s index up to date, or makes one (when there's room:
+    /// never by collecting).
+    fn dict_index_update(&mut self, r: ObjRef) {
+        let n = self.count(r);
+        if n < INDEX_FROM {
+            return;
+        }
+        if let Some(k) = self.dict_index.iter().position(|e| e.dict == Some(r)) {
+            let index = self.dict_index[k];
+            let slots = self.heap.bytes(index.table).len() / 4;
+            if index.indexed as usize <= n && 2 * n <= slots {
+                for i in index.indexed as usize..n {
+                    self.index_insert(index, i);
+                }
+                self.dict_index[k].indexed = n as u32;
+                return;
+            }
+            // Too full (or out of date): a bigger one
+            self.dict_index[k] = DictIndex::NONE;
+        }
+        // At most half full (8-16 bytes an entry); twice as big when it is
+        let slots = (2 * n).next_power_of_two();
+        let Some(table) = self.heap.alloc(Kind::Bytes, 4 * slots) else {
+            return; // no room: keys are searched in turn
+        };
+        let index = DictIndex {
+            dict: Some(r),
+            table,
+            indexed: n as u32,
+        };
+        for i in 0..n {
+            self.index_insert(index, i);
+        }
+        // A free place, or the oldest index's (they're made in list order)
+        let k = match self.dict_index.iter().position(|e| e.dict.is_none()) {
+            Some(k) => k,
+            None => {
+                self.dict_index.copy_within(1.., 0);
+                DICT_INDEXES - 1
+            }
+        };
+        self.dict_index[k] = index;
+    }
+
+    /// Adds pair `i` of the index's dict to the index.
+    fn index_insert(&mut self, index: DictIndex, i: usize) {
+        let Some(r) = index.dict else { return };
+        let hash = self.key_hash(self.slot(r, 2 * i), 0);
+        let table = self.heap.bytes_mut(index.table);
+        let mask = table.len() / 4 - 1;
+        let mut at = hash as usize & mask;
+        while table[at * 4..at * 4 + 4] != [0; 4] {
+            at = (at + 1) & mask;
+        }
+        table[at * 4..at * 4 + 4].copy_from_slice(&(i as u32 + 1).to_le_bytes());
+    }
+
+    /// During a collection, after marking: marks the indexes of the dicts
+    /// that stay, forgets the others.
+    pub(super) fn keep_dict_indexes(&mut self) {
+        for k in 0..DICT_INDEXES {
+            match self.dict_index[k].dict {
+                Some(d) if self.heap.is_marked(d) => {
+                    self.heap.mark(self.dict_index[k].table);
+                }
+                _ => self.dict_index[k] = DictIndex::NONE,
+            }
+        }
+    }
+
+    /// Forgets dict `r`'s index (its pairs moved).
+    fn dict_index_drop(&mut self, r: ObjRef) {
+        for e in self.dict_index.iter_mut().filter(|e| e.dict == Some(r)) {
+            *e = DictIndex::NONE;
+        }
     }
 
     /// `d[key] = v`; `r`, `key` and `v` must be rooted.
@@ -503,6 +716,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         key: Value<'a>,
         v: Value<'a>,
     ) -> Result<(), Error> {
+        self.dict_index_update(r);
         let found = self.dict_find(r, key)?;
         let base = self.sp;
         let result = (|| {
@@ -529,12 +743,19 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// The value for a string key of a dict (namespaces: modules, classes,
     /// closures), or `None`.
     pub(super) fn dict_get_str(&self, dict: ObjRef, name: &str) -> Option<Value<'a>> {
-        (0..self.count(dict))
-            .find(|&i| self.str_of(self.slot(dict, 2 * i)) == Some(name))
-            .map(|i| self.slot(dict, 2 * i + 1))
+        let is_name = |i: usize| self.str_of(self.slot(dict, 2 * i)) == Some(name);
+        let n = self.count(dict);
+        let found = match self.dict_index_of(dict) {
+            Some(index) => self
+                .probe(index, fnv1a(name.as_bytes()), is_name)
+                .or_else(|| (index.indexed as usize..n).find(|&i| is_name(i))),
+            None => (0..n).find(|&i| is_name(i)),
+        };
+        found.map(|i| self.slot(dict, 2 * i + 1))
     }
 
     pub(super) fn dict_remove(&mut self, r: ObjRef, i: usize) {
+        self.dict_index_drop(r);
         let n = self.count(r);
         let from = HEADER + (i + 1) * 2 * SLOT;
         let to = HEADER + n * 2 * SLOT;
@@ -1192,6 +1413,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Ok(Value::None)
             }
             ("clear", []) => {
+                self.dict_index_drop(r);
                 self.set_count(r, 0);
                 Ok(Value::None)
             }

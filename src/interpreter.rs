@@ -338,6 +338,8 @@ pub struct Interpreter<'a, O: Output, H: HardwareBridge = NoHardware> {
     handling: Value<'a>,
     /// Files for `open()` and the `os` module (see `with_files`).
     files: Option<&'a RefCell<dyn FileSystem + 'a>>,
+    /// Hash indexes of the biggest dicts in use (see `containers::DictIndex`).
+    dict_index: [containers::DictIndex; containers::DICT_INDEXES],
     /// The class and `self` of the running method, for `super()`.
     method_class: Value<'a>,
     method_self: Value<'a>,
@@ -447,6 +449,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             exc: Value::None,
             handling: Value::None,
             files: None,
+            dict_index: [containers::DictIndex::NONE; containers::DICT_INDEXES],
             method_class: Value::None,
             method_self: Value::None,
             closure_env: Value::None,
@@ -5578,6 +5581,9 @@ print(outer(), count)
             case!("closures", medium),
             case!("comprehensions"),
             case!("containers"),
+            // (the minimal and medium levels' tables are too small for it; the
+            // index at every level: test_dict_index_with_small_heaps)
+            case!("dicts_big", cfg!(feature = "stdlib")),
             case!("exceptions"),
             case!("files", cfg!(feature = "files")),
             // (CPython's floats are double precision)
@@ -6437,6 +6443,57 @@ print(outer(), count)
         );
         vm.eval(&src).unwrap();
         assert_eq!(out.as_str(), "([1, 2], 't') ([1, 2], 't') 15\n");
+    }
+
+    /// Big dicts' hash indexes with collections all the time (small heaps):
+    /// the same answers as CPython (`tests/cpython/dicts_big.py`).
+    #[test]
+    fn test_dict_index_with_small_heaps() {
+        let src = include_str!("../tests/cpython/dicts_big.py");
+        let expected = include_str!("../tests/cpython/dicts_big.out");
+        // (42 KB is the least the script runs in, with indexes or without:
+        // they give their memory back before a `MemoryError`)
+        for kb in [42, 48, 64, 128] {
+            let mut out = std::string::String::new();
+            struct Text<'s>(&'s mut std::string::String);
+            impl Output for Text<'_> {
+                fn write_str(&mut self, s: &str) {
+                    self.0.push_str(s);
+                }
+            }
+            let mut sink = Text(&mut out);
+            let mut heap = std::vec![0u8; kb * 1024];
+            let mut table = std::vec![crate::heap::HeapEntry::FREE; 2048];
+            let mut vm = Interpreter::new(&mut sink)
+                .with_heap(&mut heap)
+                .with_heap_table(&mut table);
+            let result = vm.eval(src);
+            assert_eq!(result, Ok(()), "{kb} KB");
+            assert_eq!(out, expected, "{kb} KB");
+        }
+    }
+
+    /// A big dict's index finds numbers by value, as `==` does: `5.0` and
+    /// `True` are the keys `5` and `1` (in every float precision).
+    #[test]
+    #[cfg(feature = "float")]
+    fn test_dict_index_number_keys() {
+        let mut out = MockOut::new();
+        let mut heap = [0u8; 16384];
+        let mut vm = Interpreter::new(&mut out).with_heap(&mut heap);
+        vm.eval(
+            "d = {i: i * 10 for i in range(100)}\n\
+             d[2.5] = 'half'\n\
+             d[-0.0] = 'zero'\n\
+             print(d[5.0], d[True], d[False], d[2.5], 3.5 in d, len(d))\n\
+             d[7.0] = 'seven'\n\
+             print(d[7], len(d), 100.0 in d, 99.0 in d)",
+        )
+        .unwrap();
+        assert_eq!(
+            out.as_str(),
+            "50 10 zero half False 101\nseven 101 False True\n"
+        );
     }
 
     /// `EOFError` (`input()` at the end of its input, `Error::EndOfFile`)

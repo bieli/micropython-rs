@@ -78,8 +78,7 @@ release. On top of the boards' interpreter a script gets:
 | files | `open()`, `os` and `import` of `.py` modules work on a folder: the current one, or `--root DIR` (`--ram`: a board's file system in RAM, gone at the end). With the boards' names (1-40 of `A-Z a-z 0-9 . _ -`), so a script sees the folder's files, not its subfolders, and can't reach outside it (`../x`, `sub/x`: `OSError` 22). Writing works as in CPython: `open(name, 'w')` empties the file and each `write()` reaches it at once; a file never closed is still saved. No 32 KB limit; `os.statvfs()` reports 1 GB free, not the disk's |
 
 Still the boards' design underneath: at most 65 535 objects alive (object references are 16-bit: 70 000 strings in
-a list are a `MemoryError`) and 255 functions; dicts search their keys in turn (a 20 000-entry dict takes 1.7 s to
-build, 200 000 entries 168 s); no subfolders. [ROADMAP](ROADMAP.md) phase 8 lists what's next.
+a list are a `MemoryError`) and 255 functions; no subfolders. [ROADMAP](ROADMAP.md) phase 8 lists what's next.
 
 
 ## Supported Python subset
@@ -475,8 +474,15 @@ x, y = y, x
 ```
 
 * Lists, tuples, dicts and ranges are objects on the heap (see Memory below). `b = a` shares the list, as in Python:
-  `b.append(1)` changes `a` too. A list grows as needed; a dict keeps insertion order and finds keys by comparing
-  them one by one (fine for the small dicts of a microcontroller).
+  `b.append(1)` changes `a` too. A list grows as needed; a dict keeps insertion order. A dict of up to 31 entries
+  finds a key by comparing them one by one (fastest for the small dicts of a microcontroller, and nothing extra in
+  memory); a bigger one gets a **hash index** when a key is set, kept for the 4 most recently indexed dicts. The
+  index (8-16 bytes an entry, a `bytes` object on the heap) is only a shortcut: a match is checked with `==`, so
+  `d[5.0]` finds the key `5` and `d[True]` the key `1`; without an index (no room for one) keys are compared one by
+  one. It's never made by collecting, and an allocation that fails even after a collection frees every index and
+  collects again, so an index can't cause a `MemoryError`. On a PC (release build), 200 000 int keys take 0.10 s
+  to build (168 s before), 50 000 string keys set and read 0.15 s (37 s); on the ESP32 it adds 3 KB of code and
+  48 bytes of RAM.
 * Dict keys can be numbers, strings, bytes, `None`, bools and tuples of those; a list or dict as a key raises
   `Error::TypeError`, a missing key `Error::KeyError`.
 * Differences from CPython, to stay small: `d.keys()`, `d.values()`, `d.items()`, `enumerate()`, `zip()` and

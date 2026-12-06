@@ -381,6 +381,11 @@ impl<'a> Heap<'a> {
         self.defer_scan = 0;
     }
 
+    /// Whether `mark` reached the object in this collection.
+    pub fn is_marked(&self, r: ObjRef) -> bool {
+        self.entries()[r.0 as usize].marked
+    }
+
     /// Marks an object as reachable; `true` if it wasn't marked yet.
     pub fn mark(&mut self, r: ObjRef) -> bool {
         let e = &mut self.entries_mut()[r.0 as usize];

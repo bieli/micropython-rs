@@ -226,6 +226,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         match (module, name, args) {
             ("os", _, _) => self.os_call(name, args),
             ("gc", "collect", _) => {
+                // Everything that can go: the dicts' hash indexes too
+                self.drop_dict_indexes();
                 self.collect();
                 Ok(Value::None)
             }

@@ -42,7 +42,22 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             return Ok(r);
         }
         self.collect();
+        if let Some(r) = self.heap.alloc(kind, len) {
+            return Ok(r);
+        }
+        // The dicts' hash indexes are only shortcuts: their memory goes first
+        if self.drop_dict_indexes() {
+            self.collect();
+        }
         self.heap.alloc(kind, len).ok_or(Error::OutOfMemory)
+    }
+
+    /// Forgets every dict's hash index (the next collection frees them);
+    /// whether there was one.
+    pub(super) fn drop_dict_indexes(&mut self) -> bool {
+        let any = self.dict_index.iter().any(|e| e.is_some());
+        self.dict_index = [super::containers::DictIndex::NONE; super::containers::DICT_INDEXES];
+        any
     }
 
     /// Mark and sweep: roots are the variables and the value stack; objects
@@ -90,6 +105,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             n = 1;
             self.trace(&mut work, &mut n);
         }
+        // A dict's hash index lives as long as the dict (an index of a dict
+        // that's gone goes too: its handle may be given to another object)
+        self.keep_dict_indexes();
         self.heap.sweep();
         for (i, f) in self.funcs.slots_mut().iter_mut().enumerate() {
             if self.func_marks[i / 128] & (1 << (i % 128)) == 0 {
