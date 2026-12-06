@@ -1,7 +1,8 @@
 //! What a PC gives scripts on top of the interpreter: the native `utime`
 //! under the boards' frozen `time.py` (the OS clock, the local time zone),
 //! `input()`, the output on stdout, the TTGO T-Display's `display` and
-//! `buttons` (`ttgo`, in a window) and `network`'s Wi-Fi scan (`wifi`).
+//! `buttons` (`ttgo`, in a window), its analog inputs simulated (`analog`)
+//! and `network`'s Wi-Fi scan (`wifi`).
 //!
 //! The clock follows MicroPython's unix port (and CPython) rather than the
 //! boards: `time()` is a float counting seconds since 1970-01-01 UTC, and
@@ -17,7 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{Datelike, Local, Offset, TimeZone, Timelike};
 use micropython_rs::{Arg, Error, HardwareBridge, HwFn, Module, Output, Returns};
 
-use crate::ttgo::{Ttgo, BUTTONS_MODULE, DISPLAY_MODULE};
+use crate::analog;
+use crate::ttgo::{self, Ttgo, BUTTONS_MODULE, DISPLAY_MODULE};
 use crate::wifi::{self, ScanError};
 
 /// Set by Ctrl-C (`ctrlc`'s handler, or the REPL's reader): stops the
@@ -90,6 +92,26 @@ const FUNCTIONS: &[HwFn] = &[
         "A line from stdin, without its line ending",
     )
     .returning_values(),
+    HwFn::new(
+        "adc_read",
+        "pin",
+        "Raw 12-bit ADC value (pins 34, 36, 39), simulated",
+    ),
+    HwFn::with_args(
+        "adc_mv",
+        1,
+        2,
+        "pin, [samples]",
+        "Millivolts, averaged (default 16 samples), simulated",
+    ),
+    HwFn::new("adc_vref", "", "ADC reference voltage, mV"),
+    HwFn::with_args(
+        "battery_mv",
+        0,
+        1,
+        "[samples]",
+        "Battery voltage in mV (GPIO34 divider), simulated",
+    ),
     HwFn::new(
         "wifi_scan",
         "",
@@ -268,6 +290,20 @@ impl HardwareBridge for PcBridge {
         FUNCTIONS
     }
 
+    /// The simulated analog inputs (`analog`); reading one opens the window,
+    /// where its signal is set.
+    fn call(&mut self, name: &str, args: &[i64]) -> Result<Option<i64>, Error> {
+        let value = match name {
+            "adc_read" => analog::adc_read(args[0])?,
+            "adc_mv" => analog::adc_mv(args[0], args.get(1).copied().unwrap_or(16))?,
+            "battery_mv" => analog::battery_mv(args.first().copied().unwrap_or(16))?,
+            "adc_vref" => return Ok(Some(analog::adc_vref())),
+            _ => return Err(Error::UnknownIdentifier),
+        };
+        ttgo::show();
+        Ok(Some(value))
+    }
+
     fn modules(&self) -> &[Module] {
         &[UTIME, DISPLAY_MODULE, BUTTONS_MODULE]
     }
@@ -382,12 +418,13 @@ pub fn platform() -> &'static str {
     }
 }
 
-/// The frozen modules: the boards' `time.py` over the `utime` above, and
-/// `network` over `wifi_scan`.
+/// The frozen modules: the boards' `time.py` over the `utime` above,
+/// `network` over `wifi_scan`, `machine` (its `ADC`) over the analog inputs.
 pub const FROZEN: &[(&str, &str)] = &[
     (
         "time",
         include_str!("../../micropython-esp32/modules/time.py"),
     ),
     ("network", include_str!("../modules/network.py")),
+    ("machine", include_str!("../modules/machine.py")),
 ];

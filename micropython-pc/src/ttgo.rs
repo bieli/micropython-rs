@@ -231,6 +231,12 @@ impl Panel {
     }
 }
 
+/// Opens the window (at the first use of the screen, the buttons or an
+/// analog input).
+pub fn show() {
+    panel().show();
+}
+
 /// How `main` opens the window.
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn set_show(show: fn()) {

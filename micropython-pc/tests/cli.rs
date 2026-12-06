@@ -422,3 +422,39 @@ fn network_module_without_a_scan() {
         text(&out.stderr)
     );
 }
+
+#[test]
+fn simulated_analog_inputs() {
+    // The TTGO's inputs at their defaults (`src/analog.rs`): a sine around
+    // 1650 mV on GPIO36, 1200 mV on GPIO39, a 3.95 V battery. No display,
+    // so no window opens (it would hold the inputs' controls)
+    let path = script(
+        "analog",
+        "from machine import ADC, Pin\n\
+         a = ADC(Pin(39))\n\
+         print(1150 < adc_mv(39) < 1250, 1150 < a.read_uv() // 1000 < 1250)\n\
+         print(0 < a.read() < 4095, 0 < a.read_u16() < 65535)\n\
+         print(400 <= adc_mv(36, 4) <= 2900, 3900 < battery_mv() < 4000, adc_vref())\n\
+         try:\n    ADC(Pin(35))\nexcept ValueError:\n    print('ValueError pin 35')\n\
+         try:\n    adc_mv(36, 0)\nexcept ValueError:\n    print('ValueError 0 samples')\n\
+         try:\n    ADC(36, atten=0)\nexcept ValueError as e:\n    print('ValueError', e)\n",
+    );
+    let out = Command::new(BIN)
+        .arg(&path)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(path);
+    assert_eq!(
+        text(&out.stdout),
+        "True True\n\
+         True True\n\
+         True True 1100\n\
+         ValueError pin 35\n\
+         ValueError 0 samples\n\
+         ValueError only ADC.ATTN_11DB (0-3.3 V)\n",
+        "{}",
+        text(&out.stderr)
+    );
+}

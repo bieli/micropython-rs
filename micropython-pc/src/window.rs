@@ -1,6 +1,7 @@
 //! The window (the `gui` feature): the TTGO T-Display's screen, scaled up,
 //! and its two buttons, for scripts that use `display` and `buttons`
-//! (`ttgo`). Click the buttons, or press A or Left (LEFT) and D or Right (RIGHT);
+//! (`ttgo`); beside them, controls for the analog inputs a script reads
+//! (`analog`: a level, a wave, noise; the battery's presets). Click the buttons, or press A or Left (LEFT) and D or Right (RIGHT);
 //! holding one is a long press, as on the board.
 //!
 //! The interpreter runs on its own thread; the window needs the program's
@@ -20,6 +21,7 @@ use eframe::egui::{
     StrokeKind, TextureHandle, TextureOptions, Vec2, ViewportCommand,
 };
 
+use crate::analog::{self, Input, Wave};
 use crate::ttgo::{self, HEIGHT, WIDTH};
 
 /// A script asks for the window.
@@ -38,11 +40,14 @@ const KEY: Color32 = Color32::from_rgb(0x3a, 0x44, 0x52);
 const KEY_DOWN: Color32 = Color32::from_rgb(0xf0, 0x9a, 0x2c);
 const LABEL: Color32 = Color32::from_rgb(0xd8, 0xdd, 0xe3);
 const HINT: Color32 = Color32::from_rgb(0x84, 0x8f, 0x9c);
+const PANEL_BG: Color32 = Color32::from_rgb(0x16, 0x1a, 0x20);
 
 /// Space around the screen and below it for the buttons, in points.
 const MARGIN: f32 = 20.0;
 const BUTTONS: f32 = 64.0;
 const SCALE: f32 = 3.0;
+/// The analog inputs' column, on the right.
+const PANEL: f32 = 290.0;
 /// The longest the window goes without looking for a new picture.
 const LOOK: Duration = Duration::from_millis(250);
 
@@ -95,6 +100,7 @@ pub fn serve(python: &JoinHandle<()>) {
         "mpy-cli",
         options,
         Box::new(|cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
             let ctx = cc.egui_ctx.clone();
             ttgo::set_wake(Box::new(move || ctx.request_repaint()));
             Ok(Box::new(Window::default()))
@@ -139,6 +145,8 @@ struct Window {
     /// Each button's state as last sent to the script.
     held: [bool; 2],
     finished: bool,
+    /// The inputs' column is up (the window grew for it).
+    panel: bool,
 }
 
 impl Window {
@@ -227,8 +235,22 @@ impl eframe::App for Window {
             self.finished = true;
             ctx.send_viewport_cmd(ViewportCommand::Title(format!("{} (finished)", title())));
         }
-        let area = ui.max_rect();
+        let mut area = ui.max_rect();
         ui.painter().rect_filled(area, CornerRadius::ZERO, BOARD);
+
+        // The analog inputs a script has read, in a column on the right
+        let mut inputs = analog::inputs();
+        if !inputs.list().is_empty() {
+            if !self.panel {
+                self.panel = true;
+                let size = area.size() + Vec2::new(PANEL, 0.0);
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            }
+            let column = Rect::from_min_max(Pos2::new(area.right() - PANEL, area.top()), area.max);
+            area.max.x -= PANEL;
+            inputs_panel(ui, column, inputs.list());
+        }
+        drop(inputs);
 
         // The screen: as big as fits, in whole pixels when it can be
         let room = Vec2::new(
@@ -269,4 +291,87 @@ impl eframe::App for Window {
             HINT,
         );
     }
+}
+
+/// The controls of the analog inputs, in `rect`.
+fn inputs_panel(ui: &mut egui::Ui, rect: Rect, inputs: &mut [Input]) {
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, PANEL_BG);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(12.0)));
+    ui.spacing_mut().slider_width = 150.0;
+    egui::ScrollArea::vertical().show(&mut ui, |ui| {
+        ui.label(egui::RichText::new("Analog inputs").strong().size(16.0));
+        ui.label(egui::RichText::new("what the script reads, simulated").color(HINT));
+        for input in inputs {
+            ui.separator();
+            let title = if input.is_battery() {
+                "Battery (GPIO34 halves it)".to_string()
+            } else {
+                format!("GPIO{}", input.pin)
+            };
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(title).strong());
+                if let Some(mv) = input.last_mv {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{mv} mV"))
+                                .color(KEY_DOWN)
+                                .monospace(),
+                        );
+                    });
+                }
+            });
+            let pin = input.pin;
+            egui::ComboBox::from_id_salt(("wave", pin))
+                .selected_text(input.wave.name())
+                .show_ui(ui, |ui| {
+                    for wave in Wave::ALL {
+                        ui.selectable_value(&mut input.wave, wave, wave.name());
+                    }
+                });
+            let max = input.max_level();
+            ui.add(
+                egui::Slider::new(&mut input.level, 0.0..=max)
+                    .integer()
+                    .suffix(" mV")
+                    .text("level"),
+            );
+            if input.wave != Wave::Steady {
+                ui.add(
+                    egui::Slider::new(&mut input.swing, 0.0..=max / 2.0)
+                        .integer()
+                        .suffix(" mV")
+                        .text("swing"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut input.period, 0.1..=60.0)
+                        .logarithmic(true)
+                        .suffix(" s")
+                        .text("period"),
+                );
+            }
+            ui.add(
+                egui::Slider::new(&mut input.noise, 0.0..=200.0)
+                    .integer()
+                    .suffix(" mV")
+                    .text("noise"),
+            );
+            if input.is_battery() {
+                // The voltmeter's thresholds: under 3.0 V no cell (the
+                // charger's 2.6-2.7 V), 3.3-4.2 V empty to full, over 4.25 V charging
+                ui.horizontal_wrapped(|ui| {
+                    for (name, mv) in [
+                        ("USB only", 2650.0),
+                        ("low", 3450.0),
+                        ("full", 4150.0),
+                        ("charging", 4300.0),
+                    ] {
+                        if ui.small_button(name).clicked() {
+                            input.wave = Wave::Steady;
+                            input.level = mv;
+                        }
+                    }
+                });
+            }
+        }
+    });
 }

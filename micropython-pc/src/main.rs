@@ -13,10 +13,12 @@
 //! `KeyboardInterrupt`. `open()`, `os` and `import` work on a folder's files
 //! (`dirfs`), with the boards' names: no subfolders. A PC's limits (the
 //! `host` level: 1000 nested calls; `memory`). The TTGO T-Display's
-//! `display` and `buttons` show in a window (`ttgo`, `window`), and
+//! `display` and `buttons` show in a window (`ttgo`, `window`), with
+//! controls for its simulated analog inputs (`analog`), and
 //! `network`'s scan uses the PC's Wi-Fi card (`wifi`), so the board's apps
 //! run unchanged.
 
+mod analog;
 mod bridge;
 mod dirfs;
 mod memory;

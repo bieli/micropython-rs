@@ -77,12 +77,15 @@ release. On top of the boards' interpreter a script gets:
 | limits | The `host` [feature level](#feature-levels): 1000 nested calls as CPython's recursion limit (deeper: `RecursionError`, never a crash: the interpreter runs on a 256 MB stack with a stack floor), 8192 variables, a 64 MB heap (`--heap MB`). `hello.py` starts in under 10 ms with 7 MB of RAM; untouched heap and stack cost nothing |
 | files | `open()`, `os` and `import` of `.py` modules work on a folder: the current one, or `--root DIR` (`--ram`: a board's file system in RAM, gone at the end). With the boards' names (1-40 of `A-Z a-z 0-9 . _ -`), so a script sees the folder's files, not its subfolders, and can't reach outside it (`../x`, `sub/x`: `OSError` 22). Writing works as in CPython: `open(name, 'w')` empties the file and each `write()` reaches it at once; a file never closed is still saved. No 32 KB limit; `os.statvfs()` reports 1 GB free, not the disk's |
 | `display`, `buttons` | The TTGO T-Display's modules, the same calls and constants: its 240x135 screen in a window, scaled up (whole pixels when it fits), drawn with the board's embedded-graphics fonts and shapes; its LEFT and RIGHT buttons under it, clicked or pressed as keys (A or Left, D or Right), held for `LONG_MS` for a long press, both at once as on the board. The window opens at the first call; closing it ends `mpy-cli`; a script that ends leaves its picture up until then (the title says *finished*; the exit status is the script's). Without a display (SSH, CI) the script goes on unseen and `buttons.wait()` waits for Ctrl-C |
+| analog inputs | The TTGO's, simulated: `adc_read(pin)`, `adc_mv(pin, [samples])`, `adc_vref()`, `battery_mv([samples])` and `machine.ADC` (`read()`, `read_u16()`, `read_uv()`) on GPIO36, GPIO39 and GPIO34 (the battery through the board's divider, halved), through the ESP32's 12-bit ADC as the firmware converts it (raw 0 below 142 mV, 4095 from 3.44 V). Reading one opens the window with a control for each input read: a level, a steady, sine, triangle, square or random wave (swing, period), noise; the battery's presets (USB only, low, full, charging). Defaults: a 4 s sine around 1.65 V on GPIO36, 1.2 V on GPIO39, a 3.95 V battery. `machine.Pin` only names a pin: a PC has no GPIO |
 | `network` | `WLAN(STA_IF)`: `active()` and `scan()` with the PC's Wi-Fi card, the boards' `(ssid, bssid, channel, RSSI, security, hidden)` tuples. Linux: NetworkManager (`nmcli`, a fresh scan, about 2 s); Windows: `netsh wlan` (the last scan Windows made; Windows 11 asks for the location permission); macOS: `system_profiler` (no BSSIDs; the names need the location permission). Signal percentages become dBm the way each system made them. No `connect()` or access point: the PC's own network connects it |
 
-So the TTGO's apps run on a PC unchanged, the Wi-Fi scanner on the laptop's Wi-Fi card for one:
+So the TTGO's apps run on a PC unchanged, the Wi-Fi scanner on the laptop's Wi-Fi card for one, the voltmeter on
+inputs set in the window:
 
 ```bash
 mpy-cli micropython-esp32/scripts/wifi_scanner.py     # or: make run FILE=micropython-esp32/scripts/wifi_scanner.py
+mpy-cli micropython-esp32/scripts/voltmeter.py
 ```
 
 The window is [egui](https://github.com/emilk/egui) (the `gui` feature, on by default; OpenGL, X11 and Wayland
@@ -2831,7 +2834,7 @@ terminal against it on a PC without a board.
 | [`scripts/tft_clock.py`](micropython-esp32/scripts/tft_clock.py) | An uptime clock drawn with `text()` (TTGO only) |
 | [`scripts/display_demo.py`](micropython-esp32/scripts/display_demo.py) | `import display`: lines, rectangles, circles, triangles, pixels and text, with timings (TTGO only) |
 | [`scripts/calculator.py`](micropython-esp32/scripts/calculator.py) | A two-button calculator app: a keypad on the screen, `buttons` events, `global` state (TTGO only) |
-| [`scripts/voltmeter.py`](micropython-esp32/scripts/voltmeter.py) | A voltmeter: calibrated mV readout, min/max/average, sweeping graph, battery gauge (TTGO only) |
+| [`scripts/voltmeter.py`](micropython-esp32/scripts/voltmeter.py) | A voltmeter: calibrated mV readout, min/max/average, sweeping graph, battery gauge (TTGO only; on a PC: `mpy-cli micropython-esp32/scripts/voltmeter.py`, its inputs set in the window) |
 
 ### Calculator app (TTGO T-Display)
 
