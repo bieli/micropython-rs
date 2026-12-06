@@ -35,9 +35,9 @@ const STACK_MARGIN: usize = 1 << 20;
 /// An address near the top of the interpreter thread's stack.
 static STACK_TOP: AtomicUsize = AtomicUsize::new(0);
 
-/// Runs `f` on a thread with a stack the `host` level's 1000 nested calls
-/// fit on; its result, or exit status 101 if it panicked.
-pub fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+/// Starts `f` on a thread with a stack the `host` level's 1000 nested calls
+/// fit on (the program's first thread stays free for the window).
+pub fn on_big_stack(f: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("python".into())
         .stack_size(STACK_BYTES)
@@ -47,8 +47,6 @@ pub fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -
             f()
         })
         .expect("a thread for the interpreter")
-        .join()
-        .unwrap_or_else(|_| std::process::exit(101))
 }
 
 /// The lowest stack address scripts may reach (`set_stack_floor`), on the

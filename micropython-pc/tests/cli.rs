@@ -394,3 +394,31 @@ fn big_heap_and_quick_memory_error() {
         .unwrap();
     assert_eq!(bad.status.code(), Some(2));
 }
+
+#[test]
+fn network_module_without_a_scan() {
+    // The scan itself needs a Wi-Fi card (tried by hand: src/wifi.rs); the
+    // rest is the boards' API
+    let out = run(
+        "network",
+        "import network\n\
+         w = network.WLAN(network.STA_IF)\n\
+         print(w.active(), network.AUTH_WPA2_PSK, w.SEC_WPA3)\n\
+         try:\n    w.scan()\nexcept OSError as e:\n    print('OSError', e)\n\
+         print(w.active(True), w.active())\n\
+         try:\n    network.WLAN(network.AP_IF)\nexcept ValueError as e:\n    print('ValueError', e)\n\
+         print(callable(w.scan))\n",
+        &[],
+        "",
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "False 3 6\n\
+         OSError Wi-Fi is off: call active(True) first\n\
+         True True\n\
+         ValueError a PC has only the station (network.STA_IF)\n\
+         True\n",
+        "{}",
+        text(&out.stderr)
+    );
+}

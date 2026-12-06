@@ -74,8 +74,21 @@ release. On top of the boards' interpreter a script gets:
 | Ctrl-C | `KeyboardInterrupt`, also in a `sleep()` or a waiting `input()` |
 | `mpy-cli x.py \| head` | Ends quietly when the reader stops (status 141, as SIGPIPE) |
 | line endings | Scripts with Windows (CRLF) or old Mac (CR) line endings run as CPython reads them |
-| limits | The `host` [feature level](#feature-levels): 1000 nested calls as CPython's recursion limit (deeper: `RecursionError`, never a crash: the interpreter runs on a 256 MB stack with a stack floor), 8192 variables, a 64 MB heap (`--heap MB`). `hello.py` starts in under 10 ms with 6 MB of RAM; untouched heap and stack cost nothing |
+| limits | The `host` [feature level](#feature-levels): 1000 nested calls as CPython's recursion limit (deeper: `RecursionError`, never a crash: the interpreter runs on a 256 MB stack with a stack floor), 8192 variables, a 64 MB heap (`--heap MB`). `hello.py` starts in under 10 ms with 7 MB of RAM; untouched heap and stack cost nothing |
 | files | `open()`, `os` and `import` of `.py` modules work on a folder: the current one, or `--root DIR` (`--ram`: a board's file system in RAM, gone at the end). With the boards' names (1-40 of `A-Z a-z 0-9 . _ -`), so a script sees the folder's files, not its subfolders, and can't reach outside it (`../x`, `sub/x`: `OSError` 22). Writing works as in CPython: `open(name, 'w')` empties the file and each `write()` reaches it at once; a file never closed is still saved. No 32 KB limit; `os.statvfs()` reports 1 GB free, not the disk's |
+| `display`, `buttons` | The TTGO T-Display's modules, the same calls and constants: its 240x135 screen in a window, scaled up (whole pixels when it fits), drawn with the board's embedded-graphics fonts and shapes; its LEFT and RIGHT buttons under it, clicked or pressed as keys (A or Left, D or Right), held for `LONG_MS` for a long press, both at once as on the board. The window opens at the first call; closing it ends `mpy-cli`; a script that ends leaves its picture up until then (the title says *finished*; the exit status is the script's). Without a display (SSH, CI) the script goes on unseen and `buttons.wait()` waits for Ctrl-C |
+| `network` | `WLAN(STA_IF)`: `active()` and `scan()` with the PC's Wi-Fi card, the boards' `(ssid, bssid, channel, RSSI, security, hidden)` tuples. Linux: NetworkManager (`nmcli`, a fresh scan, about 2 s); Windows: `netsh wlan` (the last scan Windows made; Windows 11 asks for the location permission); macOS: `system_profiler` (no BSSIDs; the names need the location permission). Signal percentages become dBm the way each system made them. No `connect()` or access point: the PC's own network connects it |
+
+So the TTGO's apps run on a PC unchanged, the Wi-Fi scanner on the laptop's Wi-Fi card for one:
+
+```bash
+mpy-cli micropython-esp32/scripts/wifi_scanner.py     # or: make run FILE=micropython-esp32/scripts/wifi_scanner.py
+```
+
+The window is [egui](https://github.com/emilk/egui) (the `gui` feature, on by default; OpenGL, X11 and Wayland
+are loaded when it opens, so `mpy-cli` needs no libraries to start); it makes the release binary 8.6 MB instead of
+1.7 MB: `cargo build --release --no-default-features` leaves it out (`display` and `buttons` then work unseen).
+Browsers can't scan Wi-Fi, so a WebAssembly build couldn't do this.
 
 Still the boards' design underneath: at most 65 535 objects alive (object references are 16-bit: 70 000 strings in
 a list are a `MemoryError`) and 255 functions; no subfolders. [ROADMAP](ROADMAP.md) phase 8 lists what's next.
@@ -2806,7 +2819,7 @@ terminal against it on a PC without a board.
 | [`scripts/pwm_fade.py`](micropython-esp32/scripts/pwm_fade.py) | Fading an LED, and a 50 Hz servo pulse |
 | [`scripts/i2c_scan.py`](micropython-esp32/scripts/i2c_scan.py) | Scanning the I²C bus, and reading registers with `i2c_write_read` |
 | [`scripts/yard_lights.py`](micropython-esp32/scripts/yard_lights.py) | Yard lights: an LED strip on at sunset and off at sunrise, for months. Sunrise/sunset computed from the location, the clock from NTP, EU summer time, a watchdog, a status screen. See [Yard lights app](#yard-lights-app) (`FEATURES=tft,wifi`) |
-| [`scripts/wifi_scanner.py`](micropython-esp32/scripts/wifi_scanner.py) | A Wi-Fi scanner app in the calculator's style: networks strongest first with signal bars, dBm, channel and security; a details page with signal quality and BSSID; two-button navigation (`FEATURES=tft,wifi`) |
+| [`scripts/wifi_scanner.py`](micropython-esp32/scripts/wifi_scanner.py) | A Wi-Fi scanner app in the calculator's style: networks strongest first with signal bars, dBm, channel and security; a details page with signal quality and BSSID; two-button navigation (`FEATURES=tft,wifi`); on a PC: `mpy-cli micropython-esp32/scripts/wifi_scanner.py`, in a window with the laptop's Wi-Fi card |
 | [`scripts/wifi_ap.py`](micropython-esp32/scripts/wifi_ap.py) | `network.WLAN(network.AP_IF)`: the board's own Wi-Fi network, showing devices as they join and leave (`FEATURES=wifi`) |
 | [`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py) | VIBE RADAR: how far away is the other board? ESP-NOW distance from the signal both ways, a radar, an RSSI scope, link stats, hot & cold, boops; TTGO with `L`/`R` buttons, headless (LED, serial) on other boards (`FEATURES=tft,espnow`) |
 | [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) | `espnow`: boards broadcasting to each other and sending direct messages, with no access point; the same script on each (`FEATURES=espnow`) |

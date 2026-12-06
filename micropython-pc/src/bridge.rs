@@ -1,6 +1,7 @@
 //! What a PC gives scripts on top of the interpreter: the native `utime`
 //! under the boards' frozen `time.py` (the OS clock, the local time zone),
-//! `input()`, and the output on stdout.
+//! `input()`, the output on stdout, the TTGO T-Display's `display` and
+//! `buttons` (`ttgo`, in a window) and `network`'s Wi-Fi scan (`wifi`).
 //!
 //! The clock follows MicroPython's unix port (and CPython) rather than the
 //! boards: `time()` is a float counting seconds since 1970-01-01 UTC, and
@@ -15,6 +16,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, Offset, TimeZone, Timelike};
 use micropython_rs::{Arg, Error, HardwareBridge, HwFn, Module, Output, Returns};
+
+use crate::ttgo::{Ttgo, BUTTONS_MODULE, DISPLAY_MODULE};
+use crate::wifi::{self, ScanError};
 
 /// Set by Ctrl-C (`ctrlc`'s handler, or the REPL's reader): stops the
 /// running script with `KeyboardInterrupt`.
@@ -77,14 +81,22 @@ const UTIME: Module = Module {
     constants: &[],
 };
 
-const FUNCTIONS: &[HwFn] = &[HwFn::with_args(
-    "input",
-    0,
-    1,
-    "[prompt]",
-    "A line from stdin, without its line ending",
-)
-.returning_values()];
+const FUNCTIONS: &[HwFn] = &[
+    HwFn::with_args(
+        "input",
+        0,
+        1,
+        "[prompt]",
+        "A line from stdin, without its line ending",
+    )
+    .returning_values(),
+    HwFn::new(
+        "wifi_scan",
+        "",
+        "Access points: [(ssid, bssid, channel, RSSI, security, hidden)]",
+    )
+    .returning_values(),
+];
 
 /// Where `input()` reads: bytes from a thread reading stdin, so a waiting
 /// `input()` still sees Ctrl-C.
@@ -169,6 +181,7 @@ impl Input {
 pub struct PcBridge {
     start: Instant,
     input: Input,
+    ttgo: Ttgo,
 }
 
 impl PcBridge {
@@ -176,6 +189,7 @@ impl PcBridge {
         PcBridge {
             start: Instant::now(),
             input,
+            ttgo: Ttgo::default(),
         }
     }
 
@@ -255,15 +269,20 @@ impl HardwareBridge for PcBridge {
     }
 
     fn modules(&self) -> &[Module] {
-        &[UTIME]
+        &[UTIME, DISPLAY_MODULE, BUTTONS_MODULE]
     }
 
     fn call_module(
         &mut self,
-        _module: &str,
+        module: &str,
         name: &str,
         args: &[Arg<'_>],
     ) -> Result<Option<i64>, Error> {
+        match module {
+            "display" => return self.ttgo.display(name, args),
+            "buttons" => return self.ttgo.buttons(name, args),
+            _ => {}
+        }
         let int = |i: usize| args[i].int();
         match name {
             "sleep" => {
@@ -328,6 +347,27 @@ impl HardwareBridge for PcBridge {
                 let line = self.input.line()?;
                 out.str(&line)
             }
+            (None, "wifi_scan") => {
+                let found = wifi::scan().map_err(|err| match err {
+                    ScanError::Interrupted => Error::Interrupted,
+                    ScanError::Failed(why) => {
+                        Stderr.write_str(&format!("wifi scan: {why}\n"));
+                        Error::IoError
+                    }
+                })?;
+                out.begin_list()?;
+                for ap in found {
+                    out.begin_tuple()?;
+                    out.bytes(&ap.ssid)?;
+                    out.bytes(&ap.bssid)?;
+                    out.int(ap.channel)?;
+                    out.int(ap.rssi)?;
+                    out.int(ap.auth)?;
+                    out.bool(ap.ssid.is_empty())?;
+                    out.end()?;
+                }
+                out.end()
+            }
             _ => Err(Error::UnknownIdentifier),
         }
     }
@@ -342,8 +382,12 @@ pub fn platform() -> &'static str {
     }
 }
 
-/// The frozen modules: the boards' `time.py` over the `utime` above.
-pub const FROZEN: &[(&str, &str)] = &[(
-    "time",
-    include_str!("../../micropython-esp32/modules/time.py"),
-)];
+/// The frozen modules: the boards' `time.py` over the `utime` above, and
+/// `network` over `wifi_scan`.
+pub const FROZEN: &[(&str, &str)] = &[
+    (
+        "time",
+        include_str!("../../micropython-esp32/modules/time.py"),
+    ),
+    ("network", include_str!("../modules/network.py")),
+];

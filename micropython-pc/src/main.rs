@@ -12,12 +12,19 @@
 //! `input()`, `sys.argv`, `sys.platform` and `sys.exit(code)`; Ctrl-C raises
 //! `KeyboardInterrupt`. `open()`, `os` and `import` work on a folder's files
 //! (`dirfs`), with the boards' names: no subfolders. A PC's limits (the
-//! `host` level: 1000 nested calls; `memory`).
+//! `host` level: 1000 nested calls; `memory`). The TTGO T-Display's
+//! `display` and `buttons` show in a window (`ttgo`, `window`), and
+//! `network`'s scan uses the PC's Wi-Fi card (`wifi`), so the board's apps
+//! run unchanged.
 
 mod bridge;
 mod dirfs;
 mod memory;
 mod repl;
+mod ttgo;
+mod wifi;
+#[cfg(feature = "gui")]
+mod window;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -73,8 +80,14 @@ fn mount(files: &Files, program: &str) -> &'static RefCell<dyn FileSystem> {
 }
 
 fn main() {
-    // Deep recursion needs a deep native stack (see `memory`)
-    memory::on_big_stack(run);
+    // Deep recursion needs a deep native stack (see `memory`), and the
+    // window the program's first thread
+    let python = memory::on_big_stack(run);
+    #[cfg(feature = "gui")]
+    window::serve(&python);
+    if python.join().is_err() {
+        process::exit(101);
+    }
 }
 
 fn run() {
@@ -144,7 +157,13 @@ fn run() {
     catch_ctrl_c();
     // The interpreter keeps the script's text (it lives as long as the program)
     let script: &'static str = Box::leak(script.into_boxed_str());
-    process::exit(run_script(script, path, argv, files, memory));
+    #[cfg(feature = "gui")]
+    window::set_title(format!("mpy-cli: {path}"));
+    let status = run_script(script, path, argv, files, memory);
+    // The screen's last picture stays up until its window is closed
+    #[cfg(feature = "gui")]
+    window::finished(status);
+    process::exit(status);
 }
 
 /// Runs a script; the process's exit status (0, `sys.exit(n)`'s, 1 after an

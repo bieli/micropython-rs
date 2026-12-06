@@ -18,3 +18,31 @@ micropython-rs = { path = "..", features = ["host"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Ctrl-C (SIGINT, a Windows console's Ctrl-C) stops the running script
 ctrlc = "3"
+# The TTGO T-Display's screen: the same shapes and fonts as the board's
+embedded-graphics = "0.8"
+# macOS's list of Wi-Fi networks (system_profiler -json)
+serde_json = "1"
+# The window for the screen (`gui`): OpenGL, X11 and Wayland loaded at run
+# time, so a build needs no system libraries
+eframe = { version = "0.38", optional = true, default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+# Wayland: the window's title bar drawn by the window itself (GNOME draws none)
+winit = { version = "0.30", optional = true, default-features = false, features = [
+    "wayland-csd-adwaita",
+] }
+
+[features]
+default = ["gui"]
+# A window shows the TTGO's `display` and its `buttons`; without it they
+# still work, unseen (`buttons.wait()` then waits for Ctrl-C)
+gui = ["dep:eframe", "dep:winit"]
+
+# Smaller release binaries (the window's libraries are most of mpy-cli)
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
