@@ -1269,7 +1269,7 @@ checksum = "0b8215034f6bc076597465737e237afa33ca92c0f16c76647268a6953a4b7fcf"
 
 [[package]]
 name = "micropython-pc"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "ctrlc",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "micropython-rs"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "libm",
 ]
