@@ -4,8 +4,11 @@
 // ============================================================================
 //
 // The application gives the interpreter a file system with
-// `Interpreter::with_files`. The file system is flat (no directories), like
+// `Interpreter::with_files`. A board's is flat (no directories), like
 // Thonny's "device without directories" mode: `os.listdir()` lists all files.
+// A PC's has folders (`FileSystem::has_dirs`): every path a script gives is
+// made absolute by the file system (`resolve`) before it's used, and
+// `getcwd`, `chdir`, `mkdir` and `rmdir` work.
 //
 // A file object is a heap object laid out like a tuple of its name, its mode
 // bits, the read position and the write token. Reads go straight from flash
@@ -21,7 +24,7 @@ use crate::{Error, HardwareBridge, HwFn, Module, Output};
 /// `import os`
 pub(crate) const OS: Module = Module {
     name: "os",
-    doc: "Files on the board (a flat file system: no directories)",
+    doc: "Files: the board's (a flat file system: no directories), or a PC's folder",
     functions: &[
         HwFn::with_args("listdir", 0, 1, "[path]", "Names of all files"),
         HwFn::with_args(
@@ -48,10 +51,22 @@ pub(crate) const OS: Module = Module {
             "(sysname, nodename, release, version, machine)",
         ),
         HwFn::new("sync", "", "Nothing to do: files are saved when closed"),
-        HwFn::new("getcwd", "", "'' (a flat file system: no directories)"),
-        HwFn::new("chdir", "path", "Only '' or '/' (there are no directories)"),
-        HwFn::new("mkdir", "path", "OSError: there are no directories"),
-        HwFn::new("rmdir", "path", "OSError: there are no directories"),
+        HwFn::new(
+            "getcwd",
+            "",
+            "The current folder ('' on a board: no directories)",
+        ),
+        HwFn::new(
+            "chdir",
+            "path",
+            "Change the current folder (a board: only '' or '/')",
+        ),
+        HwFn::new(
+            "mkdir",
+            "path",
+            "Make a folder (a board: OSError, no directories)",
+        ),
+        HwFn::new("rmdir", "path", "Remove an empty folder (a board: OSError)"),
     ],
     constants: &[],
 };
@@ -71,9 +86,16 @@ const F_TOKEN: usize = 3;
 const S_IFREG: i64 = 0o100000;
 const S_IFDIR: i64 = 0o040000;
 
-/// A file name copied out of the heap, so the heap can change while it's used.
+/// The longest path: a board's file name, or a PC's path (`host`).
+#[cfg(feature = "host")]
+const MAX_PATH_LEN: usize = 255;
+#[cfg(not(feature = "host"))]
+const MAX_PATH_LEN: usize = MAX_NAME_LEN;
+
+/// A file name (or a PC's path) copied out of the heap, so the heap can
+/// change while it's used.
 struct Name {
-    buf: [u8; MAX_NAME_LEN],
+    buf: [u8; MAX_PATH_LEN],
     len: usize,
 }
 
@@ -96,6 +118,10 @@ fn message(err: FsError) -> &'static str {
         FsError::TooLarge => "EFBIG: file too large (max 32704 bytes)",
         FsError::NoSpace => "ENOSPC: no free file slot (saving needs one, even to replace)",
         FsError::NoDirectories => "EPERM: no directories (a flat file system)",
+        FsError::Exists => "EEXIST: file exists",
+        FsError::NotEmpty => "ENOTEMPTY: directory not empty",
+        FsError::IsDir => "EISDIR: is a directory",
+        FsError::NotDir => "ENOTDIR: not a directory",
     }
 }
 
@@ -110,6 +136,10 @@ fn errno(err: FsError) -> i64 {
         FsError::TooLarge => 27,             // EFBIG
         FsError::NoSpace => 28,              // ENOSPC
         FsError::NoDirectories => 1,         // EPERM
+        FsError::Exists => 17,               // EEXIST
+        FsError::NotEmpty => 39,             // ENOTEMPTY
+        FsError::IsDir => 21,                // EISDIR
+        FsError::NotDir => 20,               // ENOTDIR
     }
 }
 
@@ -117,7 +147,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// Raises `OSError(errno, message)` for a file system error.
     fn os_error(&mut self, err: FsError) -> Error {
         let class = super::exceptions::class_by_name("OSError").unwrap_or(0);
-        let args = [Value::Int(errno(err)), Value::Str(message(err))];
+        let text = match err {
+            FsError::BadName if self.has_dirs() => {
+                "EINVAL: bad path (no \\, : or NUL; 255 bytes at most)"
+            }
+            _ => message(err),
+        };
+        let args = [Value::Int(errno(err)), Value::Str(text)];
         match self.new_exception(class, &args) {
             Ok(exc) => {
                 self.exc = exc;
@@ -139,18 +175,40 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     }
 
     fn name_arg(&mut self, v: Value<'a>) -> Result<Name, Error> {
-        let text = self.str_of(v).ok_or(Error::TypeError)?;
-        // `/main.py` and `./main.py` are `main.py` (there are no directories)
-        let text = text.trim_start_matches("./").trim_start_matches('/');
-        if text.len() > MAX_NAME_LEN {
-            return Err(self.os_error(FsError::BadName));
-        }
         let mut name = Name {
-            buf: [0; MAX_NAME_LEN],
-            len: text.len(),
+            buf: [0; MAX_PATH_LEN],
+            len: 0,
         };
-        name.buf[..text.len()].copy_from_slice(text.as_bytes());
+        let files = self.files;
+        let text = self.str_of(v).ok_or(Error::TypeError)?;
+        let len = match files {
+            // Folders: the file system makes the path absolute
+            Some(fs) if fs.borrow().has_dirs() => fs.borrow_mut().resolve(text, &mut name.buf),
+            // `/main.py` and `./main.py` are `main.py` (there are no directories)
+            _ => {
+                let text = text.trim_start_matches("./").trim_start_matches('/');
+                if text.len() > MAX_NAME_LEN {
+                    Err(FsError::BadName)
+                } else {
+                    name.buf[..text.len()].copy_from_slice(text.as_bytes());
+                    Ok(text.len())
+                }
+            }
+        };
+        name.len = len.map_err(|e| self.os_error(e))?;
         Ok(name)
+    }
+
+    /// Whether the file system has folders (a PC's).
+    fn has_dirs(&self) -> bool {
+        self.files.is_some_and(|fs| fs.borrow().has_dirs())
+    }
+
+    /// A new `str` of `text`.
+    fn new_str(&mut self, text: &[u8]) -> Result<Value<'a>, Error> {
+        let r = self.alloc_obj(Kind::Str, text.len())?;
+        self.heap.bytes_mut(r).copy_from_slice(text);
+        Ok(Value::HStr(r))
     }
 
     /// True for the paths that mean "the (only) directory".
@@ -164,38 +222,24 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     pub(super) fn os_call(&mut self, name: &str, args: &[Value<'a>]) -> Result<Value<'a>, Error> {
         match (name, args) {
             ("listdir" | "ilistdir", []) | ("listdir" | "ilistdir", [_]) => {
-                if let Some(&path) = args.first() {
-                    if !self.is_root(path) {
-                        return Err(self.os_error(FsError::NotFound));
+                // The folder: a PC's (the current one by default), or a
+                // board's only one
+                let folder = if self.has_dirs() {
+                    self.name_arg(args.first().copied().unwrap_or(Value::Str(".")))?
+                } else {
+                    if let Some(&path) = args.first() {
+                        if !self.is_root(path) {
+                            return Err(self.os_error(FsError::NotFound));
+                        }
                     }
-                }
-                let names = self.listdir()?;
-                if name == "listdir" {
-                    return Ok(names);
-                }
-                // `ilistdir`: `(name, type, inode, size)` per file (a list, not an iterator)
-                let base = self.sp;
-                self.push(names)?;
-                let result = (|| {
-                    let Value::Obj(list) = names else {
-                        return Err(Error::TypeError);
-                    };
-                    for i in 0..self.count(list) {
-                        let file = self.slot(list, i);
-                        let n = self.name_arg(file)?;
-                        let size = self.fs(|fs| fs.file_size(n.as_str()))?.unwrap_or(0);
-                        let entry = self.tuple_of(&[
-                            file,
-                            Value::Int(S_IFREG),
-                            Value::Int(0),
-                            Value::Int(size as i64),
-                        ])?;
-                        self.set_slot(list, i, entry);
+                    Name {
+                        buf: [0; MAX_PATH_LEN],
+                        len: 0,
                     }
-                    Ok(names)
-                })();
-                self.sp = base;
-                result
+                };
+                // `ilistdir`: `(name, type, inode, size)` per entry (a list,
+                // not an iterator)
+                self.listdir(folder.as_str(), name == "ilistdir")
             }
             ("remove", [n]) => {
                 let n = self.name_arg(*n)?;
@@ -207,22 +251,26 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     .map(|()| Value::None)
             }
             ("stat", [n]) => {
-                let (mode, size) = if self.is_root(*n) {
+                let (mode, size) = if !self.has_dirs() && self.is_root(*n) {
                     (S_IFDIR, 0)
                 } else {
                     let n = self.name_arg(*n)?;
-                    let size = self.fs(|fs| fs.file_size(n.as_str()))?;
-                    let size = size.ok_or_else(|| self.os_error(FsError::NotFound))?;
-                    (S_IFREG, size as i64)
+                    match self.fs(|fs| fs.stat(n.as_str()))? {
+                        Some((true, _)) => (S_IFDIR, 0),
+                        Some((false, size)) => (S_IFREG, size as i64),
+                        None => return Err(self.os_error(FsError::NotFound)),
+                    }
                 };
                 let fields = [mode, 0, 0, 0, 0, 0, size, 0, 0, 0].map(Value::Int);
                 self.tuple_of(&fields)
             }
             ("size", [n]) => {
+                // A folder's is 0 (flat tools list sizes of all a root holds)
                 let n = self.name_arg(*n)?;
-                let size = self.fs(|fs| fs.file_size(n.as_str()))?;
-                size.map(|s| Value::Int(s as i64))
-                    .ok_or_else(|| self.os_error(FsError::NotFound))
+                match self.fs(|fs| fs.stat(n.as_str()))? {
+                    Some((is_dir, size)) => Ok(Value::Int(if is_dir { 0 } else { size as i64 })),
+                    None => Err(self.os_error(FsError::NotFound)),
+                }
             }
             ("statvfs", _) => {
                 // One block per slot: a file always takes a whole slot
@@ -257,7 +305,21 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             ("sync", []) => Ok(Value::None),
             // An empty current directory is how Thonny recognizes a flat file system
-            ("getcwd", []) => Ok(Value::Str("")),
+            ("getcwd", []) if !self.has_dirs() => Ok(Value::Str("")),
+            ("getcwd", []) => {
+                let mut cwd = [0u8; MAX_PATH_LEN];
+                let len = self.fs(|fs| fs.getcwd(&mut cwd))?;
+                self.new_str(&cwd[..len.min(MAX_PATH_LEN)])
+            }
+            ("chdir" | "mkdir" | "rmdir", [path]) if self.has_dirs() => {
+                let path = self.name_arg(*path)?;
+                self.fs(|fs| match name {
+                    "chdir" => fs.chdir(path.as_str()),
+                    "mkdir" => fs.mkdir(path.as_str()),
+                    _ => fs.rmdir(path.as_str()),
+                })
+                .map(|()| Value::None)
+            }
             ("chdir", [path]) if self.is_root(*path) => Ok(Value::None),
             ("chdir" | "mkdir" | "rmdir", [_]) => Err(self.os_error(FsError::NoDirectories)),
             _ => Err(Error::TypeError),
@@ -278,9 +340,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         result
     }
 
-    fn listdir(&mut self) -> Result<Value<'a>, Error> {
-        // Collect the names first (the file system can't be borrowed while
-        // the heap grows), at most one slot's worth per call of `list`
+    /// The entries of `folder` (`""`: a board's only one): their names, or
+    /// with `detail` their `(name, type, inode, size)` tuples.
+    fn listdir(&mut self, folder: &str, detail: bool) -> Result<Value<'a>, Error> {
+        // One entry per call of `list_dir` (the file system can't be
+        // borrowed while the heap grows)
         let list = self.new_container(Kind::List, 0)?;
         let base = self.sp;
         self.push(Value::Obj(list))?;
@@ -288,15 +352,17 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             let mut index = 0;
             loop {
                 let mut name = Name {
-                    buf: [0; MAX_NAME_LEN],
+                    buf: [0; MAX_PATH_LEN],
                     len: 0,
                 };
+                let (mut size, mut is_dir) = (0, false);
                 let mut seen = 0;
                 self.fs(|fs| {
-                    fs.list(&mut |n, _| {
+                    fs.list_dir(folder, &mut |n, s, d| {
                         if seen == index {
-                            name.len = n.len().min(MAX_NAME_LEN);
+                            name.len = n.len().min(MAX_PATH_LEN);
                             name.buf[..name.len].copy_from_slice(&n.as_bytes()[..name.len]);
+                            (size, is_dir) = (s, d);
                         }
                         seen += 1;
                     })
@@ -304,11 +370,20 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 if index >= seen {
                     return Ok(Value::Obj(list));
                 }
-                let r = self.alloc_obj(Kind::Str, name.len)?;
-                self.heap
-                    .bytes_mut(r)
-                    .copy_from_slice(&name.buf[..name.len]);
-                self.list_append(list, Value::HStr(r))?;
+                let entry = self.new_str(&name.buf[..name.len])?;
+                let entry = if detail {
+                    self.push(entry)?;
+                    let kind = if is_dir { S_IFDIR } else { S_IFREG };
+                    for v in [kind, 0, size as i64] {
+                        self.push(Value::Int(v))?;
+                    }
+                    self.build(Kind::Tuple, 4)?;
+                    self.stack[self.sp - 1]
+                } else {
+                    entry
+                };
+                self.list_append(list, entry)?;
+                self.sp = base + 1;
                 index += 1;
             }
         })();

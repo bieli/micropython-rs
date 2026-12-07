@@ -282,24 +282,25 @@ fn files_are_the_folders() {
          os.rename('data.txt', 'kept.txt')\n\
          f = open('unclosed.txt', 'w')\n\
          f.write('saved anyway')\n\
-         for bad in ('sub/x.txt', '../escape.txt', 'has space.txt', 'sub'):\n\
+         for name in ('sub/x.txt', '../escape.txt', 'has space.txt', 'sub'):\n\
          \x20   try:\n\
-         \x20       open(bad)\n\
+         \x20       print(name, open(name).read())\n\
          \x20   except OSError as e:\n\
-         \x20       print(bad, e.args[0])\n\
+         \x20       print(name, e.args[0])\n\
+         open('../../escape.txt', 'w').write('in the folder')\n\
          os.remove('greet.py')\n\
          print(sorted(os.listdir()))\n",
     );
     assert_eq!(
         text(&out.stdout),
         "hi pc\n\
-         ['greet.py', 'main.py']\n\
+         ['greet.py', 'has space.txt', 'main.py', 'sub']\n\
          ['line 1', 'line 2', ''] 14\n\
-         sub/x.txt 22\n\
-         ../escape.txt 22\n\
-         has space.txt 22\n\
-         sub 2\n\
-         ['kept.txt', 'main.py', 'unclosed.txt']\n",
+         sub/x.txt 2\n\
+         ../escape.txt 2\n\
+         has space.txt x\n\
+         sub 21\n\
+         ['escape.txt', 'has space.txt', 'kept.txt', 'main.py', 'sub', 'unclosed.txt']\n",
         "{}",
         text(&out.stderr)
     );
@@ -311,7 +312,56 @@ fn files_are_the_folders() {
         std::fs::read_to_string(dir.join("unclosed.txt")).unwrap(),
         "saved anyway"
     );
+    // `..` stops at the folder: the script's `/`
     assert!(!dir.parent().unwrap().join("escape.txt").exists());
+    assert!(dir.join("escape.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Subfolders: `mkdir`, `chdir`, `getcwd`, paths, `import` from the
+/// current folder, a file opened before a `chdir`, the errors.
+#[test]
+fn folders() {
+    let dir = folder("folders");
+    let out = run_in(
+        &dir,
+        &[],
+        "import os\n\
+         print(repr(os.getcwd()))\n\
+         os.mkdir('lib')\n\
+         open('lib/helper.py', 'w').write('def hi():\\n    return 42\\n')\n\
+         open('notes.txt', 'w').write('one\\ntwo\\n')\n\
+         print(os.listdir(), os.listdir('lib'), os.ilistdir('/')[0][:2])\n\
+         print(os.stat('lib')[0], os.stat('notes.txt')[0], os.stat('notes.txt')[6], os.size('lib'))\n\
+         f = open('notes.txt')\n\
+         os.chdir('lib')\n\
+         import helper\n\
+         print(os.getcwd(), os.listdir(), helper.hi(), f.readline().strip())\n\
+         os.chdir('..')\n\
+         os.mkdir('lib/sub')\n\
+         os.rename('notes.txt', 'lib/sub/n.txt')\n\
+         print(open('/lib/sub/n.txt').read().split())\n\
+         for f in (lambda: os.mkdir('lib'), lambda: os.rmdir('lib'), lambda: os.remove('lib'),\n\
+         \x20         lambda: open('lib'), lambda: os.chdir('lib/helper.py'), lambda: os.chdir('no'),\n\
+         \x20         lambda: open('a:b', 'w')):\n\
+         \x20   try:\n\
+         \x20       f()\n\
+         \x20   except OSError as e:\n\
+         \x20       print(e.errno, end=' ')\n\
+         print()\n",
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "''\n\
+         ['lib', 'main.py', 'notes.txt'] ['helper.py'] ('lib', 16384)\n\
+         16384 32768 8 0\n\
+         /lib ['helper.py'] 42 one\n\
+         ['one', 'two']\n\
+         17 39 21 21 20 2 22 \n",
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(dir.join("lib/sub/n.txt").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 

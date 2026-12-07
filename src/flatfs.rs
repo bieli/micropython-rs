@@ -68,6 +68,14 @@ pub enum FsError {
     NotOpen,
     /// `mkdir` and friends: the file system has no directories.
     NoDirectories,
+    /// A file system with folders (a PC's): the name is taken (`EEXIST`).
+    Exists,
+    /// `rmdir` of a folder with something in it (`ENOTEMPTY`).
+    NotEmpty,
+    /// A file operation on a folder (`EISDIR`).
+    IsDir,
+    /// A path through something that isn't a folder (`ENOTDIR`).
+    NotDir,
 }
 
 impl FsError {
@@ -85,6 +93,10 @@ impl FsError {
             FsError::NoRegion => "no file system partition",
             FsError::NotOpen => "file not open for writing",
             FsError::NoDirectories => "no directories (a flat file system)",
+            FsError::Exists => "file exists",
+            FsError::NotEmpty => "directory not empty",
+            FsError::IsDir => "is a directory",
+            FsError::NotDir => "not a directory",
         }
     }
 }
@@ -485,6 +497,54 @@ pub trait FileSystem {
     fn rename(&mut self, from: &str, to: &str) -> Result<(), FsError>;
     /// `(files, slots)`; every file takes one slot of `MAX_FILE_SIZE` bytes.
     fn usage(&mut self) -> Result<(u32, u32), FsError>;
+
+    // Folders, for a file system that has them (a PC's folder, `micropython-
+    // pc`'s `dirfs`). A flat one (the boards') keeps these defaults: one
+    // directory, `/`. With folders, the interpreter turns every path a
+    // script gives into an absolute one (`resolve`) before using it, so a
+    // later `chdir` doesn't move a file that's open.
+
+    /// Whether there are folders (then the methods below are used).
+    fn has_dirs(&self) -> bool {
+        false
+    }
+
+    /// `path` (relative to the current folder, or from `/`) as an absolute,
+    /// normalized path written into `out`: its length.
+    fn resolve(&mut self, _path: &str, _out: &mut [u8]) -> Result<usize, FsError> {
+        Err(FsError::NoDirectories)
+    }
+
+    /// Calls `f(name, size, is_folder)` for every entry of the folder `path`.
+    fn list_dir(&mut self, path: &str, f: &mut dyn FnMut(&str, u32, bool)) -> Result<(), FsError> {
+        if matches!(path, "" | "/") {
+            self.list(&mut |name, size| f(name, size, false))
+        } else {
+            Err(FsError::NotFound)
+        }
+    }
+
+    /// `(is_folder, size)` of what's at `path`, `None` if nothing is.
+    fn stat(&mut self, path: &str) -> Result<Option<(bool, u32)>, FsError> {
+        Ok(self.file_size(path)?.map(|size| (false, size)))
+    }
+
+    fn mkdir(&mut self, _path: &str) -> Result<(), FsError> {
+        Err(FsError::NoDirectories)
+    }
+
+    fn rmdir(&mut self, _path: &str) -> Result<(), FsError> {
+        Err(FsError::NoDirectories)
+    }
+
+    fn chdir(&mut self, _path: &str) -> Result<(), FsError> {
+        Err(FsError::NoDirectories)
+    }
+
+    /// The current folder (`/sub`) written into `out`: its length.
+    fn getcwd(&mut self, _out: &mut [u8]) -> Result<usize, FsError> {
+        Ok(0)
+    }
 }
 
 impl<F: Flash> FileSystem for FlatFs<F> {
