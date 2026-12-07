@@ -18,10 +18,13 @@
 //! `display` and `buttons` show in a window (`ttgo`, `window`), with
 //! controls for its simulated analog inputs (`analog`), and
 //! `network`'s scan uses the PC's Wi-Fi card (`wifi`), so the board's apps
-//! run unchanged.
+//! run unchanged; `machine`'s `Pin`, `I2C`, `SPI` and `UART` drive the PC's
+//! own GPIO lines, buses and serial ports (`devices`: a Raspberry Pi's
+//! header).
 
 mod analog;
 mod bridge;
+mod devices;
 mod dirfs;
 mod memory;
 mod repl;

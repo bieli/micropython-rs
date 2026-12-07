@@ -1,8 +1,9 @@
 //! What a PC gives scripts on top of the interpreter: the native `utime`
 //! under the boards' frozen `time.py` (the OS clock, the local time zone),
 //! `input()`, the output on stdout, the TTGO T-Display's `display` and
-//! `buttons` (`ttgo`, in a window), its analog inputs simulated (`analog`)
-//! and `network`'s Wi-Fi scan (`wifi`).
+//! `buttons` (`ttgo`, in a window), its analog inputs simulated (`analog`),
+//! `network`'s Wi-Fi scan (`wifi`), and the PC's own GPIO lines, I2C and SPI
+//! devices and serial ports for `machine` (`devices`, the `_hw` module).
 //!
 //! The clock follows MicroPython's unix port (and CPython) rather than the
 //! boards: `time()` is a float counting seconds since 1970-01-01 UTC, and
@@ -19,6 +20,7 @@ use chrono::{Datelike, Local, Offset, TimeZone, Timelike};
 use micropython_rs::{Arg, Error, HardwareBridge, HwFn, Module, Output, Returns};
 
 use crate::analog;
+use crate::devices::{Devices, HW_MODULE};
 use crate::ttgo::{self, Ttgo, BUTTONS_MODULE, DISPLAY_MODULE};
 use crate::wifi::{self, ScanError};
 
@@ -204,6 +206,9 @@ pub struct PcBridge {
     start: Instant,
     input: Input,
     ttgo: Ttgo,
+    devices: Devices,
+    /// Sleeps may stop for events (the script has a handler)
+    events: bool,
 }
 
 impl PcBridge {
@@ -212,11 +217,15 @@ impl PcBridge {
             start: Instant::now(),
             input,
             ttgo: Ttgo::default(),
+            devices: Devices::default(),
+            events: false,
         }
     }
 
-    /// Waits, in slices, so Ctrl-C stops a long sleep.
-    fn sleep(&self, total: Duration) -> Result<(), Error> {
+    /// Waits, in slices, so Ctrl-C stops a long sleep; with `Pin.irq()`
+    /// set, an edge stops it (`Error::Pending`: its callback runs, then the
+    /// sleep goes on).
+    fn sleep(&mut self, total: Duration) -> Result<(), Error> {
         let end = Instant::now() + total;
         loop {
             if ABORT.load(Ordering::Relaxed) {
@@ -226,7 +235,15 @@ impl PcBridge {
             if left.is_zero() {
                 return Ok(());
             }
-            std::thread::sleep(left.min(Duration::from_millis(20)));
+            let slice = left.min(Duration::from_millis(20));
+            if self.events && self.devices.has_edges() {
+                if self.devices.wait_edge(slice) {
+                    let left = end.saturating_duration_since(Instant::now());
+                    return Err(Error::Pending(left.as_millis().min(u32::MAX as u128) as u32));
+                }
+            } else {
+                std::thread::sleep(slice);
+            }
         }
     }
 }
@@ -305,7 +322,7 @@ impl HardwareBridge for PcBridge {
     }
 
     fn modules(&self) -> &[Module] {
-        &[UTIME, DISPLAY_MODULE, BUTTONS_MODULE]
+        &[UTIME, DISPLAY_MODULE, BUTTONS_MODULE, HW_MODULE]
     }
 
     fn call_module(
@@ -317,6 +334,7 @@ impl HardwareBridge for PcBridge {
         match module {
             "display" => return self.ttgo.display(name, args),
             "buttons" => return self.ttgo.buttons(name, args),
+            "_hw" => return self.devices.call(name, args),
             _ => {}
         }
         let int = |i: usize| args[i].int();
@@ -372,6 +390,7 @@ impl HardwareBridge for PcBridge {
             (Some("utime"), "time") => out.float(now_since_1970().as_secs_f64()),
             (Some("utime"), "gmtime") => time_tuple(out, gmtime(secs()?)),
             (Some("utime"), "localtime") => time_tuple(out, localtime(secs()?)),
+            (Some("_hw"), _) => self.devices.call_values(name, args, out),
             (None, "input") => {
                 match args.first() {
                     Some(Arg::Str(prompt)) => Stdout.write_str(prompt),
@@ -407,6 +426,24 @@ impl HardwareBridge for PcBridge {
             _ => Err(Error::UnknownIdentifier),
         }
     }
+
+    /// Edges of the lines with `Pin.irq()`.
+    fn poll_event(&mut self) -> Option<i64> {
+        self.devices.poll_event()
+    }
+
+    fn set_events(&mut self, on: bool) {
+        self.events = on;
+    }
+
+    fn resume_sleep(&mut self, remaining_ms: u32) -> Result<(), Error> {
+        self.sleep(Duration::from_millis(remaining_ms.into()))
+    }
+
+    /// The last session's devices go.
+    fn soft_reset(&mut self) {
+        self.devices.close_all();
+    }
 }
 
 /// `sys.platform` as CPython and MicroPython's unix port name it.
@@ -419,7 +456,8 @@ pub fn platform() -> &'static str {
 }
 
 /// The frozen modules: the boards' `time.py` over the `utime` above,
-/// `network` over `wifi_scan`, `machine` (its `ADC`) over the analog inputs.
+/// `network` over `wifi_scan`, `machine` over `_hw` (`devices`) and the
+/// analog inputs (its `ADC`).
 pub const FROZEN: &[(&str, &str)] = &[
     (
         "time",

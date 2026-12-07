@@ -35,6 +35,11 @@ winit = { version = "0.30", optional = true, default-features = false, features 
     "wayland-csd-adwaita",
 ] }
 
+# The PC's GPIO lines, I2C buses, SPI devices and serial ports: ioctls and
+# termios on Linux and macOS
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["gui"]
 # A window shows the TTGO's `display` and its `buttons`; without it they

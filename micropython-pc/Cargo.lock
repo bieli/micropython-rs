@@ -1275,6 +1275,7 @@ dependencies = [
  "ctrlc",
  "eframe",
  "embedded-graphics",
+ "libc",
  "micropython-rs",
  "serde_json",
  "winit",

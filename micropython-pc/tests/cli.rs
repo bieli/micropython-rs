@@ -36,6 +36,19 @@ fn run(name: &str, source: &str, args: &[&str], stdin: &str) -> Output {
     output
 }
 
+/// Runs a script with `mpy-cli`'s options (before the script) and no stdin.
+fn run_with(options: &[&str], name: &str, source: &str) -> Output {
+    let path = script(name, source);
+    let output = Command::new(BIN)
+        .args(options)
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(path);
+    output
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")
 }
@@ -457,4 +470,109 @@ fn simulated_analog_inputs() {
         "{}",
         text(&out.stderr)
     );
+}
+
+#[test]
+fn machine_devices_errors() {
+    // What a PC without the device says (as OSError's errno, as MicroPython
+    // has them), and the boards' classes that a PC's kernel replaces
+    let out = run_with(
+        &["--no-window"],
+        "devices",
+        "from machine import Pin, I2C, SoftI2C, SPI, UART, ADC\n\
+         def tryit(f):\n    try:\n        f()\n        print('ok')\n    \
+         except OSError as e:\n        print('OSError', e.errno)\n    \
+         except ValueError as e:\n        print('ValueError')\n\
+         tryit(lambda: I2C('/dev/i2c-mpy-none'))\n\
+         tryit(lambda: SPI('/dev/spidev-mpy-none'))\n\
+         tryit(lambda: Pin('mpy-no-such-line', Pin.IN))\n\
+         tryit(lambda: UART('/dev/tty-mpy-none'))\n\
+         tryit(lambda: UART(1))\n\
+         tryit(lambda: SoftI2C(1, 2))\n\
+         tryit(lambda: Pin(3, 9))\n\
+         print(ADC(Pin(36)).read() > 0, repr(Pin('GPIO17')))\n",
+    );
+    // GPIO, I2C and SPI: Linux's device files, ENODEV elsewhere; serial
+    // ports: Linux and macOS
+    let (linux, unix) = (cfg!(target_os = "linux"), cfg!(unix));
+    let expected = format!(
+        "OSError {0}\nOSError {0}\nOSError {0}\nOSError {1}\nValueError\nValueError\nValueError\n\
+         True Pin('GPIO17')\n",
+        if linux { 2 } else { 19 },
+        if unix { 2 } else { 19 },
+    );
+    assert_eq!(text(&out.stdout), expected, "{}", text(&out.stderr));
+}
+
+/// A serial port: a pseudo-terminal's, the test at the other end.
+#[cfg(unix)]
+#[test]
+fn uart_over_a_pseudo_terminal() {
+    use std::io::Read;
+    use std::os::unix::io::FromRawFd;
+    use std::time::{Duration, Instant};
+    // SAFETY: a new pseudo-terminal, its name copied at once
+    let (mut master, port) = unsafe {
+        let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(fd >= 0);
+        assert_eq!(libc::grantpt(fd), 0);
+        assert_eq!(libc::unlockpt(fd), 0);
+        let name = std::ffi::CStr::from_ptr(libc::ptsname(fd))
+            .to_string_lossy()
+            .into_owned();
+        libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
+        (std::fs::File::from_raw_fd(fd), name)
+    };
+    // Held open, so the terminal lives until mpy-cli opens it
+    let _keep = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&port)
+        .unwrap();
+    let path = script(
+        "uart",
+        &format!(
+            "from machine import UART\n\
+             u = UART('{port}', 115200, timeout=500)\n\
+             print('wrote', u.write(b'ping\\n'))\n\
+             print(u.readline())\n\
+             print('any', u.any())\n\
+             print(u.read(2), u.read())\n\
+             u2 = UART('{port}', 9600)\n\
+             print(u2.read() is None)\n\
+             import sys\n\
+             if sys.platform == 'linux':\n    \
+             try:\n        UART('{port}', 12345)\n    except OSError as e:\n        print(e.errno)\n"
+        ),
+    );
+    let child = Command::new(BIN)
+        .arg("--no-window")
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // What the script writes, then the answer
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut got = Vec::new();
+    while !got.ends_with(b"ping\n") && Instant::now() < deadline {
+        let mut buf = [0u8; 64];
+        match master.read(&mut buf) {
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert_eq!(got, b"ping\n");
+    master.write_all(b"pong\nrest").unwrap();
+    let out = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_file(path);
+    // Linux has standard rates only (macOS takes any)
+    let odd_rate = if cfg!(target_os = "linux") {
+        "22\n"
+    } else {
+        ""
+    };
+    let expected = format!("wrote 5\nb'pong\\n'\nany 4\nb're' b'st'\nTrue\n{odd_rate}");
+    let stdout = text(&out.stdout);
+    assert_eq!(stdout, expected, "{}", text(&out.stderr));
 }

@@ -100,6 +100,12 @@ jobs:
           done
           exit $failed
 
+      # machine.Pin and machine.I2C through the kernel's real interfaces,
+      # against its simulated hardware (gpio-sim, i2c-stub; sudo)
+      - name: GPIO and I2C on Linux's simulated hardware
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: micropython-pc/tests/linux_devices.sh micropython-pc/target/${{ matrix.target }}/release/mpy-cli
+
       - name: Name the binary for its platform
         run: |
           mkdir -p dist
