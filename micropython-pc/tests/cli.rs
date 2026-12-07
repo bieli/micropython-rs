@@ -426,8 +426,9 @@ fn network_module_without_a_scan() {
 #[test]
 fn simulated_analog_inputs() {
     // The TTGO's inputs at their defaults (`src/analog.rs`): a sine around
-    // 1650 mV on GPIO36, 1200 mV on GPIO39, a 3.95 V battery. No display,
-    // so no window opens (it would hold the inputs' controls)
+    // 1650 mV on GPIO36, 1200 mV on GPIO39, a 3.95 V battery. No window
+    // (it would hold the inputs' controls, and stay up after the script:
+    // where a window can open, as on macOS, the test would wait for ever)
     let path = script(
         "analog",
         "from machine import ADC, Pin\n\
@@ -440,9 +441,8 @@ fn simulated_analog_inputs() {
          try:\n    ADC(36, atten=0)\nexcept ValueError as e:\n    print('ValueError', e)\n",
     );
     let out = Command::new(BIN)
+        .arg("--no-window")
         .arg(&path)
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
         .output()
         .unwrap();
     let _ = std::fs::remove_file(path);

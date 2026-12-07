@@ -11,8 +11,7 @@
 //! exit status).
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -24,13 +23,15 @@ use eframe::egui::{
 use crate::analog::{self, Input, Wave};
 use crate::ttgo::{self, HEIGHT, WIDTH};
 
-/// A script asks for the window.
-static OPEN: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
-/// The window is up (or being made).
+/// A script asked for the window.
+static WANTED: AtomicBool = AtomicBool::new(false);
+/// The window is up, or wanted and being made.
 static UP: AtomicBool = AtomicBool::new(false);
 /// The script ended, with this exit status.
 static FINISHED: AtomicBool = AtomicBool::new(false);
 static STATUS: AtomicI32 = AtomicI32::new(0);
+/// `--no-window`: scripts never get the window.
+static OFF: AtomicBool = AtomicBool::new(false);
 /// The window's title.
 static TITLE: OnceLock<String> = OnceLock::new();
 
@@ -63,28 +64,39 @@ fn title() -> String {
     TITLE.get().cloned().unwrap_or_else(|| "mpy-cli".into())
 }
 
-/// Called (once) at a script's first `display` or `buttons` call.
+/// `--no-window`: the screen and the inputs stay unseen (scripts in a pipe,
+/// in tests, on a desktop nobody watches); the script ends when it ends.
+pub fn turn_off() {
+    OFF.store(true, Ordering::Relaxed);
+}
+
+/// Called (once) at a script's first `display` or `buttons` call, or its
+/// first analog reading.
 fn request() {
-    if let Some(open) = OPEN.get() {
-        let _ = open.lock().unwrap_or_else(|e| e.into_inner()).send(());
+    if OFF.load(Ordering::Relaxed) {
+        return;
     }
+    // Up from now: a script that ends at once still waits for its window
+    // (`finished`), which `serve` makes or, without a display, gives up on
+    UP.store(true, Ordering::SeqCst);
+    WANTED.store(true, Ordering::SeqCst);
+}
+
+/// Before the interpreter's thread starts, so no request goes unheard.
+pub fn install() {
+    ttgo::set_show(request);
 }
 
 /// On the program's first thread, while `python` runs the interpreter:
 /// waits for a script to ask for the window, then shows it until it's
 /// closed. Returns if the interpreter's thread ends first.
 pub fn serve(python: &JoinHandle<()>) {
-    let (tx, rx): (Sender<()>, Receiver<()>) = channel();
-    let _ = OPEN.set(Mutex::new(tx));
-    ttgo::set_show(request);
-    loop {
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(()) => break,
-            Err(RecvTimeoutError::Timeout) if !python.is_finished() => {}
-            Err(_) => return,
+    while !WANTED.load(Ordering::SeqCst) {
+        if python.is_finished() {
+            return;
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    UP.store(true, Ordering::Relaxed);
     let size = Vec2::new(
         WIDTH as f32 * SCALE + 2.0 * MARGIN,
         HEIGHT as f32 * SCALE + 2.0 * MARGIN + BUTTONS,

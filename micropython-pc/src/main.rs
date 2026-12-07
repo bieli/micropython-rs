@@ -6,6 +6,8 @@
 //!   --root DIR   the scripts' files are DIR's (default: the current folder)
 //!   --ram        ... a board's flat file system in RAM, gone at the end
 //!   --heap MB    the heap for objects (default 64)
+//!   --no-window  no window for the TTGO's screen and inputs: a script ends
+//!                when it ends (in a pipe, in tests)
 //! ```
 //!
 //! Scripts get the boards' interpreter with `time` (the PC's clock),
@@ -46,11 +48,13 @@ pub fn catch_ctrl_c() {
 
 fn usage(program: &str) -> ! {
     eprintln!(
-        "usage: {program} [--root DIR | --ram] [--heap MB] [script.py [args...]]\n\
+        "usage: {program} [--root DIR | --ram] [--heap MB] [--no-window] [script.py [args...]]\n\
          \x20 no script (or --repl): the REPL\n\
          \x20 --root DIR  the scripts' files: DIR's (default: the current folder)\n\
          \x20 --ram       the scripts' files: in RAM, gone at the end (as a board's)\n\
-         \x20 --heap MB   memory for objects (default {})",
+         \x20 --heap MB   memory for objects (default {})\n\
+         \x20 --no-window no window for the TTGO's screen and inputs: a script\n\
+         \x20             ends when it ends, its picture unseen",
         memory::DEFAULT_HEAP_MB
     );
     process::exit(2);
@@ -84,6 +88,8 @@ fn mount(files: &Files, program: &str) -> &'static RefCell<dyn FileSystem> {
 fn main() {
     // Deep recursion needs a deep native stack (see `memory`), and the
     // window the program's first thread
+    #[cfg(feature = "gui")]
+    window::install();
     let python = memory::on_big_stack(run);
     #[cfg(feature = "gui")]
     window::serve(&python);
@@ -119,6 +125,12 @@ fn run() {
                     _ => usage(program),
                 }
                 i += 2;
+            }
+            "--no-window" => {
+                // Before the script runs, so before it can ask for the window
+                #[cfg(feature = "gui")]
+                window::turn_off();
+                i += 1;
             }
             "--repl" => {
                 repl = true;

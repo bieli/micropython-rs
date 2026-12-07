@@ -58,6 +58,7 @@ mpy-cli script.py [args...]     # run a script
 mpy-cli                         # the REPL (also: mpy-cli --repl), the boards' protocol on stdin/stdout
 mpy-cli --root DIR | --ram ...  # the scripts' files: DIR's (default: the current folder), or in RAM
 mpy-cli --heap MB ...           # memory for objects (default 64)
+mpy-cli --no-window ...         # no window for the TTGO's screen and inputs (pipes, tests)
 ```
 
 Build it with `cd micropython-pc && cargo build --release` (`micropython-pc/target/release/mpy-cli`), or take a
