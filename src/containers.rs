@@ -1,5 +1,5 @@
 // ============================================================================
-// CONTAINERS: list, tuple, dict and range objects on the heap
+// CONTAINERS: list, tuple, dict, set and range objects on the heap
 // ============================================================================
 //
 // A container is a heap object (`Value::Obj`): a 4-byte length followed by
@@ -7,7 +7,9 @@
 // list grows by reallocating its object, which keeps its handle, so every
 // variable referring to the list sees the change. A dict stores key/value
 // slot pairs in insertion order and finds keys by linear search: dicts on a
-// microcontroller are small.
+// microcontroller are small. A set is its elements in insertion order, one
+// slot each, found the same way as a dict's keys (and with the same hash
+// index when it's big).
 //
 // Slots can't hold references into the script source, so a source string
 // (`Value::Str`) is copied to the heap when it's stored in a container.
@@ -300,6 +302,10 @@ pub(crate) fn render(
                 sink(")");
                 return;
             }
+            if kind == Kind::Set && count(view, r) == 0 {
+                sink("set()");
+                return;
+            }
             let (open, close) = match kind {
                 Kind::List => ("[", "]"),
                 Kind::Tuple => ("(", ")"),
@@ -360,6 +366,23 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         match v {
             Value::Obj(r) if self.heap.kind(r) == Kind::Dict => Some(r),
             _ => None,
+        }
+    }
+
+    fn set_ref(&self, v: Value<'a>) -> Option<ObjRef> {
+        match v {
+            Value::Obj(r) if self.heap.kind(r) == Kind::Set => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Slots per entry where keys are looked up: a dict's pairs, a set's
+    /// elements.
+    fn stride(&self, r: ObjRef) -> usize {
+        if self.heap.kind(r) == Kind::Set {
+            1
+        } else {
+            2
         }
     }
 
@@ -487,8 +510,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         Ok(Value::Obj(r))
     }
 
-    /// `BuildList` / `BuildTuple` / `BuildDict`: replaces the top `n` values
-    /// (`2n` for a dict) with the new container.
+    /// `BuildList` / `BuildTuple` / `BuildDict` / `BuildSet`: replaces the
+    /// top `n` values (`2n` for a dict) with the new container.
     #[inline(never)]
     /// A new tuple of `items` (e.g. a `divmod()` result).
     #[cfg_attr(not(feature = "float"), allow(dead_code))]
@@ -508,7 +531,15 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     pub(super) fn build(&mut self, kind: Kind, n: usize) -> Result<(), Error> {
         let values = if kind == Kind::Dict { 2 * n } else { n };
         let from = self.sp - values;
-        let val = if kind == Kind::Dict {
+        let val = if kind == Kind::Set {
+            let r = self.new_container(Kind::Set, n)?;
+            self.push(Value::Obj(r))?;
+            for k in 0..n {
+                self.set_add(r, self.stack[from + k])?;
+            }
+            self.sp -= 1;
+            Value::Obj(r)
+        } else if kind == Kind::Dict {
             let r = self.new_container(Kind::Dict, n)?;
             self.push(Value::Obj(r))?;
             for k in 0..n {
@@ -541,7 +572,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
 
     fn check_hashable(&self, key: Value<'a>) -> Result<(), Error> {
         match self.obj_kind(key) {
-            Some(Kind::List | Kind::Dict) => Err(Error::TypeError),
+            Some(Kind::List | Kind::Dict | Kind::Set) => Err(Error::TypeError),
             Some(Kind::Tuple) => {
                 let r = self.seq(key).ok_or(Error::TypeError)?;
                 (0..self.count(r)).try_for_each(|i| self.check_hashable(self.slot(r, i)))
@@ -550,18 +581,19 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
     }
 
-    /// Index of the pair with `key`.
+    /// Index of the pair with `key` (of a set: of the element).
     pub(super) fn dict_find(&self, r: ObjRef, key: Value<'a>) -> Result<Option<usize>, Error> {
         self.check_hashable(key)?;
         let n = self.count(r);
+        let st = self.stride(r);
         let Some(index) = self.dict_index_of(r) else {
-            return Ok((0..n).find(|&i| self.equal(self.slot(r, 2 * i), key)));
+            return Ok((0..n).find(|&i| self.equal(self.slot(r, st * i), key)));
         };
         let hash = self.key_hash(key, 0);
-        let found = self.probe(index, hash, |i| self.equal(self.slot(r, 2 * i), key));
+        let found = self.probe(index, hash, |i| self.equal(self.slot(r, st * i), key));
         // Pairs added since the index was brought up to date
         Ok(found.or_else(|| {
-            (index.indexed as usize..n).find(|&i| self.equal(self.slot(r, 2 * i), key))
+            (index.indexed as usize..n).find(|&i| self.equal(self.slot(r, st * i), key))
         }))
     }
 
@@ -679,7 +711,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// Adds pair `i` of the index's dict to the index.
     fn index_insert(&mut self, index: DictIndex, i: usize) {
         let Some(r) = index.dict else { return };
-        let hash = self.key_hash(self.slot(r, 2 * i), 0);
+        let hash = self.key_hash(self.slot(r, self.stride(r) * i), 0);
         let table = self.heap.bytes_mut(index.table);
         let mask = table.len() / 4 - 1;
         let mut at = hash as usize & mask;
@@ -754,15 +786,134 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         found.map(|i| self.slot(dict, 2 * i + 1))
     }
 
+    /// Removes pair `i` of a dict (element `i` of a set).
     pub(super) fn dict_remove(&mut self, r: ObjRef, i: usize) {
         self.dict_index_drop(r);
         let n = self.count(r);
-        let from = HEADER + (i + 1) * 2 * SLOT;
-        let to = HEADER + n * 2 * SLOT;
-        self.heap
-            .bytes_mut(r)
-            .copy_within(from..to, from - 2 * SLOT);
+        let entry = self.stride(r) * SLOT;
+        let from = HEADER + (i + 1) * entry;
+        let to = HEADER + n * entry;
+        self.heap.bytes_mut(r).copy_within(from..to, from - entry);
         self.set_count(r, n - 1);
+    }
+
+    // ---- sets --------------------------------------------------------
+
+    /// `s.add(key)`; `r` and `key` must be rooted.
+    pub(super) fn set_add(&mut self, r: ObjRef, key: Value<'a>) -> Result<(), Error> {
+        self.dict_index_update(r);
+        if self.dict_find(r, key)?.is_some() {
+            return Ok(());
+        }
+        let base = self.sp;
+        let result = (|| {
+            let k = self.stored(key)?;
+            self.push(k)?;
+            let n = self.count(r);
+            self.reserve(r, n + 1)?;
+            self.set_slot(r, n, k);
+            self.set_count(r, n + 1);
+            Ok(())
+        })();
+        self.sp = base;
+        result
+    }
+
+    /// Adds the elements of the iterable `it` (rooted) to set `r` (rooted).
+    fn set_extend(&mut self, r: ObjRef, it: Value<'a>) -> Result<(), Error> {
+        let it = self.iterable(it)?;
+        let base = self.sp;
+        self.push(it)?;
+        let mut state = 0;
+        let result = (|| {
+            while let Some(v) = self.iter_next(it, &mut state)? {
+                self.push(v)?;
+                self.set_add(r, v)?;
+                self.sp -= 1;
+            }
+            Ok(())
+        })();
+        self.sp = base;
+        result
+    }
+
+    /// `v` as a set: itself, or a new one of its elements. Pushed (rooted):
+    /// the caller resets the stack.
+    fn set_of(&mut self, v: Value<'a>) -> Result<ObjRef, Error> {
+        if let Some(r) = self.set_ref(v) {
+            self.push(v)?;
+            return Ok(r);
+        }
+        let r = self.new_container(Kind::Set, 0)?;
+        self.push(Value::Obj(r))?;
+        self.set_extend(r, v)?;
+        Ok(r)
+    }
+
+    /// Whether set `y` has element `x`.
+    fn set_has(&self, y: ObjRef, x: Value<'a>) -> bool {
+        matches!(self.dict_find(y, x), Ok(Some(_)))
+    }
+
+    /// Every element of set `x` is in set `y`.
+    fn set_subset(&self, x: ObjRef, y: ObjRef) -> bool {
+        self.count(x) <= self.count(y)
+            && (0..self.count(x)).all(|i| self.set_has(y, self.slot(x, i)))
+    }
+
+    /// A new set: `x | y`, `x & y`, `x - y` or `x ^ y` (both rooted).
+    fn set_combine(&mut self, op: BinOp, x: ObjRef, y: ObjRef) -> Result<Value<'a>, Error> {
+        let dst = self.new_container(Kind::Set, 0)?;
+        let base = self.sp;
+        self.push(Value::Obj(dst))?;
+        let result = (|| {
+            let both = |me: &Self, keep: bool, from: ObjRef, other: ObjRef, i: usize| {
+                me.set_has(other, me.slot(from, i)) == keep
+            };
+            match op {
+                BinOp::BitOr => {
+                    for (src, _) in [(x, ()), (y, ())] {
+                        for i in 0..self.count(src) {
+                            self.set_add(dst, self.slot(src, i))?;
+                        }
+                    }
+                }
+                BinOp::BitAnd | BinOp::Sub => {
+                    let keep = op == BinOp::BitAnd;
+                    for i in 0..self.count(x) {
+                        if both(self, keep, x, y, i) {
+                            self.set_add(dst, self.slot(x, i))?;
+                        }
+                    }
+                }
+                BinOp::BitXor => {
+                    for (a, b) in [(x, y), (y, x)] {
+                        for i in 0..self.count(a) {
+                            if both(self, false, a, b, i) {
+                                self.set_add(dst, self.slot(a, i))?;
+                            }
+                        }
+                    }
+                }
+                _ => return Err(Error::TypeError),
+            }
+            Ok(Value::Obj(dst))
+        })();
+        self.sp = base;
+        result
+    }
+
+    /// `<`, `<=`, `>`, `>=` of two sets (subsets), or `None` if `a` and `b`
+    /// aren't both sets.
+    pub(super) fn set_order(&self, op: CmpOp, a: Value<'a>, b: Value<'a>) -> Option<bool> {
+        let (x, y) = (self.set_ref(a)?, self.set_ref(b)?);
+        let (n, m) = (self.count(x), self.count(y));
+        Some(match op {
+            CmpOp::Lt => n < m && self.set_subset(x, y),
+            CmpOp::Le => self.set_subset(x, y),
+            CmpOp::Gt => m < n && self.set_subset(y, x),
+            _ => self.set_subset(y, x),
+        })
     }
 
     // ---- equality, ordering, membership --------------------------------
@@ -798,6 +949,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 let view = self.heap.view();
                 match kx {
                     Kind::Range => range_parts(&view, x) == range_parts(&view, y),
+                    Kind::Set => self.count(x) == self.count(y) && self.set_subset(x, y),
                     Kind::Dict => {
                         let n = self.count(x);
                         n == self.count(y)
@@ -883,7 +1035,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Kind::List | Kind::Tuple => {
                 Ok((0..self.count(r)).any(|i| self.equal(self.slot(r, i), x)))
             }
-            Kind::Dict => self.dict_find(r, x).map(|i| i.is_some()),
+            Kind::Dict | Kind::Set => self.dict_find(r, x).map(|i| i.is_some()),
             Kind::Range => {
                 let (start, _, step) = range_parts(&self.heap.view(), r);
                 let len = range_len(range_parts(&self.heap.view(), r));
@@ -937,6 +1089,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 let i = self.dict_find(r, index)?.ok_or(Error::KeyError)?;
                 Ok(self.slot(r, 2 * i + 1))
             }
+            // 'set' object is not subscriptable
+            Kind::Set => Err(Error::TypeError),
             Kind::Range => {
                 let parts = range_parts(&self.heap.view(), r);
                 let i = index.as_int().ok_or(Error::TypeError)?;
@@ -1043,13 +1197,16 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
 
     // ---- operators -----------------------------------------------------
 
-    /// `+` and `*` on lists and tuples.
+    /// `+` and `*` on lists and tuples; `|`, `&`, `-` and `^` on sets.
     pub(super) fn container_binop(
         &mut self,
         op: BinOp,
         lhs: Value<'a>,
         rhs: Value<'a>,
     ) -> Result<Value<'a>, Error> {
+        if let (Some(x), Some(y)) = (self.set_ref(lhs), self.set_ref(rhs)) {
+            return self.set_combine(op, x, y);
+        }
         match op {
             BinOp::Add => {
                 let (Some(x), Some(y)) = (self.seq(lhs), self.seq(rhs)) else {
@@ -1096,7 +1253,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     // ---- iteration -----------------------------------------------------
 
     /// The next element of `it` (rooted) at position `state`, or `None` at
-    /// the end. Works for lists, tuples, dicts (keys), ranges, strings and bytes.
+    /// the end. Works for lists, tuples, dicts (keys), sets, ranges, strings
+    /// and bytes.
     pub(super) fn iter_next(
         &mut self,
         it: Value<'a>,
@@ -1112,7 +1270,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                         (i < range_len(parts)).then(|| Value::Int(parts.0 + i as i64 * parts.2))
                     }
                     Kind::Dict => (i < self.count(r)).then(|| self.slot(r, 2 * i)),
-                    Kind::List | Kind::Tuple => (i < self.count(r)).then(|| self.slot(r, i)),
+                    Kind::List | Kind::Tuple | Kind::Set => {
+                        (i < self.count(r)).then(|| self.slot(r, i))
+                    }
                     Kind::File => return self.file_next_line(r),
                     _ => return Err(Error::TypeError),
                 };
@@ -1216,8 +1376,156 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         Some(match kind {
             Kind::List | Kind::Tuple => self.seq_method(r, kind, name, args),
             Kind::Dict => self.dict_method(r, name, args),
+            Kind::Set => self.set_method(r, name, args),
             _ => Err(Error::AttributeError),
         })
+    }
+
+    fn set_method(
+        &mut self,
+        r: ObjRef,
+        name: &str,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>, Error> {
+        let base = self.sp;
+        let result = (|| match (name, args) {
+            ("add", [x]) => self.set_add(r, *x).map(|()| Value::None),
+            ("remove" | "discard", [x]) => {
+                match self.dict_find(r, *x)? {
+                    Some(i) => self.dict_remove(r, i),
+                    None if name == "remove" => return Err(Error::KeyError),
+                    None => {}
+                }
+                Ok(Value::None)
+            }
+            ("pop", []) => {
+                let n = self.count(r);
+                if n == 0 {
+                    return Err(Error::KeyError); // pop from an empty set
+                }
+                let v = self.slot(r, n - 1);
+                self.dict_remove(r, n - 1);
+                Ok(v)
+            }
+            ("clear", []) => {
+                self.dict_index_drop(r);
+                self.set_count(r, 0);
+                Ok(Value::None)
+            }
+            ("copy", []) => self.set_combine(BinOp::BitOr, r, r),
+            ("update", _) => {
+                for &it in args {
+                    self.set_extend(r, it)?;
+                }
+                Ok(Value::None)
+            }
+            ("union", _) => {
+                let dst = self.set_combine(BinOp::BitOr, r, r)?;
+                self.push(dst)?;
+                let Value::Obj(d) = dst else {
+                    return Err(Error::TypeError);
+                };
+                for &it in args {
+                    self.set_extend(d, it)?;
+                }
+                Ok(dst)
+            }
+            ("intersection" | "difference", _) => {
+                let op = if name == "intersection" {
+                    BinOp::BitAnd
+                } else {
+                    BinOp::Sub
+                };
+                let mut acc = r;
+                for &it in args {
+                    let other = self.set_of(it)?;
+                    let next = self.set_combine(op, acc, other)?;
+                    self.push(next)?;
+                    acc = self.set_ref(next).ok_or(Error::TypeError)?;
+                }
+                if args.is_empty() {
+                    return self.set_combine(BinOp::BitOr, r, r);
+                }
+                Ok(Value::Obj(acc))
+            }
+            ("symmetric_difference", [it]) => {
+                let other = self.set_of(*it)?;
+                self.set_combine(BinOp::BitXor, r, other)
+            }
+            ("intersection_update" | "difference_update" | "symmetric_difference_update", _) => {
+                let op = match name {
+                    "intersection_update" => BinOp::BitAnd,
+                    "difference_update" => BinOp::Sub,
+                    _ => BinOp::BitXor,
+                };
+                for &it in args {
+                    let other = self.set_of(it)?;
+                    let next = self.set_combine(op, r, other)?;
+                    self.push(next)?;
+                    let n = self.set_ref(next).ok_or(Error::TypeError)?;
+                    self.set_assign(r, n)?;
+                }
+                Ok(Value::None)
+            }
+            ("issubset" | "issuperset" | "isdisjoint", [it]) => {
+                let other = self.set_of(*it)?;
+                Ok(Value::Bool(match name {
+                    "issubset" => self.set_subset(r, other),
+                    "issuperset" => self.set_subset(other, r),
+                    _ => (0..self.count(r)).all(|i| !self.set_has(other, self.slot(r, i))),
+                }))
+            }
+            _ => Err(Error::AttributeError),
+        })();
+        self.sp = base;
+        result
+    }
+
+    /// Set `r` gets the elements of set `src` (both rooted): the in-place
+    /// methods and `|=`, `&=`, `-=`, `^=`.
+    fn set_assign(&mut self, r: ObjRef, src: ObjRef) -> Result<(), Error> {
+        self.dict_index_drop(r);
+        self.set_count(r, 0);
+        let n = self.count(src);
+        self.reserve(r, n)?;
+        for i in 0..n {
+            let v = self.slot(src, i);
+            self.set_slot(r, i, v);
+        }
+        self.set_count(r, n);
+        Ok(())
+    }
+
+    /// `s |= t`, `s &= t`, `s -= t`, `s ^= t`: set `r` changed in place (as
+    /// Python does: every name for the set sees it); `None` for other
+    /// operators. `r` and `other` rooted.
+    pub(super) fn set_update_op(
+        &mut self,
+        r: ObjRef,
+        op: BinOp,
+        other: Value<'a>,
+    ) -> Option<Result<(), Error>> {
+        if !matches!(
+            op,
+            BinOp::BitOr | BinOp::BitAnd | BinOp::Sub | BinOp::BitXor
+        ) {
+            return None;
+        }
+        let Some(y) = self.set_ref(other) else {
+            return Some(Err(Error::TypeError));
+        };
+        let base = self.sp;
+        let result = (|| {
+            if op == BinOp::BitOr {
+                return self.set_extend(r, other);
+            }
+            let next = self.set_combine(op, r, y)?;
+            self.push(next)?;
+            let n = self.set_ref(next).ok_or(Error::TypeError)?;
+            self.set_assign(r, n)
+        })();
+        self.sp = base;
+        Some(result)
     }
 
     fn seq_method(
@@ -1478,6 +1786,20 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 _ => self.collect_list(*it, Kind::Tuple),
             },
             ("dict", []) => self.new_container(Kind::Dict, 0).map(Value::Obj),
+            ("set", []) => self.new_container(Kind::Set, 0).map(Value::Obj),
+            ("set", [it]) => {
+                let base = self.sp;
+                let r = self.set_of(*it).and_then(|r| {
+                    // A set given is copied
+                    if Value::Obj(r) == *it {
+                        self.set_combine(BinOp::BitOr, r, r)
+                    } else {
+                        Ok(Value::Obj(r))
+                    }
+                });
+                self.sp = base;
+                r
+            }
             ("dict", [d]) => match self.dict(*d) {
                 Some(r) => self.dict_method(r, "copy", &[]),
                 None => Err(Error::TypeError),

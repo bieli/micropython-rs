@@ -91,20 +91,24 @@ options = {
     "read_block_size": 0,
 }
 be = Backend(SerialConnection(port, thonny.BAUDRATE), clean=True, args=options)
-check("connected and prepared (flat file system)", (be._cwd, be._supports_directories()), ("", False))
+# A board's file system is flat; mpy-cli's folder has subfolders. Thonny
+# names files from "" (flat) or "/" (with directories)
+dirs = not args.port
+check("connected and prepared", (be._cwd, be._supports_directories()), ("/", True) if dirs else ("", False))
+ROOT = "/" if dirs else ""
 messages.clear()
 
 program = "# saved by Thonny 5\nfor i in range(3):\n    print('tick', i)\n"
-be._cmd_write_file(command(InlineCommand, "write_file", path="t_thonny.py", content_bytes=program.encode(),
+be._cmd_write_file(command(InlineCommand, "write_file", path=ROOT + "t_thonny.py", content_bytes=program.encode(),
                                  make_shebang_scripts_executable=False))
-info = be._cmd_get_dirs_children_info(command(InlineCommand, "get_dirs_children_info", paths=[""], include_hidden=False, node_id=1))
-check("file browser lists the file", info["data"][""].get("t_thonny.py", {}).get("size"), len(program))
-read = be._cmd_read_file(command(InlineCommand, "read_file", path="t_thonny.py"))
+info = be._cmd_get_dirs_children_info(command(InlineCommand, "get_dirs_children_info", paths=[ROOT], include_hidden=False, node_id=1))
+check("file browser lists the file", info["data"][ROOT].get("t_thonny.py", {}).get("size"), len(program))
+read = be._cmd_read_file(command(InlineCommand, "read_file", path=ROOT + "t_thonny.py"))
 check("read_file content", read["content_bytes"].decode(), program)
 
 blob = bytes(range(256)) * 9
-be._cmd_write_file(command(InlineCommand, "write_file", path="t_blob.bin", content_bytes=blob, make_shebang_scripts_executable=False))
-check("binary round trip", be._cmd_read_file(command(InlineCommand, "read_file", path="t_blob.bin"))["content_bytes"] == blob, True)
+be._cmd_write_file(command(InlineCommand, "write_file", path=ROOT + "t_blob.bin", content_bytes=blob, make_shebang_scripts_executable=False))
+check("binary round trip", be._cmd_read_file(command(InlineCommand, "read_file", path=ROOT + "t_blob.bin"))["content_bytes"] == blob, True)
 messages.clear()
 
 be._cmd_execute_source(command(ToplevelCommand, "execute_source", source="x = 6 * 7\nprint('x is', x)"))
@@ -129,11 +133,11 @@ be._connection.write(INTERRUPT_CMD)
 runner.join(10)
 check("Stop interrupts an endless loop", (runner.is_alive(), "KeyboardInterrupt" in output("stderr")), (False, True))
 
-info = be._cmd_get_fs_info(command(InlineCommand, "get_fs_info", path=""))
+info = be._cmd_get_fs_info(command(InlineCommand, "get_fs_info", path=ROOT))
 check("fs info", all(info.get(k) is not None for k in ("total", "used", "free")), True)
-be._cmd_delete(command(InlineCommand, "delete", paths=["t_thonny.py", "t_blob.bin"]))
-info = be._cmd_get_dirs_children_info(command(InlineCommand, "get_dirs_children_info", paths=[""], include_hidden=False, node_id=2))
-check("deleted", sorted(n for n in info["data"][""] if n.startswith("t_")), [])
+be._cmd_delete(command(InlineCommand, "delete", paths=[ROOT + "t_thonny.py", ROOT + "t_blob.bin"]))
+info = be._cmd_get_dirs_children_info(command(InlineCommand, "get_dirs_children_info", paths=[ROOT], include_hidden=False, node_id=2))
+check("deleted", sorted(n for n in info["data"][ROOT] if n.startswith("t_")), [])
 
 print("\nall Thonny 4/5 checks passed" if not failures else f"\n{failures} check(s) failed")
 if not args.port:

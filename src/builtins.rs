@@ -27,6 +27,7 @@ const NAMES: &[&str] = &[
     "dict",
     "range",
     "float",
+    "set",
     "NoneType",
     "function",
     "builtin_function_or_method",
@@ -71,9 +72,9 @@ const NAMES: &[&str] = &[
     "pow",
     "_irq_handler",
 ];
-const FIRST_FUNCTION: u8 = 15;
+const FIRST_FUNCTION: u8 = 16;
 /// Types that can't be called (`NoneType()`, `function()`, `module()`).
-const FIRST_UNCALLABLE_TYPE: u8 = 9;
+const FIRST_UNCALLABLE_TYPE: u8 = 10;
 
 /// `import builtins`: its attributes are the built-in functions, types and
 /// exception classes (see `Interpreter::builtins_attr`).
@@ -175,6 +176,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Kind::List => "list",
                 Kind::Tuple => "tuple",
                 Kind::Dict => "dict",
+                Kind::Set => "set",
                 Kind::File => "TextIOWrapper",
                 Kind::BoundMethod => "builtin_function_or_method",
                 Kind::Class => "type",
@@ -313,6 +315,25 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Some(Kind::List) => LIST,
                 Some(Kind::Tuple) => &["index", "count"],
                 Some(Kind::Dict) => DICT,
+                Some(Kind::Set) => &[
+                    "add",
+                    "remove",
+                    "discard",
+                    "pop",
+                    "clear",
+                    "copy",
+                    "update",
+                    "union",
+                    "intersection",
+                    "difference",
+                    "symmetric_difference",
+                    "intersection_update",
+                    "difference_update",
+                    "symmetric_difference_update",
+                    "issubset",
+                    "issuperset",
+                    "isdisjoint",
+                ],
                 Some(Kind::File) => &[
                     "read",
                     "readline",

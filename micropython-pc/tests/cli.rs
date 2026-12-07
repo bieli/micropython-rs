@@ -352,7 +352,7 @@ fn folders() {
     );
     assert_eq!(
         text(&out.stdout),
-        "''\n\
+        "'/'\n\
          ['lib', 'main.py', 'notes.txt'] ['helper.py'] ('lib', 16384)\n\
          16384 32768 8 0\n\
          /lib ['helper.py'] 42 one\n\

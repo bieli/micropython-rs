@@ -4,7 +4,7 @@
 //!
 //! The folder is the script's `/`: a path starting with `/` starts there,
 //! others in the current folder, and `..` never climbs above it (as `/..`
-//! is `/`). `os.getcwd()` is `''` there, as on a board (see `getcwd`). Names are the PC's (spaces too), but not `\`, `:` or NUL, so a
+//! is `/`). Names are the PC's (spaces too), but not `\`, `:` or NUL, so a
 //! path can't turn into a Windows drive or another folder's.
 //!
 //! Writing works as in CPython: `open(name, 'w')` empties the file and each
@@ -275,14 +275,9 @@ impl FileSystem for DirFs {
         }
     }
 
-    /// `''` at the root, as a board's flat file system answers: tools
-    /// that know folders only from a board with littlefs (Thonny 3.2.7: its
-    /// directory mode needs set literals, which the interpreter doesn't
-    /// have yet) then treat the root as a board's. Below it, `/lib`.
+    /// `/` at the root, `/lib` below it, as on a board with littlefs (so
+    /// Thonny shows the folders: its directory mode).
     fn getcwd(&mut self, out: &mut [u8]) -> Result<usize, FsError> {
-        if self.cwd.is_empty() {
-            return Ok(0);
-        }
         DirFs::absolute(&self.cwd, out)
     }
 }

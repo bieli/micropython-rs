@@ -50,6 +50,9 @@ pub enum Kind {
     List,
     Tuple,
     Dict,
+    /// A set: its elements in insertion order, one slot each, found like a
+    /// dict's keys (and with the same hash index when it's big).
+    Set,
     /// `range(start, stop, step)`: three i64.
     Range,
     /// An exception instance: laid out like a tuple of its class number
@@ -82,6 +85,7 @@ impl Kind {
             Kind::List
                 | Kind::Tuple
                 | Kind::Dict
+                | Kind::Set
                 | Kind::Exception
                 | Kind::File
                 | Kind::BoundMethod

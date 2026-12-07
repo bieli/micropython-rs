@@ -179,14 +179,17 @@ pub enum Item<'a> {
     BuildTuple(u8),
     /// `{k: v, ...}`: pops `n` key/value pairs, pushes a new dict.
     BuildDict(u8),
-    /// A comprehension: `[a for targets in iter if cond ...]` or
-    /// `{a: b for targets in iter if cond ...}`. The header is followed by
-    /// its parts, each a complete expression of the given length: `a`, `b`
-    /// (dict only), `targets` `Ident` items, `iter`, `cond` (0 if there's no
-    /// `if`; several `if`s are one condition joined by `and`), then `more`
-    /// items of further `for` clauses (`CompFor`, nested inside this one).
+    /// `{a, b}`: pops `n` values, pushes a new set.
+    BuildSet(u8),
+    /// A comprehension: `[a for targets in iter if cond ...]`,
+    /// `{a: b for targets in iter if cond ...}` or `{a for ...}`. The header
+    /// is followed by its parts, each a complete expression of the given
+    /// length: `a`, `b` (dict only), `targets` `Ident` items, `iter`, `cond`
+    /// (0 if there's no `if`; several `if`s are one condition joined by
+    /// `and`), then `more` items of further `for` clauses (`CompFor`, nested
+    /// inside this one).
     Comp {
-        dict: bool,
+        kind: CompKind,
         targets: u8,
         a: u8,
         b: u8,
@@ -207,6 +210,14 @@ pub enum Item<'a> {
         cond: u8,
         b: u8,
     },
+}
+
+/// What a comprehension makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompKind {
+    List,
+    Dict,
+    Set,
 }
 
 /// A range of RPN items inside a statement's `Code` buffer.
@@ -1403,7 +1414,7 @@ impl<'a> Parser<'a> {
         &mut self,
         code: &mut Code<'a>,
         start: usize,
-        dict: bool,
+        kind: CompKind,
         a: usize,
     ) -> Result<(), Error> {
         let len = |n: usize| u8::try_from(n).map_err(|_| Error::TooComplex);
@@ -1431,7 +1442,7 @@ impl<'a> Parser<'a> {
         code.insert(
             start,
             Item::Comp {
-                dict,
+                kind,
                 targets,
                 a: len(a)?,
                 b: len(b)?,
@@ -1459,17 +1470,33 @@ impl<'a> Parser<'a> {
         let start = code.len;
         self.parse_test(code)?;
         let key_len = code.len - start;
-        let dict = open == Token::LBrace;
+        // `{a: b, ...}` is a dict, `{a, ...}` a set (`{}`: an empty dict)
+        let set = open == Token::LBrace && self.current != Token::Colon;
+        let dict = open == Token::LBrace && !set;
         if dict {
-            // Sets (`{a, b}`) aren't supported
             self.expect(Token::Colon)?;
             self.nested(|p| p.parse_test(code))?;
         }
         if self.current == Token::For {
-            let a = if dict { key_len } else { code.len - start };
-            self.parse_comprehension(code, start, dict, a)?;
+            let (kind, a) = if dict {
+                (CompKind::Dict, key_len)
+            } else if set {
+                (CompKind::Set, key_len)
+            } else {
+                (CompKind::List, code.len - start)
+            };
+            self.parse_comprehension(code, start, kind, a)?;
             // `(x for x in y)` is evaluated as a list (no generators)
             return self.expect(close);
+        }
+        if set {
+            let n = if self.current == Token::Comma {
+                self.parse_more_elements(code, close)?
+            } else {
+                1
+            };
+            self.expect(close)?;
+            return code.push(Item::BuildSet(n));
         }
         let mut n = 1u8;
         if dict {
@@ -1902,7 +1929,7 @@ impl<'a> Parser<'a> {
             argc += 1;
             // `sum(x for x in y)`: a generator as the only argument
             if argc == 1 && self.current == Token::For {
-                self.parse_comprehension(code, start, false, code.len - start)?;
+                self.parse_comprehension(code, start, CompKind::List, code.len - start)?;
                 break;
             }
 

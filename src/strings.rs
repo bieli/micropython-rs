@@ -415,7 +415,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             return false;
         };
         let slots = match self.heap.kind(r) {
-            Kind::List | Kind::Tuple => self.count(r),
+            Kind::List | Kind::Tuple | Kind::Set => self.count(r),
             Kind::Dict => 2 * self.count(r),
             _ => return false,
         };
@@ -435,6 +435,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         };
         let kind = self.heap.kind(r);
         let n = self.count(r);
+        if kind == Kind::Set && n == 0 {
+            return Ok(Value::Str("set()"));
+        }
         let base = self.sp;
         let result = (|| {
             let (open, close) = match kind {

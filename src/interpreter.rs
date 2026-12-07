@@ -52,7 +52,7 @@ use core::cmp::Ordering as CmpOrdering;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast_parser::{
-    BinOp, CmpOp, Code, Expr, Item, Parser, ParserMark, Stmt, Targets, MAX_CALL_ARGS,
+    BinOp, CmpOp, Code, CompKind, Expr, Item, Parser, ParserMark, Stmt, Targets, MAX_CALL_ARGS,
     MAX_COMP_CLAUSES, MAX_PARAMS, MAX_TARGETS, STAR_ARGS, STAR_KWARGS,
 };
 use crate::heap::{Heap, Kind, ObjRef};
@@ -1094,6 +1094,22 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                         self.sp = base;
                         result?;
                         return Ok(Flow::Normal);
+                    }
+                    if let (Value::Obj(r), Some(Kind::Set)) = (current, self.obj_kind(current)) {
+                        // `set |= other` (and `&=`, `-=`, `^=`) changes the set itself
+                        let base = self.sp;
+                        let result = self.push(current).and_then(|()| {
+                            let rhs = self.eval_expr(code, expr)?;
+                            self.push(rhs)?;
+                            match self.set_update_op(r, op, rhs) {
+                                Some(done) => done.map(|()| true),
+                                None => Ok(false),
+                            }
+                        });
+                        self.sp = base;
+                        if result? {
+                            return Ok(Flow::Normal);
+                        }
                     }
                     // Both operands stay on the value stack while `op` may allocate
                     let base = self.sp;
@@ -2522,6 +2538,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Item::BuildList(n) => self.build(Kind::List, n as usize)?,
                 Item::BuildTuple(n) => self.build(Kind::Tuple, n as usize)?,
                 Item::BuildDict(n) => self.build(Kind::Dict, n as usize)?,
+                Item::BuildSet(n) => self.build(Kind::Set, n as usize)?,
                 Item::IfElse { a, cond, b } => {
                     let (a, cond, b) = (a as usize, cond as usize, b as usize);
                     let parts = &items[i..i + a + cond + b];
@@ -2536,7 +2553,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     self.eval_items(chosen)?;
                 }
                 Item::Comp {
-                    dict,
+                    kind,
                     targets,
                     a,
                     b,
@@ -2548,7 +2565,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     let total = lens.iter().sum::<usize>() + more as usize;
                     let parts = &items[i..i + total];
                     i += total;
-                    self.comprehension(dict, parts, lens)?;
+                    self.comprehension(kind, parts, lens)?;
                 }
                 // Read by `comprehension` (never reached on its own)
                 Item::CompFor { .. } => return Err(Error::InvalidSyntax),
@@ -2835,14 +2852,15 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
     }
 
-    /// Runs a comprehension (see `Item::Comp`) and pushes the new list/dict.
+    /// Runs a comprehension (see `Item::Comp`) and pushes the new list, dict
+    /// or set.
     /// Its `for` clauses nest as loops, outermost first; each clause's
     /// iterable is evaluated when its loop starts (so it can use the outer
     /// loops' variables), and its condition filters before the inner ones.
     #[inline(never)]
     fn comprehension(
         &mut self,
-        dict: bool,
+        kind: CompKind,
         parts: &[Item<'a>],
         lens: [usize; 5],
     ) -> Result<(), Error> {
@@ -2885,7 +2903,14 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         let clauses = &clauses[..n];
 
         let base = self.sp;
-        let result = self.new_container(if dict { Kind::Dict } else { Kind::List }, 0)?;
+        let result = self.new_container(
+            match kind {
+                CompKind::List => Kind::List,
+                CompKind::Dict => Kind::Dict,
+                CompKind::Set => Kind::Set,
+            },
+            0,
+        )?;
         self.push(Value::Obj(result))?;
         // Like Python 3, the loop variables don't leak: save what they were
         // (kept on the stack, so the old values stay rooted), each name once
@@ -2905,7 +2930,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
         let saved = self.sp - count;
 
-        let outcome = self.comp_loop(clauses, 0, elem, value, dict, result);
+        let outcome = self.comp_loop(clauses, 0, elem, value, kind, result);
 
         // Restore (or remove) the loop variables
         for k in 0..count {
@@ -2929,7 +2954,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         level: usize,
         elem: &[Item<'a>],
         value: &[Item<'a>],
-        dict: bool,
+        kind: CompKind,
         result: ObjRef,
     ) -> Result<(), Error> {
         let clause = &clauses[level];
@@ -2957,15 +2982,17 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     }
                 }
                 if level + 1 < clauses.len() {
-                    self.comp_loop(clauses, level + 1, elem, value, dict, result)?;
+                    self.comp_loop(clauses, level + 1, elem, value, kind, result)?;
                 } else {
                     let top = self.sp;
                     let k = self.eval_items(elem)?;
-                    if dict {
-                        let v = self.eval_items(value)?;
-                        self.dict_set(result, k, v)?;
-                    } else {
-                        self.list_append(result, k)?;
+                    match kind {
+                        CompKind::Dict => {
+                            let v = self.eval_items(value)?;
+                            self.dict_set(result, k, v)?;
+                        }
+                        CompKind::Set => self.set_add(result, k)?,
+                        CompKind::List => self.list_append(result, k)?,
                     }
                     self.sp = top;
                 }
@@ -3068,6 +3095,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 CmpOp::Eq => Ok(self.equal(lhs, rhs)),
                 CmpOp::Ne => Ok(!self.equal(lhs, rhs)),
                 _ => {
+                    // Sets: subsets
+                    if let Some(result) = self.set_order(op, lhs, rhs) {
+                        return Ok(result);
+                    }
                     let ordering = self.seq_order(lhs, rhs)?;
                     Ok(match op {
                         CmpOp::Lt => ordering == CmpOrdering::Less,
@@ -5599,6 +5630,7 @@ print(outer(), count)
             case!("functions"),
             case!("modules", cfg!(all(feature = "files", feature = "modules"))),
             case!("readme_examples", medium),
+            case!("sets"),
         ] {
             if !enabled {
                 continue;
@@ -5659,7 +5691,8 @@ print(outer(), count)
             ("for a, b in [1]:\n    pass", Error::TypeError),
             // As CPython: `y` isn't defined yet when the outer loop starts
             ("[x for x in y for y in z]", Error::UnknownIdentifier),
-            ("{1, 2}", Error::UnexpectedToken),
+            ("{[1], 2}", Error::TypeError),
+            ("{1, 2}[0]", Error::TypeError),
         ] {
             assert_eq!(run_err(src).0, err, "{}", src);
         }

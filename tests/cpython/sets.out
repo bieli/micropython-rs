@@ -1,0 +1,29 @@
+[1, 2, 3] 3 True False True
+set() True True False True
+True True False True
+[1, 4, 9]
+[1, 2, 3, 4, 5] [3, 4] [1, 2] [1, 2, 5]
+True True False True False True False
+[1, 2, 3, 4, 5, 9] [3, 4] [3, 4] [1, 2, 3, 6]
+True True True False
+3 True True True
+KeyError remove
+7 set()
+KeyError pop
+[2, 3] True
+[2, 4] [2, 4]
+[2, 3]
+[2]
+[5]
+4
+False True
+set() 0
+TypeError unhashable
+TypeError set in set
+TypeError index
+TypeError | list
+{} True {1: 2} [{1}] {'k': {2}} ({5},)
+100 True False 50
+one element /
+6 9 2 ['a', 'b']
+3 ['cat', 'dog', 'the'] ['c', 'd', 't']
