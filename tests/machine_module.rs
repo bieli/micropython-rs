@@ -60,6 +60,7 @@ const FUNCTIONS: &[HwFn] = &[
     HwFn::new("wdt_enable", "timeout_ms", ""),
     HwFn::new("wdt_feed", "", ""),
     HwFn::new("reset", "", ""),
+    HwFn::with_args("deepsleep", 0, 1, "[ms]", ""),
     HwFn::new("reset_cause", "", ""),
     HwFn::new("unique_id", "", "").returning_bytes(),
     HwFn::new("cpu_freq", "", ""),
