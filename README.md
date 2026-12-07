@@ -2829,7 +2829,7 @@ terminal against it on a PC without a board.
 | [`scripts/yard_lights.py`](micropython-esp32/scripts/yard_lights.py) | Yard lights: an LED strip on at sunset and off at sunrise, for months. Sunrise/sunset computed from the location, the clock from NTP, EU summer time, a watchdog, a status screen. See [Yard lights app](#yard-lights-app) (`FEATURES=tft,wifi`) |
 | [`scripts/wifi_scanner.py`](micropython-esp32/scripts/wifi_scanner.py) | A Wi-Fi scanner app in the calculator's style: networks strongest first with signal bars, dBm, channel and security; a details page with signal quality and BSSID; two-button navigation (`FEATURES=tft,wifi`); on a PC: `mpy-cli micropython-esp32/scripts/wifi_scanner.py`, in a window with the laptop's Wi-Fi card |
 | [`scripts/wifi_ap.py`](micropython-esp32/scripts/wifi_ap.py) | `network.WLAN(network.AP_IF)`: the board's own Wi-Fi network, showing devices as they join and leave (`FEATURES=wifi`) |
-| [`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py) | VIBE RADAR: how far away is the other board? ESP-NOW distance from the signal both ways, a radar, an RSSI scope, link stats, hot & cold, boops; TTGO with `L`/`R` buttons, headless (LED, serial) on other boards (`FEATURES=tft,espnow`) |
+| [`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py) | VIBE RADAR: how far away is the other board? ESP-NOW distance from the signal both ways, a radar, an RSSI scope, link stats, hot & cold, boops; TTGO with `L`/`R` buttons, headless (LED, serial) on other boards (`FEATURES=tft,espnow`). For batteries: 30 s without a friend heard or a button pressed, deep sleep (screen off, counted down for 5 s); RESET starts it again |
 | [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) | `espnow`: boards broadcasting to each other and sending direct messages, with no access point; the same script on each (`FEATURES=espnow`) |
 | [`scripts/wifi_connect.py`](micropython-esp32/scripts/wifi_connect.py) | `network.WLAN`: scan, connect with error handling, `ifconfig()` (`FEATURES=wifi`) |
 | [`scripts/machine_demo.py`](micropython-esp32/scripts/machine_demo.py) | `from machine import Pin, ADC, PWM, I2C, UART, SPI, WDT`: the `machine` module, checked with two jumper wires |
@@ -2997,7 +2997,7 @@ Pins are plain GPIO numbers.
 | SPI | `spi_init(sck, mosi, miso, [khz], [mode])`, `spi_write(data)`, `spi_transfer(data)`, `spi_read(n, [fill])` | SPI3 master, default 1000 kHz (10 to 40 000) and mode 0 (0–3). Chip select is yours: a GPIO with `pin_write`. `spi_transfer` returns the bytes read while sending; `spi_read` sends `fill` (default 0) |
 | Watchdog | `wdt_enable(timeout_ms)`, `wdt_feed()`, `wdt_disable()` | The RTC watchdog resets the whole board when it isn't fed in time. `sleep_ms` feeds it automatically every 100 ms; the `>>>` prompt doesn't, so after a script ends (an error, Ctrl-C) the board resets and runs `main.py` again |
 | Clock | `rtc_set(seconds, [microseconds])`, `wifi_ntp(host, [timeout_ms])` (`wifi` only) | The wall clock behind `time.time()`, in seconds since 2000-01-01 UTC (MicroPython's ESP32 epoch). It starts at 2000-01-01 after a reset (no battery) and survives soft resets. `wifi_ntp` asks an NTP server (a name, looked up with the router's DNS server, or an IP address) and returns microseconds since 2000; `OSError` when it doesn't answer. Use them through `ntptime` and `machine.RTC` |
-| System | `reset()`, `reset_cause()`, `stack_peak()`, `unique_id()`, `cpu_freq()`, `cpu_info()`, `cpu_bench(name, [pin])` | `reset_cause()` returns `PWRON_RESET`, `HARD_RESET`, `WDT_RESET`, `DEEPSLEEP_RESET` or `SOFT_RESET` (MicroPython's values). The firmware also prints the reset reason at boot. `stack_peak()`: the most bytes of the main stack used since its previous call (or boot), see [Stack budget](#stack-budget-measured-on-the-esp32). `unique_id()`: the chip's MAC address (6 bytes). `cpu_freq()`: the CPU clock in Hz (`CPU_MHZ`, 80 MHz by default) |
+| System | `reset()`, `deepsleep([ms])`, `reset_cause()`, `stack_peak()`, `unique_id()`, `cpu_freq()`, `cpu_info()`, `cpu_bench(name, [pin])` | `reset_cause()` returns `PWRON_RESET`, `HARD_RESET`, `WDT_RESET`, `DEEPSLEEP_RESET` or `SOFT_RESET` (MicroPython's values). The firmware also prints the reset reason at boot. `deepsleep()`: the chip off but its RTC (microamps), until RESET or power; `deepsleep(ms)`: also woken `ms` later. Waking is a boot (`main.py` again), nothing of the script is kept. `stack_peak()`: the most bytes of the main stack used since its previous call (or boot), see [Stack budget](#stack-budget-measured-on-the-esp32). `unique_id()`: the chip's MAC address (6 bytes). `cpu_freq()`: the CPU clock in Hz (`CPU_MHZ`, 80 MHz by default) |
 | Battery (`tft` only) | `battery_mv([samples])` | Battery voltage in mV: switches on the TTGO's divider (`ADC_EN`, GPIO14), reads GPIO34, doubles it, switches the divider off |
 | TFT (`tft` only) | `cls()`, `color(r, g, b)`, `text(x, y, s)`, `rect(x, y, w, h)`, `backlight(on)` | `color` sets the text and fill color (0–255 per channel). `text` and `rect` draw at pixel positions. `WIDTH` and `HEIGHT` are 240 and 135 |
 
@@ -3039,7 +3039,7 @@ memory. A `machine.py` on the board's file system comes first, as in MicroPython
 | `Pin.irq(handler=, trigger=)` | `handler(pin)` after an edge: `Pin.IRQ_RISING`, `Pin.IRQ_FALLING`, or both (`IRQ_RISING \| IRQ_FALLING`, the default); `irq(handler=None)` turns it off. Level triggers (`IRQ_LOW_LEVEL`, `IRQ_HIGH_LEVEL`) raise `ValueError` |
 | `Timer(id, mode=, period=, freq=, callback=)` | `Timer.PERIODIC`, `Timer.ONE_SHOT`; `period` in ms (`tick_hz=` changes the unit) or `freq` in Hz; `init(...)`, `deinit()`; `callback(timer)`. Ids 0-3 (and -1), software timers |
 | `WDT(timeout=)` | `feed()` |
-| functions | `reset()`, `reset_cause()` and its constants, `unique_id()`, `freq()` (fixed when building: `CPU_MHZ`; another value raises `ValueError`), `lightsleep(ms)` (waits) |
+| functions | `reset()`, `reset_cause()` and its constants, `unique_id()`, `freq()` (fixed when building: `CPU_MHZ`; another value raises `ValueError`), `lightsleep(ms)` (waits), `deepsleep([ms])` (only RESET wakes it, or `ms` later; waking is a boot) |
 
 ```python
 from machine import Pin, Timer
@@ -3416,6 +3416,7 @@ display.text(8, 120, 'hello', display.YELLOW, display.BLUE)  # text color, backg
 |--------------------|-------|
 | `fill(color)` | The whole screen. Also moves the console cursor to the top |
 | `backlight(on)` | Backlight off (0) or on (1); the picture stays. It's on again when a script ends |
+| `sleep()` | Backlight off and the ST7789 asleep (its `SLPIN`), before `machine.deepsleep()`; `backlight(1)` wakes it (120 ms) |
 | `pixel(x, y, [color])` | One pixel |
 | `line(x0, y0, x1, y1, [color])`, `hline(x, y, w, [color])`, `vline(x, y, h, [color])` | Lines |
 | `rect(x, y, w, h, [color])`, `fill_rect(...)` | Rectangle outline / filled |

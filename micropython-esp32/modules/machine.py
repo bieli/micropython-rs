@@ -26,6 +26,7 @@ SOFT_RESET = SOFT_RESET
 
 reset = reset
 reset_cause = reset_cause
+deepsleep = deepsleep          # deepsleep(): only RESET wakes it; deepsleep(ms): also ms later
 unique_id = unique_id
 lightsleep = sleep_ms
 

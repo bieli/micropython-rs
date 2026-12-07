@@ -24,6 +24,11 @@
 # BOOT boops (hold: calibrate at 1 m), status lines go to the serial port;
 # they follow the friend's LONG RANGE switch.
 #
+# On a battery: 30 s without a friend heard and without a button pressed,
+# the board goes to deep sleep (the screen and radio off, the chip at
+# microamps; the last 5 s are counted down, a button press cancels it).
+# Only the RESET button (or power) starts the radar again.
+#
 # What it teaches: RSSI is noisy (smoothing), it's not the same both ways
 # (antennas, orientation: see STATS), a MAC-level ACK tells link quality and
 # airtime, and the path loss exponent decides everything beyond 1 m.
@@ -64,6 +69,8 @@ SENSITIVITY = -90            # dBm: about the weakest packet ESP-NOW still gets
 HISTORY = 115                # RSSI samples kept for the scope (2 px each)
 CFG = 'vibe.cfg'
 LR_RATE = 41                 # ESP-NOW rate in long range: 250 kbps (42: 500 kbps)
+SLEEP_MS = 30000             # alone and untouched this long: deep sleep
+WARN_MS = 5000               # ... counted down on the screen for the last 5 s
 
 # Path loss exponent presets: (name, n)
 ENVS = [('OPEN AIR', 2.0), ('INDOOR', 2.7), ('THRU WALLS', 3.5)]
@@ -76,6 +83,12 @@ ADJ = ['NEON', 'CHILL', 'COSMIC', 'SNEAKY', 'TURBO', 'PIXEL', 'LOFI', 'GLITCHY',
        'SPICY', 'COZY', 'HYPER', 'SALTY', 'MELLOW', 'RETRO', 'QUANTUM', 'FERAL']
 ANIMAL = ['FOX', 'OTTER', 'AXOLOTL', 'CAPYBARA', 'GECKO', 'PANDA', 'RACCOON', 'CORGI',
           'FROG', 'LYNX', 'SHIBA', 'MOTH', 'KOI', 'YAK', 'NARWHAL', 'CRAB']
+
+# Deep sleep: a firmware from before machine.deepsleep() never sleeps
+try:
+    deepsleep
+except NameError:
+    deepsleep = None
 
 # The calibration, environment and long range survive a reset
 rssi_1m = -45
@@ -165,6 +178,7 @@ cal_n = 0
 combo_until = now        # both buttons held: ignore the second long press
 led = False
 next_blink = now
+last_active = now        # a button or a friend's message: awake for SLEEP_MS more
 
 if not HEADLESS:
     BLACK = display.BLACK
@@ -324,6 +338,24 @@ def draw_stats():
     display.text(2, y, 'RANGE about %d m (at %d dBm)' % (int(reach), SENSITIVITY), display.YELLOW)
 
 
+def sleep_now():
+    # Screen and backlight off, then the chip: a wake-up (RESET) is a boot
+    print('%s: %d s without a friend or a button: deep sleep (RESET wakes it)' % (me, SLEEP_MS // 1000))
+    if HEADLESS:
+        led_off()
+    else:
+        display.fill(BLACK)
+        display.font(3)
+        display.text(120 - display.text_width('zzz...') // 2, 35, 'zzz...', display.rgb(120, 80, 200))
+        display.font(1)
+        display.text(120 - display.text_width('no friend nearby') // 2, 78, 'no friend nearby', DIM)
+        display.text(120 - display.text_width('press RST to wake me') // 2, 92, 'press RST to wake me', WHITE)
+        time.sleep_ms(1500)
+        display.sleep()
+    time.sleep_ms(50)            # the message leaves the serial port
+    deepsleep()
+
+
 def draw_frame():
     # Title bar and hints: once per screen change
     display.fill(BLACK)
@@ -372,6 +404,7 @@ while True:
             dirty = True
         rx += 1
         last_heard = now
+        last_active = now
         r = e.peers_table[host][0]
         mine = r if mine is None else mine * 0.75 + r * 0.25
         kind = msg[2]
@@ -460,6 +493,8 @@ while True:
 
     # 5. Buttons (also the loop's pause: up to 10 ms)
     ev = buttons.wait(10)
+    if ev != buttons.NONE:
+        last_active = now
     if ev == buttons.LEFT:
         if HEADLESS:
             ev = buttons.RIGHT                                 # BOOT boops
@@ -507,7 +542,16 @@ while True:
         toast_until = time.ticks_add(now, 2000)
         dirty = True
 
-    # 6. Output
+    # 6. Alone and untouched: deep sleep, the last seconds counted down
+    if deepsleep is not None:
+        idle = time.ticks_diff(now, last_active)
+        if idle >= SLEEP_MS:
+            sleep_now()
+        if idle >= SLEEP_MS - WARN_MS and not HEADLESS:
+            toast = 'sleep in %d s: press a button' % ((SLEEP_MS - idle + 999) // 1000)
+            toast_until = time.ticks_add(now, 300)
+
+    # 7. Output
     if HEADLESS:
         # The LED: a blink per 0.1-2 s, faster when closer; a boop flashes it
         if time.ticks_diff(boop_until, now) > 0:

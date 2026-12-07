@@ -32,6 +32,11 @@ pub const DISPLAY_MODULE: Module = Module {
             "on",
             "Backlight on (1) or off (0): the screen keeps its picture; on again after a script",
         ),
+        HwFn::new(
+            "sleep",
+            "",
+            "Backlight off, the panel asleep (before machine.deepsleep()); backlight(1) wakes it",
+        ),
         HwFn::with_args("pixel", 2, 3, "x, y, [color]", "Set one pixel"),
         HwFn::with_args(
             "line",
@@ -160,6 +165,7 @@ pub fn call(
     match name {
         "fill" => console.fill_screen(color(0)?),
         "backlight" => console.set_backlight(args[0].int()? != 0),
+        "sleep" => console.sleep(),
         "pixel" => console.draw_pixel(coord(0)?, coord(1)?, color(2)?),
         "line" => console.draw_line(point(0)?, point(2)?, color(4)?),
         "hline" => {

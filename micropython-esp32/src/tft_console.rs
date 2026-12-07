@@ -262,10 +262,30 @@ impl<'d> TftConsole<'d> {
 
     pub fn set_backlight(&mut self, on: bool) {
         if on {
+            // After `sleep`: the panel wakes first (120 ms)
+            if self.panel().is_sleeping() {
+                let _ = self.panel().wake(&mut Delay::new());
+            }
             self.backlight.set_high();
         } else {
             self.backlight.set_low();
         }
+    }
+
+    /// Backlight off and the ST7789 asleep (its `SLPIN`: microamps instead of
+    /// milliamps), before `machine.deepsleep()`. `set_backlight(true)` wakes
+    /// it; a reset does too.
+    pub fn sleep(&mut self) {
+        self.backlight.set_low();
+        let _ = self.panel().sleep(&mut Delay::new());
+    }
+
+    /// The ST7789 itself (under the VGA mirror, with `vga`).
+    fn panel(&mut self) -> &mut TtgoDisplay<'d> {
+        #[cfg(feature = "vga")]
+        return &mut self.display.0;
+        #[cfg(not(feature = "vga"))]
+        return &mut self.display;
     }
 
     /// Clears the screen and moves the console cursor to the top.

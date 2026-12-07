@@ -165,6 +165,7 @@ macro_rules! board_functions {
             micropython_rs::HwFn::new("wdt_feed", "", "Feed the watchdog"),
             micropython_rs::HwFn::new("wdt_disable", "", "Turn the watchdog off"),
             micropython_rs::HwFn::new("reset", "", "Restart the board"),
+            micropython_rs::HwFn::with_args("deepsleep", 0, 1, "[ms]", "Deep sleep (about 10 uA for the chip): only RESET wakes it, or ms later; it then boots as after a reset"),
             micropython_rs::HwFn::new("reset_cause", "", "PWRON_RESET, WDT_RESET, SOFT_RESET, ..."),
             micropython_rs::HwFn::new("stack_peak", "", "Most stack bytes used since the last call"),
             micropython_rs::HwFn::new("unique_id", "", "The chip's MAC address (6 bytes)").returning_bytes(),
@@ -732,6 +733,19 @@ impl<'d> Board<'d> {
                 Ok(None)
             }
             "reset" => esp_hal::system::software_reset(),
+            "deepsleep" => {
+                // The chip off but its RTC: a wake-up is a boot (reset_cause()
+                // DEEPSLEEP_RESET), nothing of the script is kept
+                use esp_hal::rtc_cntl::sleep::TimerWakeupSource;
+                match args.first() {
+                    Some(ms) => {
+                        let ms = non_negative(ms.int()?)? as u64;
+                        let timer = TimerWakeupSource::new(core::time::Duration::from_millis(ms));
+                        self.rtc.sleep_deep(&[&timer])
+                    }
+                    None => self.rtc.sleep_deep(&[]),
+                }
+            }
             "reset_cause" => Ok(Some(reset_cause())),
             "stack_peak" => Ok(Some(crate::stack::peak_and_repaint() as i64)),
             _ => Err(Error::UnknownIdentifier),
