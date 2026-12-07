@@ -576,3 +576,77 @@ fn uart_over_a_pseudo_terminal() {
     let stdout = text(&out.stdout);
     assert_eq!(stdout, expected, "{}", text(&out.stderr));
 }
+
+#[test]
+fn sockets_and_json_on_localhost() {
+    // A server and its client in one script (the OS completes the
+    // connection before accept()), UDP both ways, the timeouts and errors
+    // with MicroPython's errno numbers on every OS, json over the wire
+    let out = run_with(
+        &["--no-window"],
+        "sockets",
+        r#"import socket, json
+srv = socket.socket()
+srv.bind(('127.0.0.1', 0))
+srv.listen(1)
+port = srv.getsockname()[1]
+print('port>0', port > 0)
+c = socket.socket()
+c.connect(('localhost', port))
+conn, peer = srv.accept()
+print('peer', peer[0])
+c.send(b'hello\nworld')
+print(conn.readline(), conn.recv(5))
+conn.sendall(json.dumps({'ok': True}).encode())
+print(json.loads(c.recv(100)))
+conn.settimeout(0.2)
+try:
+    conn.recv(10)
+except OSError as e:
+    print('timeout', e.errno, e)
+conn.setblocking(False)
+try:
+    conn.recv(10)
+except OSError as e:
+    print('nonblocking', e.errno)
+c.close()
+conn.setblocking(True)
+print('closed', conn.recv(10))
+conn.close(); srv.close()
+try:
+    socket.socket().connect(('127.0.0.1', port))
+except OSError as e:
+    print('refused', e.errno)
+u1 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u1.bind(('127.0.0.1', 0))
+u2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u2.sendto(b'ping', u1.getsockname())
+data, frm = u1.recvfrom(100)
+print('udp', data, frm[0])
+u1.sendto(b'pong', frm)
+print('udp back', u2.recv(100))
+print(socket.getaddrinfo('localhost', 80)[0][-1][1], len(socket.getaddrinfo('127.0.0.1', 80, socket.AF_INET)))
+try:
+    socket.getaddrinfo('no-such-host.invalid', 80)
+except OSError as e:
+    print('dns', e.errno)
+"#,
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "port>0 True\n\
+         peer 127.0.0.1\n\
+         b'hello\\n' b'world'\n\
+         {'ok': True}\n\
+         timeout 110 [Errno 110] ETIMEDOUT: recv: timed out\n\
+         nonblocking 11\n\
+         closed b''\n\
+         refused 111\n\
+         udp b'ping' 127.0.0.1\n\
+         udp back b'pong'\n\
+         80 1\n\
+         dns -2\n",
+        "{}",
+        text(&out.stderr)
+    );
+}

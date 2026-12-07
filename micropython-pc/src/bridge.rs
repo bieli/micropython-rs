@@ -3,7 +3,8 @@
 //! `input()`, the output on stdout, the TTGO T-Display's `display` and
 //! `buttons` (`ttgo`, in a window), its analog inputs simulated (`analog`),
 //! `network`'s Wi-Fi scan (`wifi`), and the PC's own GPIO lines, I2C and SPI
-//! devices and serial ports for `machine` (`devices`, the `_hw` module).
+//! devices and serial ports for `machine` (`devices`, the `_hw` module),
+//! sockets (`net`, `_net`) and `json`.
 //!
 //! The clock follows MicroPython's unix port (and CPython) rather than the
 //! boards: `time()` is a float counting seconds since 1970-01-01 UTC, and
@@ -21,6 +22,7 @@ use micropython_rs::{Arg, Error, HardwareBridge, HwFn, Module, Output, Returns};
 
 use crate::analog;
 use crate::devices::{Devices, HW_MODULE};
+use crate::net::{Net, NET_MODULE};
 use crate::ttgo::{self, Ttgo, BUTTONS_MODULE, DISPLAY_MODULE};
 use crate::wifi::{self, ScanError};
 
@@ -207,6 +209,7 @@ pub struct PcBridge {
     input: Input,
     ttgo: Ttgo,
     devices: Devices,
+    net: Net,
     /// Sleeps may stop for events (the script has a handler)
     events: bool,
 }
@@ -218,6 +221,7 @@ impl PcBridge {
             input,
             ttgo: Ttgo::default(),
             devices: Devices::default(),
+            net: Net::default(),
             events: false,
         }
     }
@@ -322,7 +326,7 @@ impl HardwareBridge for PcBridge {
     }
 
     fn modules(&self) -> &[Module] {
-        &[UTIME, DISPLAY_MODULE, BUTTONS_MODULE, HW_MODULE]
+        &[UTIME, DISPLAY_MODULE, BUTTONS_MODULE, HW_MODULE, NET_MODULE]
     }
 
     fn call_module(
@@ -335,6 +339,7 @@ impl HardwareBridge for PcBridge {
             "display" => return self.ttgo.display(name, args),
             "buttons" => return self.ttgo.buttons(name, args),
             "_hw" => return self.devices.call(name, args),
+            "_net" => return self.net.call(name, args),
             _ => {}
         }
         let int = |i: usize| args[i].int();
@@ -391,6 +396,7 @@ impl HardwareBridge for PcBridge {
             (Some("utime"), "gmtime") => time_tuple(out, gmtime(secs()?)),
             (Some("utime"), "localtime") => time_tuple(out, localtime(secs()?)),
             (Some("_hw"), _) => self.devices.call_values(name, args, out),
+            (Some("_net"), _) => self.net.call_values(name, args, out),
             (None, "input") => {
                 match args.first() {
                     Some(Arg::Str(prompt)) => Stdout.write_str(prompt),
@@ -440,9 +446,10 @@ impl HardwareBridge for PcBridge {
         self.sleep(Duration::from_millis(remaining_ms.into()))
     }
 
-    /// The last session's devices go.
+    /// The last session's devices and sockets go.
     fn soft_reset(&mut self) {
         self.devices.close_all();
+        self.net.close_all();
     }
 }
 
@@ -457,7 +464,8 @@ pub fn platform() -> &'static str {
 
 /// The frozen modules: the boards' `time.py` over the `utime` above,
 /// `network` over `wifi_scan`, `machine` over `_hw` (`devices`) and the
-/// analog inputs (its `ADC`).
+/// analog inputs (its `ADC`), `socket` over `_net` (`net`), and the
+/// RP2040 port's `json` (pure Python). `u`-names as MicroPython has them.
 pub const FROZEN: &[(&str, &str)] = &[
     (
         "time",
@@ -465,4 +473,14 @@ pub const FROZEN: &[(&str, &str)] = &[
     ),
     ("network", include_str!("../modules/network.py")),
     ("machine", include_str!("../modules/machine.py")),
+    ("socket", include_str!("../modules/socket.py")),
+    ("usocket", include_str!("../modules/socket.py")),
+    (
+        "json",
+        include_str!("../../micropython-rp2040/modules/json.py"),
+    ),
+    (
+        "ujson",
+        include_str!("../../micropython-rp2040/modules/json.py"),
+    ),
 ];

@@ -27,6 +27,7 @@ mod bridge;
 mod devices;
 mod dirfs;
 mod memory;
+mod net;
 mod repl;
 mod ttgo;
 mod wifi;
