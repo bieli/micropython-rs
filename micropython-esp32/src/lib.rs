@@ -51,6 +51,7 @@ pub fn build_options(out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         (cfg!(feature = "wifi"), "wifi"),
         (cfg!(feature = "espnow"), "espnow"),
         (cfg!(feature = "psram"), "psram"),
+        (cfg!(feature = "thonny"), "thonny"),
     ] {
         if on {
             write!(out, "{}{}", if first { "" } else { "," }, name)?;

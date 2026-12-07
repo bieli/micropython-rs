@@ -52,6 +52,36 @@ impl Port for MockPort {
     }
 }
 
+/// A board built without the REPL (`Port::LOCKED`): the mock's console.
+struct LockedPort;
+
+impl Port for LockedPort {
+    const NAME: &'static str = MockPort::NAME;
+    const VERSION: &'static str = MockPort::VERSION;
+    const COMMIT: &'static str = MockPort::COMMIT;
+    const LOCKED: bool = true;
+
+    fn build_options(out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+        MockPort::build_options(out)
+    }
+
+    fn read_byte() -> Option<u8> {
+        MockPort::read_byte()
+    }
+
+    fn discard_through(byte: u8) {
+        MockPort::discard_through(byte)
+    }
+
+    fn console_write(s: &str) {
+        MockPort::console_write(s)
+    }
+
+    fn stack_floor() -> usize {
+        0
+    }
+}
+
 struct Screen;
 
 impl Output for Screen {
@@ -66,6 +96,10 @@ fn leak<T>(value: T) -> &'static mut T {
 
 /// Types `input` into a board that boots `boot`, then returns everything it wrote.
 fn session(boot: &'static str, input: &[u8]) -> String {
+    session_on::<MockPort>(boot, input)
+}
+
+fn session_on<P: Port>(boot: &'static str, input: &[u8]) -> String {
     *INPUT.lock().unwrap() = input.iter().copied().collect();
     WRITTEN.lock().unwrap().clear();
     let memory = Memory {
@@ -95,7 +129,7 @@ fn session(boot: &'static str, input: &[u8]) -> String {
             source: boot,
             name: "boot.py",
         };
-        micropython_port::run::<MockPort, _, _, _>(
+        micropython_port::run::<P, _, _, _>(
             &mut Screen,
             &mut NoHardware,
             &boot,
@@ -224,4 +258,37 @@ fn soft_reset_runs_saved_main_py() {
         "{}",
         out
     );
+}
+
+#[test]
+fn locked_board_has_no_repl() {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    // The program runs (and saves a file); then everything a person or a
+    // tool types goes nowhere: Ctrl-C, the raw REPL and its #@ commands,
+    // Ctrl-D, a line at a prompt that isn't there
+    let out = session_on::<LockedPort>(
+        "open('secret.txt', 'w').write('KEEP OUT')\nprint('program runs')\n",
+        b"\x03\x03\r\x01#@get secret.txt\n#@version\x04print(open('secret.txt').read())\x04\x02\
+          \rprint(open('secret.txt').read())\r\x04\x05print('pasted')\x04",
+    );
+    assert!(
+        out.starts_with("boot.py (built-in)\nprogram runs\n"),
+        "{}",
+        out
+    );
+    assert!(
+        out.ends_with("program ended; no REPL in this firmware (RESET runs it again)\n"),
+        "{}",
+        out
+    );
+    for leak in [
+        "KEEP OUT",
+        ">>>",
+        "raw REPL",
+        "pasted",
+        "soft reboot",
+        "0.1.0",
+    ] {
+        assert!(!out.contains(leak), "{:?} in:\n{}", leak, out);
+    }
 }

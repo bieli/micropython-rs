@@ -61,10 +61,11 @@ USB_IDS = {
     "2e8a:0003": "RP2040 in BOOTSEL (boot ROM)",
 }
 
-# Firmware too old to answer #@version: with --flash, the build for its USB ID
-# (the S3, C3 and C6 share an ID: they need firmware that answers)
+# Firmware too old to answer #@version (or a locked one: no REPL): with
+# --flash, the build for its USB ID, with the REPL the tests talk to (the S3,
+# C3 and C6 share an ID: they need firmware that answers)
 DEFAULT_FLASH = {
-    "1a86:55d4": {"chip": "esp32", "features": "tft", "level": "full", "float": "64"},
+    "1a86:55d4": {"chip": "esp32", "features": "tft,thonny", "level": "full", "float": "64"},
 }
 
 # What the board tests may use on each chip: free pins (outputs, with pulls),

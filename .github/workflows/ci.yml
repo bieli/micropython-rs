@@ -195,6 +195,11 @@ jobs:
             id: ttgo-full
             features: tft
             level: full
+          # With the REPL (THONNY=1); the others have none
+          - board: TTGO T-Display + REPL (THONNY=1)
+            id: ttgo-thonny
+            features: tft,thonny
+            level: full
           - board: generic
             id: generic-minimal
             features: ""

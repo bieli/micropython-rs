@@ -69,4 +69,12 @@ pub trait Port {
     /// The lowest stack address scripts may use: deeper recursion raises
     /// `RecursionError` instead of overflowing the stack.
     fn stack_floor() -> usize;
+
+    /// A firmware that keeps its programs to itself: no REPL on the console,
+    /// neither the `>>>` prompt nor the raw REPL (Thonny, mpremote,
+    /// `tools/mpy.py`). The board runs its `main.py` (or built-in script),
+    /// then only that program's callbacks; what's typed is dropped (the
+    /// program's own `input()` still reads it). The port must not let
+    /// Ctrl-C set `ABORT` either.
+    const LOCKED: bool = false;
 }

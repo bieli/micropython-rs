@@ -208,6 +208,9 @@ pub fn run<P: Port, O: Output, H: HardwareBridge, F: Flash>(
         if run_boot_script {
             repl.run_boot_script(boot, files);
         }
+        if P::LOCKED {
+            repl.locked();
+        }
 
         loop {
             mode = match mode {
@@ -396,6 +399,16 @@ impl<'a, P: Port, O: Output, H: HardwareBridge> Repl<'_, 'a, P, O, H> {
     fn report_error(&mut self, err: Error) {
         self.vm.print_traceback(err, "<stdin>");
         self.write("\n");
+    }
+
+    /// After the program of a firmware without a REPL (`Port::LOCKED`):
+    /// its callbacks (timers, pin interrupts) go on; nothing typed is read.
+    fn locked(&mut self) -> ! {
+        self.write("program ended; no REPL in this firmware (RESET runs it again)\n");
+        loop {
+            while P::read_byte().is_some() {}
+            let _ = self.vm.idle();
+        }
     }
 
     fn banner(&mut self) {

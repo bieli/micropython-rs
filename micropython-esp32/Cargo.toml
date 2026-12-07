@@ -103,6 +103,12 @@ psram = ["esp-hal/psram"]
 tft = ["dep:mipidsi", "dep:embedded-graphics", "dep:embedded-hal-bus"]
 # VGA output from resistors on 8 pins (I2S1 + DMA; ESP32 only): the `vga` module
 vga = ["micropython-port/vga", "dep:embedded-graphics"]
+# The REPL on the USB serial port (`make flash THONNY=1`): the `>>>` prompt and
+# the raw REPL that Thonny, mpremote and tools/mpy.py use. Without it (the
+# default) the board keeps its programs to itself: it runs main.py (or the
+# built-in SCRIPT), the port shows their output, and nothing typed reaches the
+# interpreter, Ctrl-C included
+thonny = []
 
 [profile.dev]
 opt-level = "s"

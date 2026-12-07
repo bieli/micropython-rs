@@ -27,7 +27,11 @@ LEVEL        ?= full
 # MicroPython's ESP32 port; computed by the FPU)
 FLOAT        ?= 64
 comma        := ,
-FEATURES_FLAG := --target $(TARGET) --no-default-features --features $(CHIP),$(LEVEL)$(if $(FEATURES),$(comma)$(FEATURES))$(if $(filter 32,$(FLOAT)),$(comma)float32)
+# The REPL on the USB port (Thonny, mpremote, tools/mpy.py): THONNY=1. Without
+# it the board only runs its program (main.py, or SCRIPT); nobody can read the
+# files over USB (the flash chip itself can still be copied with espflash)
+THONNY       ?=
+FEATURES_FLAG := --target $(TARGET) --no-default-features --features $(CHIP),$(LEVEL)$(if $(FEATURES),$(comma)$(FEATURES))$(if $(filter 32,$(FLOAT)),$(comma)float32)$(if $(filter 1,$(THONNY)),$(comma)thonny)
 
 # Optional Python script to embed (e.g., make flash SCRIPT=scripts/blink.py), relative to this
 # directory; leave empty for the board's demo (scripts/demo.py or scripts/ttgo_demo.py)

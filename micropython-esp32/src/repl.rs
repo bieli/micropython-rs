@@ -120,6 +120,8 @@ impl Port for EspPort {
     const NAME: &'static str = crate::chip::NAME;
     const VERSION: &'static str = crate::VERSION;
     const COMMIT: &'static str = crate::COMMIT;
+    // No REPL unless built with THONNY=1
+    const LOCKED: bool = !cfg!(feature = "thonny");
 
     fn build_options(out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         crate::build_options(out)

@@ -88,10 +88,11 @@ pub fn init(usb: USB_DEVICE<'static>) {
     });
 }
 
-/// Queues received bytes; Ctrl-C also sets the abort flag.
+/// Queues received bytes; Ctrl-C also sets the abort flag (with the REPL
+/// only: without it, nothing typed stops the program).
 fn received(ring: &mut Ring, bytes: &[u8]) {
     for &byte in bytes {
-        if byte == CTRL_C {
+        if byte == CTRL_C && cfg!(feature = "thonny") {
             crate::ABORT.store(true, Ordering::Relaxed);
         }
         ring.push(byte);

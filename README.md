@@ -1040,7 +1040,9 @@ on a PC through a mock board.
 | ESP32-C6 boards (RISC-V), pins as on the Seeed XIAO ESP32-C6. **EXPERIMENTAL**: not yet run on a board | `esp32c6` (chip) | `make flash CHIP=esp32c6` | the chip's own USB port (USB-Serial/JTAG) | `led_on()`, `led_off()` (GPIO15, the XIAO's user LED, lit when low) |
 
 All builds share every function in [Hardware API](#hardware-api). Run `help()` from a script to list what your build has.
-`FEATURES=wifi` and `LEVEL=...` work on every board (`make flash CHIP=esp32s3 FEATURES=wifi`).
+`FEATURES=wifi` and `LEVEL=...` work on every board (`make flash CHIP=esp32s3 FEATURES=wifi`). Add `THONNY=1` for
+the REPL on the USB port (Thonny, mpremote, `tools/mpy.py`); without it the firmware is
+[locked](#locked-firmware-no-repl-the-default): it only runs its program.
 
 #### LilyGO TTGO T-Display (ESP32, `FEATURES=tft`)
 
@@ -2549,8 +2551,9 @@ Docker image, so you don't need the Xtensa toolchain on your machine. Flashing a
 ```bash
 cd micropython-esp32
 
-make flash                                   # generic ESP32, runs scripts/demo.py
-make flash FEATURES=tft                      # TTGO T-Display, runs scripts/ttgo_demo.py
+make flash THONNY=1                          # generic ESP32 with the REPL (Thonny, mpremote, tools/mpy.py)
+make flash THONNY=1 FEATURES=tft             # TTGO T-Display with the REPL, runs scripts/ttgo_demo.py
+make flash FEATURES=tft                      # ... locked: no REPL, it only runs its program (below)
 make flash SCRIPT=scripts/blink.py           # run your own script
 make flash FEATURES=tft SCRIPT=scripts/help.py
 make flash PORT=/dev/ttyUSB0                 # pick a serial port explicitly
@@ -2566,6 +2569,7 @@ make clean                                   # remove build artifacts
 
 | Make variable | Default | Meaning |
 |---------------|---------|---------|
+| `THONNY` | *(empty: locked)* | `THONNY=1`: the REPL on the USB port, the `>>>` prompt and the raw REPL that Thonny, mpremote and `tools/mpy.py` use. Without it the firmware is [locked](#locked-firmware-no-repl-the-default): it only runs its program |
 | `FEATURES` | *(empty)* | Cargo features passed as `--features ...`: `tft` (the TTGO's display), `wifi` (the [`network` module](#the-network-module-wi-fi)), e.g. `FEATURES=tft,wifi` |
 | `LEVEL` | `full` | The interpreter's [feature level](#feature-levels): `full` (everything: Thonny, `machine`), `medium` (classes, formatting) or `minimal` (smallest) |
 | `FLOAT` | `64` | Float precision: `64` (double, like CPython) or `32` (single, like MicroPython's ESP32 port; computed by the FPU, see [Single precision](#single-precision-float32)) |
@@ -2587,10 +2591,32 @@ cargo build --release --features tft                        # TTGO T-Display
 espflash flash --monitor target/xtensa-esp32-none-elf/release/micropython-esp32
 ```
 
+### Locked firmware (no REPL): the default
+
+A firmware built without `THONNY=1` keeps its programs to itself. At boot it runs `main.py` from flash (or the built-in
+`SCRIPT`), the USB port shows the program's output, and nothing typed reaches the interpreter: no `>>>` prompt, no
+raw REPL (Thonny, mpremote and `tools/mpy.py` can't connect), Ctrl-C doesn't stop the program (its own `input()` still
+reads the port). When the program ends, its timers and pin interrupts go on and the port says `program ended; no REPL
+in this firmware`; RESET runs it again. So nobody can read its files over USB.
+
+Getting a program onto a locked board:
+
+```bash
+make flash THONNY=1 FEATURES=tft             # 1. with the REPL: develop, then save the program
+tools/mpy.py save scripts/vibe_radar.py      #    (main.py, and its data files with tools/mpy.py put)
+make flash FEATURES=tft                      # 2. locked: the files stay, main.py runs at every boot
+
+make flash FEATURES=tft SCRIPT=scripts/vibe_radar.py ERASE_FILES=1   # or: the program built into the firmware
+```
+
+To change it later, flash `THONNY=1` again (the files are kept). What the lock doesn't do: the flash chip itself can
+still be read with `espflash read-flash` (the program is plain text there). Only the ESP32's flash encryption stops
+that, and it burns eFuses for good. Other boards (RP2040, MG24, nRF52840, ESP8266, ...) keep their REPL.
+
 ### REPL and uploading scripts over USB
 
-At boot the board runs `main.py` from flash if one is saved, otherwise the built-in script, and then starts a
-**REPL** on the USB serial port (115200 baud), like MicroPython. On the TTGO, the prompt and output also appear on the screen.
+With `THONNY=1`, at boot the board runs `main.py` from flash if one is saved, otherwise the built-in script, and then
+starts a **REPL** on the USB serial port (115200 baud), like MicroPython. On the TTGO, the prompt and output also appear on the screen.
 
 ```text
 $ make monitor                      # or: mpremote connect /dev/ttyACM0 repl, picocom, screen, ...

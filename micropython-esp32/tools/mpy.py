@@ -142,8 +142,13 @@ def flash_command(info):
         parts.append("CHIP=" + info["chip"])
     if info.get("level", "full") != "full":
         parts.append("LEVEL=" + info["level"])
-    if info.get("features"):
-        parts.append("FEATURES=" + info["features"])
+    # The REPL (this tool needs it) is THONNY=1, the other features FEATURES=
+    features = [f for f in info.get("features", "").split(",") if f]
+    if "thonny" in features:
+        features.remove("thonny")
+        parts.append("THONNY=1")
+    if features:
+        parts.append("FEATURES=" + ",".join(features))
     if info.get("float") == "32":
         parts.append("FLOAT=32")
     if info.get("mhz", "80") != "80":
@@ -470,9 +475,10 @@ def main():
     except TimeoutError:
         sys.exit(
             f"The board on {args.port} doesn't answer the raw REPL.\n"
-            "Most likely it runs firmware older than the REPL (or other firmware, e.g. MicroPython\n"
-            "with a different setup). Flash the current firmware once, then retry:\n"
-            "    make flash FEATURES=tft      # TTGO T-Display (plain ESP32 boards: make flash)\n"
+            "Most likely its firmware was built without the REPL (the default: such a board only\n"
+            "runs its program, and nothing on USB can read its files), or it's older than the REPL,\n"
+            "or other firmware. Flash one with the REPL, then retry (files are kept):\n"
+            "    make flash THONNY=1 FEATURES=tft      # TTGO T-Display (plain ESP32 boards: make flash THONNY=1)\n"
             "If more than one board is connected, pick the right one with --port."
         )
     if not args.no_check:
