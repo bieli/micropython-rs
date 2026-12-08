@@ -293,8 +293,9 @@ impl W5500 {
         }
     }
 
-    /// Bytes waiting in the socket's RX buffer.
-    fn available(&self, n: u8) -> usize {
+    /// Bytes waiting in the socket's RX buffer (a UDP datagram's 8-byte
+    /// header too).
+    pub fn available(&self, n: u8) -> usize {
         // A 16-bit register the chip may change between its two bytes: read
         // until two reads agree (as the datasheet says)
         let mut last = read16(SN_RX_RSR, sock_reg(n));

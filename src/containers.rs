@@ -226,6 +226,9 @@ pub(crate) fn render(
             if kind == Kind::Struct {
                 return sink("<Struct>");
             }
+            if kind == Kind::FrameBuffer {
+                return sink("<FrameBuffer>");
+            }
             if kind == Kind::Exception {
                 // `ValueError('bad')` (repr) or `bad` (str)
                 let (class, user) = match slot(view, r, 0) {
@@ -1233,7 +1236,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 self.dict_remove(r, i);
                 Ok(())
             }
-            _ => Err(Error::TypeError),
+            _ => match self.call_dunder(container, "__delitem__", &[key]) {
+                Some(done) => done.map(|_| ()),
+                None => Err(Error::TypeError),
+            },
         }
     }
 
@@ -1394,6 +1400,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     ) -> Result<Option<Value<'a>>, Error> {
         let i = *state;
         match it {
+            Value::Obj(r) if self.heap.kind(r) == Kind::Instance => self.instance_next(it),
             Value::Obj(r) => {
                 let kind = self.heap.kind(r);
                 let next = match kind {
@@ -1437,6 +1444,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     pub(super) fn iterable(&mut self, it: Value<'a>) -> Result<Value<'a>, Error> {
         match it {
             Value::Globals => self.globals_dict(),
+            other if self.as_instance(other).is_some() => {
+                let base = self.sp;
+                self.push(other)?; // (rooted during __iter__)
+                let result = self.instance_iter(other);
+                self.sp = base;
+                result
+            }
             other => Ok(other),
         }
     }
@@ -1765,9 +1779,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 while j > 0 {
                     let (a, b) = (self.slot(by, j - 1), self.slot(by, j));
                     let move_left = if reverse {
-                        self.compare(CmpOp::Lt, a, b)?
+                        self.compare_values(CmpOp::Lt, a, b)?
                     } else {
-                        self.compare(CmpOp::Lt, b, a)?
+                        self.compare_values(CmpOp::Lt, b, a)?
                     };
                     if !move_left {
                         break;
@@ -1991,7 +2005,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                         Ok(Some(v)) => {
                             let better = match best {
                                 None => Ok(true),
-                                Some(b) => self.compare(want, v, b),
+                                Some(b) => self.compare_values(want, v, b),
                             };
                             match better {
                                 Ok(true) => {

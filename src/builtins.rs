@@ -73,6 +73,10 @@ const NAMES: &[&str] = &[
     "divmod",
     "pow",
     "_irq_handler",
+    "iter",
+    "next",
+    // (a value, not a function: what an operator method returns to pass)
+    "NotImplemented",
 ];
 const FIRST_FUNCTION: u8 = 18;
 /// Types that can't be called (`NoneType()`, `function()`, `module()`).
@@ -183,6 +187,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Kind::MemoryView => "memoryview",
                 #[cfg(feature = "stdlib")]
                 Kind::Struct => return super::packing::struct_type(),
+                #[cfg(feature = "framebuf")]
+                Kind::FrameBuffer => return super::framebuf::framebuffer_type(),
                 Kind::File => "TextIOWrapper",
                 Kind::BoundMethod => "builtin_function_or_method",
                 Kind::Class => "type",
@@ -344,6 +350,18 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Some(Kind::Struct) => {
                     &["pack", "pack_into", "unpack", "unpack_from", "iter_unpack"]
                 }
+                Some(Kind::FrameBuffer) => &[
+                    "fill",
+                    "pixel",
+                    "hline",
+                    "vline",
+                    "line",
+                    "rect",
+                    "fill_rect",
+                    "text",
+                    "scroll",
+                    "blit",
+                ],
                 Some(Kind::Dict) => DICT,
                 Some(Kind::Set) => &[
                     "add",
@@ -450,6 +468,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             "platform" => return Ok(Some(Value::Str(self.sys_platform))),
             "byteorder" => return Ok(Some(Value::Str("little"))),
+            // (the `_stdin` module: one object)
+            "stdin" => return Ok(self.find_module("_stdin").map(Value::Module)),
             "modules" => {
                 return self
                     .new_container(Kind::Dict, 0)
@@ -491,6 +511,19 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     ) -> Option<Result<Value<'a>, Error>> {
         Some(match (name, args) {
             ("isinstance", [v, spec]) => self.isinstance(*v, *spec).map(Value::Bool),
+            // `iter(x)`: an instance's `__iter__()`; other iterables as they are
+            ("iter", [v]) => self.iterable(*v),
+            ("next", [it] | [it, _]) => match self.instance_next(*it) {
+                Ok(Some(v)) => Ok(v),
+                Ok(None) => match args.get(1) {
+                    Some(&default) => Ok(default),
+                    None => Err(self.raise_new(
+                        super::exceptions::class_by_name("StopIteration").unwrap_or(0),
+                        None,
+                    )),
+                },
+                Err(e) => Err(e),
+            },
             ("float", _) => self.float_builtin(args),
             ("_irq_handler", [f]) => {
                 self.set_event_handler(*f);

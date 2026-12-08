@@ -194,6 +194,9 @@ pub fn run<P: Port, O: Output, H: HardwareBridge, F: Flash>(
             frozen,
             P::stack_floor(),
         );
+        // `sys.stdin`: what is typed while a script runs (the console's
+        // receive buffer, which Ctrl-C also goes through)
+        vm.set_console_input(P::read_byte);
         if let Some(table) = table {
             vm.set_heap_table(table);
         }

@@ -1,5 +1,6 @@
-# select (uselect): which sockets can be read or written now, or the wait
-# until one can. MicroPython's poll objects, and CPython's select():
+# select (uselect): which sockets (and sys.stdin) can be read or written
+# now, or the wait until one can. MicroPython's poll objects, and CPython's
+# select():
 #
 #   import select, socket
 #   p = select.poll()
@@ -8,8 +9,11 @@
 #   for sock, event in p.poll(1000):        # at most 1 s ([] after it)
 #       ...
 #   r, w, x = select.select([server, conn], [], [], 1.0)
+#   p.register(sys.stdin, select.POLLIN)    # a key pressed (a board's
+#   if p.poll(0): c = sys.stdin.read(1)     # console; not on a PC yet)
 #
-# Sockets only (not sys.stdin). A wait looks every 5 ms (Ctrl-C stops it).
+# Sockets and sys.stdin: what has a _ready() (what it can do now: POLLIN 1,
+# POLLOUT 4, POLLERR 8). A wait looks every 5 ms (Ctrl-C stops it).
 # POLLOUT is there once a socket is connected (the OS takes what is sent);
 # a closed connection is POLLIN (its recv() gives b''). ipoll() is poll().
 
@@ -33,7 +37,7 @@ class poll:
 
     def register(self, obj, eventmask=POLLIN | POLLOUT):
         if not hasattr(obj, '_ready'):
-            raise TypeError('select: sockets only')
+            raise TypeError('select: sockets and sys.stdin only')
         e = self._find(obj)
         if e:
             e[1] = eventmask

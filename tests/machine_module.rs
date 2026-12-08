@@ -605,6 +605,7 @@ fn bench_suite() {
 /// draws and sends, as CPython runs the same script (a bus of its own that
 /// counts and checksums), then through machine's I2C and SPI.
 #[test]
+#[cfg(feature = "framebuf")]
 fn ssd1306_oled() {
     let (out, _) = run(SSD1306_SCRIPT, b"");
     assert_eq!(out, SSD1306_CPYTHON);
@@ -685,9 +686,11 @@ s.show()
 print(len(s.buffer), b.last[:2], len(b.last))
 "#;
 
-/// What CPython 3.8 printed for `SSD1306_SCRIPT`.
+/// What CPython 3.8 printed for `SSD1306_SCRIPT`, with a pure-Python
+/// `framebuf` (the driver's drawing before framebuf was built in, checked
+/// against a pixel model).
 const SSD1306_CPYTHON: &str = "3 1025 b'@\\x00\\x00'\n\
-1 0 0\n\
+1 0 None\n\
 375142306\n\
 629646372\n\
 153620589\n\

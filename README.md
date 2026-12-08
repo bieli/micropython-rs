@@ -80,7 +80,7 @@ release. On top of the boards' interpreter a script gets:
 | `display`, `buttons` | The TTGO T-Display's modules, the same calls and constants: its 240x135 screen in a window, scaled up (whole pixels when it fits), drawn with the board's embedded-graphics fonts and shapes; its LEFT and RIGHT buttons under it, clicked or pressed as keys (A or Left, D or Right), held for `LONG_MS` for a long press, both at once as on the board. The window opens at the first call; closing it ends `mpy-cli`; a script that ends leaves its picture up until then (the title says *finished*; the exit status is the script's). Without a display (SSH, CI) the script goes on unseen and `buttons.wait()` waits for Ctrl-C |
 | analog inputs | The TTGO's, simulated: `adc_read(pin)`, `adc_mv(pin, [samples])`, `adc_vref()`, `battery_mv([samples])` and `machine.ADC` (`read()`, `read_u16()`, `read_uv()`) on GPIO36, GPIO39 and GPIO34 (the battery through the board's divider, halved), through the ESP32's 12-bit ADC as the firmware converts it (raw 0 below 142 mV, 4095 from 3.44 V). Reading one opens the window with a control for each input read: a level, a steady, sine, triangle, square or random wave (swing, period), noise; the battery's presets (USB only, low, full, charging). Defaults: a 4 s sine around 1.65 V on GPIO36, 1.2 V on GPIO39, a 3.95 V battery. `ADC(Pin(36))` stays simulated: a `Pin` without a mode takes no GPIO line |
 | `machine`: `Pin`, `I2C`, `SPI`, `UART` | The PC's own hardware, with the boards' classes, so a Raspberry Pi (or a PC with a USB adapter) runs their scripts. **Linux:** `Pin(17)` is the first GPIO chip's line 17 (a Pi's GPIO17), `Pin('GPIO17')` a line by its name (on any chip: a Pi 5's header too), `Pin('gpiochip4:17')` either spelled out, through the kernel's GPIO character devices (Linux 5.10 and later): `IN`, `OUT`, `OPEN_DRAIN`, `PULL_UP`/`PULL_DOWN`, `value()`, `on()`, `off()`, `toggle()`, `irq()` on edges (callbacks between statements and during sleeps, which an edge wakes). `I2C(1)` is `/dev/i2c-1`: `scan()`, `readfrom`, `writeto`, `readfrom_mem`, `writeto_mem` (a repeated start), `readfrom_into`, `readfrom_mem_into`, or SMBus transfers on an adapter that only speaks SMBus (a PC's own: a register and up to 32 bytes at a time; `scan()` probes as `i2cdetect` does); a device that doesn't answer is `OSError` 19 (`ENODEV`), as on the boards. `SPI(0)` is `/dev/spidev0.0` (`SPI('0.1')`: chip select 1): `read`, `write`, `readinto`, `write_readinto` (and `write_read`, which returns the bytes), modes 0-3. The kernel's drivers own the pins and clocks: `scl=`, `sda=`, `freq=`, `sck=`... are accepted and left; `SoftI2C`/`SoftSPI` are `ValueError`. **Linux and macOS:** `UART('/dev/ttyUSB0', 115200, timeout=ms)`, a serial port by its name (`write`, `read`, `readinto`, `readline`, `any`; 8N1, no flow control). Errors are `OSError` with the errno and what it means (`[Errno 13] EACCES: /dev/i2c-1: permission denied (for the group 'i2c': sudo usermod -aG i2c $USER, ...)`); Windows has none of these yet (`ENODEV`) |
-| `socket`, `json` | `socket` (also `usocket`) over the PC's network, with the boards' API: TCP clients and servers, UDP (`sendto`, `recvfrom`, `SO_BROADCAST`), IPv4 and IPv6, `getaddrinfo()`; an address may name a host (`('example.com', 80)`), as in CPython. `settimeout(s)` (then `OSError` 110 `ETIMEDOUT`), `setblocking(False)` (`EAGAIN`, 11), `settimeout(None)` waits for ever; Ctrl-C stops every wait. Errors carry MicroPython's (Linux's) errno numbers on every OS (`ECONNREFUSED` is 111 on Windows too); a name not found is `OSError(-2)`, as on MicroPython's unix port. `readline()`, `read()`, `readinto(buf, [n])`, `recv_into(buf, [n])`, `recvfrom_into(buf, [n])` (a `bytearray` or a `memoryview`), `makefile()`, `with`; no `ssl` yet. `select` (also `uselect`) waits for several sockets: `poll()` objects (`register`, `modify`, `unregister`, `poll(ms)`, `ipoll`; `POLLIN`, `POLLOUT`, `POLLERR`, `POLLHUP`) and `select.select(r, w, x, [s])`; sockets only (not `sys.stdin`), looked at every 5 ms `json` (also `ujson`): the RP2040 port's, `dumps`/`loads`/`dump`/`load` without recursion |
+| `socket`, `json` | `socket` (also `usocket`) over the PC's network, with the boards' API: TCP clients and servers, UDP (`sendto`, `recvfrom`, `SO_BROADCAST`), IPv4 and IPv6, `getaddrinfo()`; an address may name a host (`('example.com', 80)`), as in CPython. `settimeout(s)` (then `OSError` 110 `ETIMEDOUT`), `setblocking(False)` (`EAGAIN`, 11), `settimeout(None)` waits for ever; Ctrl-C stops every wait. Errors carry MicroPython's (Linux's) errno numbers on every OS (`ECONNREFUSED` is 111 on Windows too); a name not found is `OSError(-2)`, as on MicroPython's unix port. `readline()`, `read()`, `readinto(buf, [n])`, `recv_into(buf, [n])`, `recvfrom_into(buf, [n])` (a `bytearray` or a `memoryview`), `makefile()`, `with`; no `ssl` yet. `select` (also `uselect`) waits for several sockets: `poll()` objects (`register`, `modify`, `unregister`, `poll(ms)`, `ipoll`; `POLLIN`, `POLLOUT`, `POLLERR`, `POLLHUP`) and `select.select(r, w, x, [s])`, looked at every 5 ms (`sys.stdin` is at its end here: on the boards it is the console). `json` (also `ujson`): the RP2040 port's, `dumps`/`loads`/`dump`/`load` without recursion |
 | `network` | `WLAN(STA_IF)`: `active()` and `scan()` with the PC's Wi-Fi card, the boards' `(ssid, bssid, channel, RSSI, security, hidden)` tuples. Linux: NetworkManager (`nmcli`, a fresh scan, about 2 s); Windows: `netsh wlan` (the last scan Windows made; Windows 11 asks for the location permission); macOS: `system_profiler` (no BSSIDs; the names need the location permission). Signal percentages become dBm the way each system made them. No `connect()` or access point: the PC's own network connects it |
 
 So the TTGO's apps run on a PC unchanged, the Wi-Fi scanner on the laptop's Wi-Fi card for one, the voltmeter on
@@ -131,21 +131,21 @@ flags |= 1 << 3                   # bitwise & | ^ ~ << >> and augmented assignme
 | Containers | `[1, 2]`, `(1, 2)`, `{'k': v}`, `x[i]`, `x[a:b]`, `x[k] = v`, `del x[k]`, `lst[a:b] = items`, `del lst[a:b]`, `+`, `*`, `in`, `==`/`<`, comprehensions `[f(x) for x in it if c]` / `{k: v for ...}` (several `for` and `if` clauses), list methods `append extend insert pop remove index count clear reverse sort copy`, dict methods `get pop setdefault update keys values items clear copy`. Sets: `{1, 2}`, `set()`, `set(iterable)`, `{x for x in it}`, `in`, `len`, iteration, `\| & - ^` and `\|= &= -= ^=` (in place), subsets with `<= < >= >`, methods `add remove discard pop clear copy update union intersection difference symmetric_difference` (and their `_update` forms), `issubset issuperset isdisjoint`; elements must be hashable, as dict keys (no lists, dicts or sets). No `frozenset` |
 | Strings | Escapes (`'\n'`, `'\x41'`, `'\u263a'`), `+`, `*`, `len()`, `s[i]`, `s[a:b]`, `in` / `not in`, `str()`, `repr()`, `int(s, base)`, `ord()`, `chr()`, `s.encode()`, and methods `upper lower strip lstrip rstrip startswith endswith find count replace split join isdigit isalpha isalnum isspace isupper islower` |
 | Bytes | `b'...'` literals with escapes, `bytes()`, `bytes(n)`, `bytes(s, 'utf-8')`, `bytes([1, 2])` (any iterable of 0–255), `+`, `*`, `len()`, `b[i]` (an `int`), `b[a:b]`, `in`, `==`/`<`, `hex()`, `decode()`, `startswith endswith find`; `bytearray` (changes in place) and `memoryview` (a part of one, without a copy): [Bytes](#bytes) |
-| Modules | built in: `binascii` (`hexlify`, `unhexlify`), `struct` (`pack`, `unpack`, `pack_into`, `unpack_from`, `iter_unpack`, `calcsize`, `Struct`), `os` (files), `sys` (`path`, `version`, `platform`, `exit()`, ...), `builtins`; plus the native modules of the firmware (e.g. `display`) |
+| Modules | built in: `binascii` (`hexlify`, `unhexlify`), `struct` (`pack`, `unpack`, `pack_into`, `unpack_from`, `iter_unpack`, `calcsize`, `Struct`), `framebuf` (`FrameBuffer`: drawing for displays), `os` (files), `sys` (`path`, `version`, `platform`, `stdin`, `exit()`, ...), `builtins`; plus the native modules of the firmware (e.g. `display`) |
 | Literals | `42`, `1_000`, `0x1F`, `0o17`, `0b1010`, `'single'`, `"double"`, `'''triple'''`, adjacent strings joined (`'ab' 'cd'`); lines join inside brackets and after `\` |
 | Operators | `+ - * / // % **`, `& \| ^ ~ << >>`, `== != < <= > >=` (chainable), `in`, `not in`, `is`, `is not`, `and or not`, `a if c else b` |
 | Assignment | `x = ...`, `a, b = b, a`, `(a, b) = ...`, `a = b = 0`, `x[k] = v`, `+= -= *= /= //= %= **= &= \|= ^= <<= >>=` (also `x[k] += v`), `del a, b`, `del x[k]` |
 | Statements | `if`/`elif`/`else`, `while`, `for x in ...` (also `for k, v in d.items()`), `break`, `continue`, `pass`, `def`, `return`; `;` between statements (`x = 1; y = 2`) |
 | Exceptions | `try`/`except`/`else`/`finally`, `except (A, B) as e`, `raise`, `raise X('msg')`, bare `raise`, `assert`; built-in classes such as `ValueError`, `KeyError`, `OSError`, `Exception` with CPython's hierarchy; `e.args`, `e.errno` |
 | Functions | `def f(a, b=1, *args, **kwargs):`, keyword arguments `f(1, b=2)`, unpacking `f(*items, **options)`, `lambda x: x * 2`, functions as values (`key=len`, `handlers['up']()`), closures and decorators (`@logged`) |
-| Classes | `class Dog(Animal):` with `__init__`, attributes (`self.x = v`, `self.n += 1`), methods, class attributes, `@classmethod`, `@staticmethod`, `super()`, `__str__`/`__repr__`, `__enter__`/`__exit__` (`with`), `isinstance`/`type`, your own exception classes (`class SensorError(OSError)`) |
+| Classes | `class Dog(Animal):` with `__init__`, attributes (`self.x = v`, `self.n += 1`), methods, class attributes, `@classmethod`, `@staticmethod`, `super()`, `__str__`/`__repr__`, `__enter__`/`__exit__` (`with`), operator methods (`__add__`, `__eq__`, `__lt__`, `__len__`, `__iter__`, ...), `isinstance`/`type`, your own exception classes (`class SensorError(OSError)`) |
 | Calls | `print(..., sep=, end=)`, `abs`, `min`, `max`, `bool`, `len`, `list`, `tuple`, `dict`, `range`, `sorted(key=, reverse=)`, `reversed`, `sum`, `any`, `all`, `enumerate`, `zip`, `format`, `isinstance`, `type`, `hasattr`, `getattr`, `callable`, `hex`, `bin`, `oct`, `id`, `dir`, `globals()`, your own `def` functions, and hardware functions from `HardwareBridge` |
 | Formatting | `'%5d mV' % v`, `'%s=%r' % (k, v)`, `'{:>8}'.format(s)`, `'{name}'.format(name=x)`, f-strings `f'{v:04x}'`, with fill, alignment, sign, width, `,` separators and `d x X o b c s r f %` |
 | Scope | `global a, b` in a function, to assign globals (also creates them) |
 | Modules | `import m`, `import m as x, n`, `from m import f, C as K`; `m.f(...)`, `m.CONST`, for native modules written in Rust and for your own `m.py` files ([Your own modules](#your-own-modules-py-files)) |
 
-Not supported yet: complex numbers, `frozenset`, generators (`yield`), `nonlocal`, operator methods on classes (`__add__`, `__eq__`,
-`__len__`, ...), multiple inheritance, packages (`import a.b`).
+Not supported yet: complex numbers, `frozenset`, generators (`yield`), `nonlocal`, multiple inheritance, packages
+(`import a.b`).
 See [ROADMAP.md](ROADMAP.md) for what's planned.
 
 ### Arithmetic operators
@@ -525,14 +525,21 @@ print(bat, bat.read(), Sensor.made(), isinstance(bat, Sensor))   # battery on pi
 * A class is a heap object with a dict of its attributes; an instance has a dict of its own. Single inheritance:
   attributes are looked up in the instance, then the class and its bases. `super()` works in methods.
 * `__init__`, `__str__`, `__repr__` (also inside lists: `print([p1, p2])`), `__enter__`/`__exit__` (`with obj as x:`),
-  `__getitem__`, `__setitem__` (`obj[k]`, `obj[k] = v`) and `__len__` are called by the interpreter (an instance
-  without them: `TypeError`, as in CPython); other special methods (`__add__`, `__eq__`, `__iter__`, ...) aren't
-  (yet).
+  `__getitem__`, `__setitem__`, `__delitem__` (`obj[k]`, `obj[k] = v`, `del obj[k]`) and `__len__` are called by
+  the interpreter (an instance without them: `TypeError`, as in CPython).
+* Operators call the methods as in Python: `a + b` is `a.__add__(b)`, else `b.__radd__(a)` (one that returns
+  `NotImplemented` passes it on), for `+ - * / // % ** & | ^ << >>`; `a += b` tries `__iadd__` first; `==`, `!=`,
+  `<`, `<=`, `>`, `>=` (`__eq__`..., then the right operand's mirror method; `!=` is also `not __eq__`), so
+  `sorted()`, `min()` and `max()` order instances; `x in obj` (`__contains__`), `-a` (`__neg__`), `~a`
+  (`__invert__`), `abs(a)` (`__abs__`), `if a:` (`__bool__`, else `__len__`); `for x in obj`, `list(obj)` and
+  comprehensions (`__iter__`, and `__next__` until it raises `StopIteration`), `iter()`, `next(it, [default])`.
+  Unlike CPython: a comparison gives `True`/`False` (not what the method returned); `==` between lists, `in` on a
+  list and dict keys compare instances by identity; no `__hash__`, `__getattr__`, `__int__`, `__index__`.
 * Classes are defined at the top level (not inside a function). An exception class can't have `__init__`: its
   arguments are stored as given (`e.args`).
 * The body of a `class` statement runs like a function call, so it can contain any statement: `import os` inside a
   class makes `cls.os`, as Thonny's helper class uses it.
-* Checked against CPython like the rest (`tests/cpython/classes.py`, `closures.py`).
+* Checked against CPython like the rest (`tests/cpython/classes.py`, `closures.py`, `operators.py`).
 
 ### Lists, tuples and dicts
 
@@ -800,7 +807,7 @@ one before:
 |-------|--------|---------------------------------------------|
 | `minimal` | ints, bools, `None`, strings, bytes, lists, tuples, dicts, comprehensions, `if`/`while`/`for`, `def` with defaults and keyword arguments, `lambda`, closures, decorators, exceptions, native modules and hardware functions, `builtins` | 16 / 48 / 6 |
 | `medium` | + floats and `math`, classes (`class`, `super()`, `@classmethod`, `__str__`, `__call__`, your own exceptions), string formatting (`%`, `str.format`, f-strings, `format()`, `hex()`/`bin()`/`oct()`) | 32 / 96 / 8 |
-| `full` | + files (`open()`, `os`), importing `.py` files and frozen modules, `sys`, `binascii`, `struct`, `gc`: everything Thonny and mpremote need | 96 / 128 / 8 |
+| `full` | + files (`open()`, `os`), importing `.py` files and frozen modules, `sys`, `binascii`, `struct`, `framebuf`, `gc`: everything Thonny and mpremote need | 96 / 128 / 8 |
 | `host` | `full` with a PC's limits ([`micropython-pc`](micropython-pc)): an `Interpreter` of about 0.5 MB, for a big native stack with `set_stack_floor` | functions from `with_func_slots` (255) / 8192 / 1000 |
 
 ```toml
@@ -1831,7 +1838,8 @@ and NTP clients (sockets 0-2); the other five are the scripts', TCP or UDP. The 
 `readline`, `makefile`), TCP servers (`bind`, `listen`, `accept`: the W5500 socket that takes a connection becomes it,
 and another free one listens on the same port for the next), UDP (`sendto`, `recvfrom`, or `connect` then `send`),
 `settimeout` / `setblocking` (`None` waits forever, Ctrl-C still stops it; 0 doesn't wait), `with`, `readinto(buf,
-[n])`, `recv_into(buf, [n])` and `recvfrom_into(buf, [n])` into a `bytearray` or a `memoryview`. A sixth socket at once is an `OSError`; a soft reset closes them all.
+[n])`, `recv_into(buf, [n])` and `recvfrom_into(buf, [n])` into a `bytearray` or a `memoryview`; `select`
+(`poll()`, `select.select()`) from the W5500's socket states and the bytes it holds (not yet tried on the board). A sixth socket at once is an `OSError`; a soft reset closes them all.
 
 **HTTPS** (TLS 1.3, `src/tls.rs`): [`embedded-tls`](https://crates.io/crates/embedded-tls) (no_std, no allocator) on
 a W5500 TCP socket; the RP2040 does the cryptography (ECDHE on P-256, AES-128-GCM, SHA-256) in about 0.7 s per
@@ -3273,7 +3281,7 @@ method call runs Python code: `led.value(1)` takes 1.2 ms
 on the ESP32 at 80 MHz (0.43 ms at 240 MHz), `pin_write(2, 1)` 0.27 ms (0.12 ms). Fine for blinking, sensors and
 buses, too slow for bit-banging.
 
-#### SSD1306 OLED displays
+#### SSD1306 OLED displays and `framebuf`
 
 `ssd1306` is MicroPython's driver for the small SSD1306 OLED displays (128x64, 128x32, 72x40, 64x48), frozen
 into the ESP32, RP2040 and PC builds, over `machine`'s I2C or SPI:
@@ -3285,17 +3293,53 @@ oled = ssd1306.SSD1306_I2C(128, 64, I2C(0))      # address 0x3C (addr=0x3D for t
 oled.fill(0)
 oled.text('Hello', 0, 0)                          # 8x8 cells: 16 characters a line
 oled.rect(0, 16, 128, 48, 1)
-oled.show()                                       # sends the picture (4 ms in the driver)
+oled.show()                                       # sends the picture (5 ms in the driver)
 ```
 
-`SSD1306_SPI(128, 64, spi, dc, res, cs)` takes three output `Pin`s. There is no `framebuf` module: the drawing
-methods are the driver's own, with framebuf's names (`fill`, `pixel`, `hline`, `vline`, `line`, `rect`,
-`fill_rect`, `text`, `scroll`), plus `poweroff`, `poweron`, `contrast`, `invert` and `rotate`. `text()` draws only
-the set pixels, in X11's 5x8 "fixed" font (public domain, as embedded-graphics has it) in framebuf's 8x8 cells;
-characters outside ' '..'~' are '?'. On the ESP32 at 240 MHz, a line of 16 characters takes about 100 ms, a scroll
-sideways or by whole 8-row pages 8 ms, a scroll by other rows 0.7 s. Importing it takes 23 function slots
-(the ESP32 has 96, `machine` 58), and building the display nests 4 Python calls (a board holds 7). Checked against
-CPython and a pixel model (`tests/machine_module.rs`) and on a TTGO with a model of the bus; not yet with a display.
+`SSD1306_SPI(128, 64, spi, dc, res, cs)` takes three output `Pin`s. It draws with `framebuf`, built into the
+interpreter (in Rust, the `full` level): `fill`, `pixel`, `hline`, `vline`, `line`, `rect`, `fill_rect`, `text`,
+`scroll` and `blit` are its FrameBuffer's own methods (`oled.framebuf`), called without Python in between; the
+driver adds `show`, `poweroff`, `poweron`, `contrast`, `invert` and `rotate`. On the ESP32 at 240 MHz a line of 16
+characters takes 0.9 ms, a scroll 9-18 ms (the same in Python took 100 ms and 0.7 s). Importing it takes 13
+function slots (the ESP32 has 96, `machine` 58), and building the display nests 4 Python calls (a board holds 7).
+
+```python
+import framebuf
+icon = framebuf.FrameBuffer(bytearray(8), 8, 8, framebuf.MONO_VLSB)   # any bytearray (or a view of one)
+icon.line(0, 0, 7, 7, 1)
+oled.blit(icon, 60, 20)                           # with a transparent colour: blit(icon, x, y, 0)
+```
+
+`framebuf` has MicroPython's 1-bit formats: `MONO_VLSB` (a byte is 8 pixels down: SSD1306, SH1106), `MONO_HLSB`
+and `MONO_HMSB` (8 across), and an optional stride. `text()` draws only the set pixels, in X11's 5x8 "fixed" font
+(public domain, as embedded-graphics has it) in framebuf's 8x8 cells; characters outside ' '..'~' are '?'.
+`scroll()` leaves what it uncovers as it was; `pixel(x, y)` off the buffer is `None`. Not here: the colour and grey
+formats (`RGB565`, `GS2`, `GS4`, `GS8`), `ellipse`, `poly`, and classes derived from `FrameBuffer` (a driver keeps
+one, as `ssd1306` does). Checked against the driver's earlier pure-Python drawing (itself checked against a pixel
+model) over 1,600 random operations, and on a TTGO with a model of the bus; not yet with a display.
+
+#### Keys typed while a script runs: `sys.stdin`
+
+On the boards, `sys.stdin` reads what is typed on the console (USB) while a script runs, and `select` (also
+`uselect`, frozen into the ESP32 and RP2040 builds) says whether a key is waiting:
+
+```python
+import sys, select
+p = select.poll()
+p.register(sys.stdin, select.POLLIN)
+while True:
+    if p.poll(0):                                 # a key pressed? (0: don't wait)
+        key = sys.stdin.read(1)
+        if key == 'q':
+            break
+    ...                                           # the rest of the loop
+```
+
+`sys.stdin.read(n)` waits for n characters (UTF-8 too), `read()` reads until Ctrl-D, `readline()` until Enter
+(`'\r'` or `'\n'`, given as `'\n'`); up to 256 bytes a call, not echoed. Ctrl-C still stops the script. Every board
+built on `micropython-port` has it (its REPL hands over the console's receive buffer); on a PC, `sys.stdin` is at its
+end for now (`input()` reads the terminal). Tried on a TTGO: a key typed while `poll(5000)` waited, `read(4)` with an
+`é`, `readline()`, `select.select()` timing out.
 
 #### The `network` module (Wi-Fi)
 

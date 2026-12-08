@@ -17,7 +17,8 @@
 #   conn, addr = srv.accept()
 #
 # readinto(), recv_into() and recvfrom_into() fill a bytearray (or a
-# memoryview of one).
+# memoryview of one). `select` waits for several sockets at once (and
+# sys.stdin).
 #
 # Timeouts: settimeout(None) waits forever (Ctrl-C still stops it),
 # settimeout(0) / setblocking(False) don't wait (OSError when nothing is
@@ -62,6 +63,7 @@ class socket:
         self._timeout = None
         self._buf = b''
         self._closed = False
+        self._listening = False
 
     def _ms(self):
         if self._timeout is None:
@@ -97,6 +99,7 @@ class socket:
         if self._type != SOCK_STREAM:
             raise OSError('listen() is for SOCK_STREAM')
         self._sock = lan_tcp_listen(self._port)
+        self._listening = True
 
     def accept(self):
         if self._sock is None or self._sock < 0:
@@ -188,6 +191,24 @@ class socket:
         data, address = self.recvfrom(n)
         buf[:len(data)] = data
         return len(data), address
+
+    def _ready(self):
+        # For select: what it can do now (POLLIN 1, POLLOUT 4, POLLERR 8),
+        # from the W5500's socket state and the bytes it holds
+        if self._buf:
+            return 5
+        s = self._sock
+        if s is None or s < 0:
+            return 4 if self._type == SOCK_DGRAM else 0
+        state = lan_sock_state(s)
+        if self._listening:
+            # (the listening socket itself becomes the connection)
+            return 1 if state in (0x17, 0x1C) else (9 if state == 0 else 0)
+        if state in (0x17, 0x22):           # established, UDP
+            return 5 if lan_available(s) else 4
+        if state == 0x1C:                   # the peer closed: the rest, then b''
+            return 5
+        return 9                            # closed: recv() says why
 
     def makefile(self, mode='rb', buffering=0):
         return self

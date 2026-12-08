@@ -28,6 +28,9 @@ mod bytes;
 #[cfg_attr(feature = "classes", path = "classes.rs")]
 #[cfg_attr(not(feature = "classes"), path = "off/classes.rs")]
 mod classes;
+#[cfg(feature = "stdlib")]
+#[path = "console.rs"]
+mod console;
 #[path = "containers.rs"]
 mod containers;
 #[path = "exceptions.rs"]
@@ -41,6 +44,9 @@ mod floats;
 #[cfg_attr(feature = "format", path = "format.rs")]
 #[cfg_attr(not(feature = "format"), path = "off/format.rs")]
 mod format;
+#[cfg(feature = "framebuf")]
+#[path = "framebuf.rs"]
+mod framebuf;
 #[cfg_attr(feature = "modules", path = "modules.rs")]
 #[cfg_attr(not(feature = "modules"), path = "off/modules.rs")]
 mod modules;
@@ -90,9 +96,14 @@ const fn host_or(host: usize, other: usize) -> usize {
     }
 }
 
-/// The value of a limit for the feature level being built.
+/// The value of a limit for the feature level being built. (The full
+/// level by its parts: a board may build it without `framebuf`.)
 pub(crate) const fn level(minimal: usize, medium: usize, full: usize) -> usize {
-    if cfg!(feature = "full") {
+    if cfg!(all(
+        feature = "files",
+        feature = "modules",
+        feature = "stdlib"
+    )) {
         full
     } else if cfg!(feature = "medium") {
         medium
@@ -318,6 +329,12 @@ pub struct Interpreter<'a, O: Output, H: HardwareBridge = NoHardware> {
     hw: Option<&'a mut H>,
     /// Set from outside (e.g. a UART Ctrl-C handler) to stop a running script.
     abort: Option<&'a AtomicBool>,
+    /// What is typed on the console, for `sys.stdin` (`set_console_input`),
+    /// and a byte `select` looked at but nobody read yet.
+    #[cfg(feature = "stdlib")]
+    console_in: Option<fn() -> Option<u8>>,
+    #[cfg(feature = "stdlib")]
+    console_peek: Option<u8>,
     /// `sys.platform` and `sys.argv` (see `with_sys`).
     sys_platform: &'a str,
     sys_argv: &'a [&'a str],
@@ -443,6 +460,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             step_limit: None,
             steps: 0,
             abort: None,
+            #[cfg(feature = "stdlib")]
+            console_in: None,
+            #[cfg(feature = "stdlib")]
+            console_peek: None,
             sys_platform: "micropython-rs",
             sys_argv: &[],
             event_handler: Value::None,
@@ -732,6 +753,18 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// clears it before the next run.
     pub fn set_abort_flag(&mut self, flag: &'a AtomicBool) {
         self.abort = Some(flag);
+    }
+
+    /// Where `sys.stdin` reads what is typed: the next byte received on the
+    /// console, `None` when nothing is waiting (a board's REPL passes its
+    /// receive buffer). Without it, `sys.stdin` is at its end.
+    pub fn set_console_input(&mut self, read: fn() -> Option<u8>) {
+        #[cfg(feature = "stdlib")]
+        {
+            self.console_in = Some(read);
+        }
+        #[cfg(not(feature = "stdlib"))]
+        let _ = read; // (no `sys` without the standard library)
     }
 
     /// The `Output` the interpreter prints to, e.g. for a REPL to write its
@@ -1125,7 +1158,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     let result = self.push(current).and_then(|()| {
                         let rhs = self.eval_expr(code, expr)?;
                         self.push(rhs)?;
-                        self.apply_bin(op)?;
+                        self.apply_aug(op)?;
                         Ok(self.stack[self.sp - 1])
                     });
                     self.sp = base;
@@ -1188,7 +1221,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Stmt::Assert { cond, message } => {
                 if run {
                     let val = self.eval_expr(code, cond)?;
-                    if !self.truthy(val) {
+                    if !self.truth(val)? {
                         let message = match message {
                             Some(m) => Some(self.eval_expr(code, m)?),
                             None => None,
@@ -1335,7 +1368,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                         self.push(current)?;
                         let rhs = self.eval_expr(code, value)?;
                         self.push(rhs)?;
-                        self.apply_bin(op)?;
+                        self.apply_aug(op)?;
                         let new = self.stack[self.sp - 1];
                         self.set_attr(obj, attr, new)
                     })();
@@ -1496,7 +1529,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         // `taken`: one of the branches has run, so the rest are only parsed
         let mut taken = run && {
             let val = self.eval_expr(code, cond)?;
-            self.truthy(val)
+            self.truth(val)?
         };
         let mut flow = self.exec_body(parser, indent, taken, ctx, code)?;
 
@@ -1512,7 +1545,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                         self.note_error(line, parser.source());
                     }
                     let val = val?;
-                    self.truthy(val)
+                    self.truth(val)?
                 };
                 let result = self.exec_body(parser, indent, this, ctx, code)?;
                 if this {
@@ -1785,7 +1818,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         loop {
             let go = run && {
                 let val = self.eval_expr(code, cond)?;
-                self.truthy(val)
+                self.truth(val)?
             };
             let flow = self.exec_body(parser, indent, go, loop_ctx, code)?;
             if !go {
@@ -2432,6 +2465,16 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 }
                 Item::Neg | Item::Invert => {
                     let top = self.stack[self.sp - 1];
+                    if self.as_instance(top).is_some() {
+                        let method = if item == Item::Neg {
+                            "__neg__"
+                        } else {
+                            "__invert__"
+                        };
+                        let val = self.call_dunder(top, method, &[]);
+                        self.stack[self.sp - 1] = val.unwrap_or(Err(Error::TypeError))?;
+                        continue;
+                    }
                     if let (Item::Neg, Some(neg)) = (item, floats::negate(top)) {
                         self.stack[self.sp - 1] = neg;
                         continue;
@@ -2444,19 +2487,27 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     });
                 }
                 Item::Not => {
-                    let truthy = self.truthy(self.stack[self.sp - 1]);
+                    let truthy = self.truth(self.stack[self.sp - 1])?;
                     self.stack[self.sp - 1] = Value::Bool(!truthy);
                 }
                 Item::Bin(op) => self.apply_bin(op)?,
                 Item::Cmp(op) => {
                     let (lhs, rhs) = (self.stack[self.sp - 2], self.stack[self.sp - 1]);
-                    let result = self.compare(op, lhs, rhs)?;
+                    let result = if matches!(lhs, Value::Obj(_)) || matches!(rhs, Value::Obj(_)) {
+                        self.compare_values(op, lhs, rhs)?
+                    } else {
+                        self.compare(op, lhs, rhs)?
+                    };
                     self.sp -= 1;
                     self.stack[self.sp - 1] = Value::Bool(result);
                 }
                 Item::CmpChain { op, skip } => {
                     let (lhs, rhs) = (self.stack[self.sp - 2], self.stack[self.sp - 1]);
-                    let result = self.compare(op, lhs, rhs)?;
+                    let result = if matches!(lhs, Value::Obj(_)) || matches!(rhs, Value::Obj(_)) {
+                        self.compare_values(op, lhs, rhs)?
+                    } else {
+                        self.compare(op, lhs, rhs)?
+                    };
                     self.sp -= 1;
                     if result {
                         self.stack[self.sp - 1] = rhs; // left operand of the next link
@@ -2466,7 +2517,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     }
                 }
                 Item::AndJump { skip } | Item::OrJump { skip } => {
-                    let truthy = self.truthy(self.stack[self.sp - 1]);
+                    let truthy = self.truth(self.stack[self.sp - 1])?;
                     let is_and = matches!(item, Item::AndJump { .. });
                     if truthy != is_and {
                         // Result decided: keep this operand, skip the right side
@@ -2570,7 +2621,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     i += a + cond + b;
                     let c = self.eval_items(&parts[a..a + cond])?;
                     self.sp -= 1;
-                    let chosen = if self.truthy(c) {
+                    self.push(c)?;
+                    let truthy = self.truth(c);
+                    self.sp -= 1;
+                    let chosen = if truthy? {
                         &parts[..a]
                     } else {
                         &parts[a + cond..]
@@ -3002,7 +3056,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 if !clause.cond.is_empty() {
                     let c = self.eval_items(clause.cond)?;
                     self.sp -= 1;
-                    if !self.truthy(c) {
+                    self.push(c)?;
+                    let truthy = self.truth(c);
+                    self.sp -= 1;
+                    if !truthy? {
                         return self.tick().map(|()| true);
                     }
                 }
@@ -3040,7 +3097,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         let val = if op == BinOp::Mod && Self::is_str(lhs) {
             self.percent_format(lhs, rhs)?
         } else if matches!(lhs, Value::Obj(_)) || matches!(rhs, Value::Obj(_)) {
-            self.container_binop(op, lhs, rhs)?
+            match self.instance_binop(op, lhs, rhs) {
+                Some(val) => val?,
+                None => self.container_binop(op, lhs, rhs)?,
+            }
         } else if Self::is_str(lhs)
             || Self::is_str(rhs)
             || Self::is_bytes(lhs)
@@ -3053,6 +3113,46 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         self.sp -= 1;
         self.stack[self.sp - 1] = val;
         Ok(())
+    }
+
+    /// `apply_bin` for `x op= y`: an instance's `__iadd__`... first.
+    fn apply_aug(&mut self, op: BinOp) -> Result<(), Error> {
+        let (lhs, rhs) = (self.stack[self.sp - 2], self.stack[self.sp - 1]);
+        if self.as_instance(lhs).is_some() {
+            if let Some(val) = self.instance_inplace(op, lhs, rhs) {
+                self.sp -= 1;
+                self.stack[self.sp - 1] = val?;
+                return Ok(());
+            }
+        }
+        self.apply_bin(op)
+    }
+
+    /// `compare` with instances' `__eq__`, `__lt__`, ..., `__contains__`.
+    #[inline(never)]
+    pub(super) fn compare_values(
+        &mut self,
+        op: CmpOp,
+        lhs: Value<'a>,
+        rhs: Value<'a>,
+    ) -> Result<bool, Error> {
+        if (self.as_instance(lhs).is_some() || self.as_instance(rhs).is_some())
+            && !matches!(op, CmpOp::Is | CmpOp::IsNot)
+        {
+            if let Some(result) = self.instance_compare(op, lhs, rhs) {
+                return result;
+            }
+        }
+        self.compare(op, lhs, rhs)
+    }
+
+    /// The truth of `v`, with an instance's `__bool__` or `__len__`.
+    #[inline(always)]
+    fn truth(&mut self, v: Value<'a>) -> Result<bool, Error> {
+        if self.as_instance(v).is_some() {
+            return self.instance_truth(v);
+        }
+        Ok(self.truthy(v))
     }
 
     /// `receiver.attr(args)`: a module function or a string method.
@@ -3087,6 +3187,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             #[cfg(feature = "stdlib")]
             Value::Obj(r) if self.heap.kind(r) == Kind::Struct => self.struct_method(r, attr, args),
+            #[cfg(feature = "framebuf")]
+            Value::Obj(r) if self.heap.kind(r) == Kind::FrameBuffer => {
+                self.framebuf_method(r, attr, args)
+            }
             Value::Obj(_) => match self.file_method(receiver, attr, args) {
                 Some(result) => result,
                 None if matches!(
@@ -3267,6 +3371,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
 
         match (name, args) {
+            ("abs", [val]) if self.as_instance(*val).is_some() => {
+                return self
+                    .call_dunder(*val, "__abs__", &[])
+                    .unwrap_or(Err(Error::TypeError))
+            }
             ("abs", [Value::Float(f)]) => return Ok(Value::Float(f.abs())),
             ("abs", [val]) => {
                 let n = val.as_int().ok_or(Error::TypeError)?;
@@ -3274,12 +3383,12 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             ("abs", _) => return Err(Error::TypeError),
             ("bool", []) => return Ok(Value::Bool(false)),
-            ("bool", [val]) => return Ok(Value::Bool(self.truthy(*val))),
+            ("bool", [val]) => return self.truth(*val).map(Value::Bool),
             ("min" | "max", [first, rest @ ..]) if !rest.is_empty() => {
                 let want = if name == "min" { CmpOp::Lt } else { CmpOp::Gt };
                 let mut best = *first;
                 for &val in rest {
-                    if self.compare(want, val, best)? {
+                    if self.compare_values(want, val, best)? {
                         best = val;
                     }
                 }
@@ -3699,7 +3808,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         self.out
             .write_str("Modules (import them, then help(module)):\n ");
         for i in 0..self.module_count() as u8 {
-            if let Some(m) = self.module(i) {
+            // (not `_stdin`, `_net`, ...: what other modules are built on)
+            if let Some(m) = self.module(i).filter(|m| !m.name.starts_with('_')) {
                 self.out.write_str(" ");
                 self.out.write_str(m.name);
             }
@@ -3765,12 +3875,16 @@ const CORE_MODULES: &[Module] = &[
     builtins::GC_MODULE,
     #[cfg(feature = "float")]
     floats::MATH,
+    #[cfg(feature = "framebuf")]
+    framebuf::FRAMEBUF,
     #[cfg(feature = "files")]
     files::OS,
     #[cfg(feature = "stdlib")]
     packing::STRUCT,
     #[cfg(feature = "stdlib")]
     builtins::SYS_MODULE,
+    #[cfg(feature = "stdlib")]
+    console::STDIN,
 ];
 
 /// Module number `i` among the core modules and then `hw` (the bridge's).
@@ -5059,6 +5173,7 @@ print(fact(6), fib(6))
             (true, "builtins"),
             (cfg!(feature = "stdlib"), "gc"),
             (cfg!(feature = "float"), "math"),
+            (cfg!(feature = "framebuf"), "framebuf"),
             (cfg!(feature = "files"), "os"),
             (cfg!(feature = "stdlib"), "struct"),
             (cfg!(feature = "stdlib"), "sys"),
@@ -5677,6 +5792,8 @@ print(outer(), count)
             case!("functions"),
             case!("memoryviews"),
             case!("modules", cfg!(all(feature = "files", feature = "modules"))),
+            // (36 methods: more than the medium level's 32 function slots)
+            case!("operators", cfg!(feature = "stdlib")),
             case!("readme_examples", medium),
             case!("sets"),
             case!("structs", cfg!(feature = "stdlib")),
@@ -6570,6 +6687,78 @@ print(total, bytes(v), bytes(w))\n";
     }
 
     /// `struct` beyond what CPython's output shows: its MicroPython name,
+    /// `framebuf`: the three 1-bit formats' bytes, a stride, `blit` with a
+    /// transparent colour, a view as the buffer, the errors, the type.
+    #[test]
+    #[cfg(feature = "framebuf")]
+    fn test_framebuf_formats() {
+        let mut out = MockOut::new();
+        let src = "import framebuf as f\n\
+                   v = bytearray(16)\n\
+                   a = f.FrameBuffer(v, 16, 8, f.MONO_VLSB)\n\
+                   a.pixel(0, 0, 1)\na.pixel(9, 7, 1)\na.vline(15, 0, 8, 1)\n\
+                   print(v.hex(), a.pixel(9, 7), a.pixel(9, 6), a.pixel(16, 0))\n\
+                   h = bytearray(6)\n\
+                   b = f.FrameBuffer(h, 10, 2, f.MONO_HLSB, 16)\n\
+                   b.pixel(0, 0, 1)\nb.pixel(9, 1, 1)\nb.hline(0, 1, 3, 1)\n\
+                   print(h.hex(), b.pixel(9, 1), b.pixel(10, 1))\n\
+                   m = bytearray(4)\n\
+                   c = f.FrameBuffer(memoryview(m)[2:], 9, 1, f.MONO_HMSB)\n\
+                   c.pixel(0, 0, 1)\nc.pixel(8, 0, 1)\nc.fill_rect(2, 0, 2, 5, 1)\n\
+                   print(m.hex())\n\
+                   d = f.FrameBuffer(bytearray(2), 2, 8, f.MONO_VLSB)\n\
+                   d.fill(1)\nd.pixel(0, 0, 0)\n\
+                   a.fill(0)\na.blit(d, 3, 0, 0)\na.blit(d, 6, 0)\n\
+                   print(v.hex(), type(a) == f.FrameBuffer, isinstance(a, f.FrameBuffer), a)\n\
+                   def kind(g, *x):\n    try:\n        g(*x)\n        return 'ok'\n    except ValueError:\n        return 'ValueError'\n    except TypeError:\n        return 'TypeError'\n\
+                   print(kind(f.FrameBuffer, bytearray(15), 16, 8, f.MONO_VLSB), kind(f.FrameBuffer, b'x' * 16, 16, 8, 0),\n\
+                   \x20     kind(f.FrameBuffer, bytearray(64), 8, 8, 1), kind(a.text, 5, 0, 0), kind(a.rect, 0, 0, 1))\n";
+        assert_eq!(
+            run_ok(src, &mut out),
+            "010000000000000000800000000000ff 1 0 None\n\
+             8000e0400000 1 None\n\
+             00000d01\n\
+             000000feff00feff0000000000000000 True True <FrameBuffer>\n\
+             ValueError TypeError ValueError TypeError TypeError\n"
+        );
+    }
+
+    /// `sys.stdin` reading what a console received: characters (UTF-8 too),
+    /// lines ended by '\r\n' or '\n', all until Ctrl-D, `_ready()` keeping
+    /// the byte it looked at; without a console, the end ('').
+    #[test]
+    #[cfg(feature = "stdlib")]
+    fn test_sys_stdin() {
+        use core::sync::atomic::AtomicUsize;
+        static TYPED: &[u8] = b"ab\xc3\xa9c\r\nline two\nrest\x04x";
+        static AT: AtomicUsize = AtomicUsize::new(0);
+        fn typed() -> Option<u8> {
+            TYPED.get(AT.fetch_add(1, Ordering::Relaxed)).copied()
+        }
+        let src = "import sys\n\
+                   print(sys.stdin._ready(), repr(sys.stdin.read(1)), repr(sys.stdin.read(3)))\n\
+                   print(repr(sys.stdin.readline()), repr(sys.stdin.readline()), repr(sys.stdin.read()))\n\
+                   print(sys.stdin is sys.stdin, sys.stdin._ready(), repr(sys.stdin.read(1)), sys.stdin._ready())\n";
+        let mut out = MockOut::new();
+        let mut heap = [0u8; 4096];
+        let mut vm = Interpreter::new(&mut out).with_heap(&mut heap);
+        vm.set_console_input(typed);
+        vm.eval(src).unwrap();
+        let _ = vm; // (ends the borrow of `out`)
+        assert_eq!(
+            out.as_str(),
+            "1 'a' 'b\u{e9}c'\n'\\n' 'line two\\n' 'rest'\nTrue 1 'x' 0\n"
+        );
+        let mut out = MockOut::new();
+        assert_eq!(
+            run_ok(
+                "import sys\nprint(repr(sys.stdin.read()), sys.stdin._ready())\n",
+                &mut out
+            ),
+            "'' 0\n"
+        );
+    }
+
     /// the exception types, and bytes values unpacked while the heap
     /// (4 KB in `run_ok`) is collected under them.
     #[test]

@@ -190,6 +190,11 @@ static FROZEN_MODULES: &[(&str, &str)] = &[
     // The SSD1306 OLED driver (over machine's I2C or SPI)
     #[cfg(feature = "machine")]
     ("ssd1306", include_str!("../modules/ssd1306.py")),
+    // select: sys.stdin (a key pressed while a script runs)
+    #[cfg(feature = "machine")]
+    ("select", include_str!("../modules/select.py")),
+    #[cfg(feature = "machine")]
+    ("uselect", include_str!("../modules/select.py")),
     #[cfg(feature = "wifi")]
     ("network", include_str!("../modules/network.py")),
     #[cfg(all(feature = "wifi", feature = "machine"))]

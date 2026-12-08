@@ -17,7 +17,13 @@ libm = "0.2"
 # The interpreter's level (as in micropython-esp32): full, medium or minimal.
 # float32: 32-bit floats (the core has no FPU either way)
 default = ["full"]
-full = ["micropython-rs/full"]
+# (full without framebuf: no display bus here yet, and 20 KB of flash)
+full = [
+    "micropython-rs/medium",
+    "micropython-rs/files",
+    "micropython-rs/modules",
+    "micropython-rs/stdlib",
+]
 medium = ["micropython-rs/medium"]
 minimal = ["micropython-rs/minimal"]
 float32 = ["micropython-rs/float32"]

@@ -27,7 +27,7 @@ minimal = []
 medium = ["minimal", "float", "classes", "format"]
 # full: + files (`open`, `os`), importing `.py` and frozen modules, `sys` and
 #   `binascii`: everything Thonny and mpremote need. Largest tables.
-full = ["medium", "files", "modules", "stdlib"]
+full = ["medium", "files", "modules", "stdlib", "framebuf"]
 # host: full, with a PC's limits (micropython-pc): 1000 nested calls (as
 #   CPython's recursion limit) and room to match for variables, values in
 #   flight and nested blocks. Run it on a big native stack, with
@@ -45,6 +45,9 @@ format = []
 files = []
 modules = ["classes"]
 stdlib = []
+# `framebuf`: drawing into a bytearray for a display (ssd1306); a board
+# without one can leave it out (the CH585: 20 KB of flash)
+framebuf = []
 
 # Put the interpreter's hot loop (lexer, parser, evaluator) into the
 # `.rwtext` section: on the ESP32 that's internal RAM (IRAM), which runs it

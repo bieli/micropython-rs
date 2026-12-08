@@ -16,9 +16,20 @@
 // makes exception objects (see `exceptions.rs`) that remember the class, so
 // `raise MyError('x')` / `except MyError` work. Such classes can't have
 // `__init__` (exception objects have no attribute dict).
+//
+// Operators call an instance's methods as in Python: `a + b` is
+// `a.__add__(b)`, else `b.__radd__(a)` (a method that returns
+// `NotImplemented` passes it on); `a += b` tries `__iadd__` first;
+// `==` `!=` `<` `<=` `>` `>=` (`__eq__`, ...; the right operand's mirror
+// method next, `!=` also as `not __eq__`), `in` (`__contains__`), `-a`
+// (`__neg__`), `~a` (`__invert__`), `abs()` (`__abs__`), truth (`__bool__`,
+// else `__len__`), `for` and `list()` (`__iter__`, `__next__` until
+// `StopIteration`), `del a[k]` (`__delitem__`), `iter()`, `next()`. Not
+// like CPython: a comparison gives a bool (not what the method returned),
+// and lists, dicts and `in` on a list compare instances by identity.
 
 use super::{Interpreter, Kwargs, Value};
-use crate::ast_parser::MAX_CALL_ARGS;
+use crate::ast_parser::{BinOp, CmpOp, MAX_CALL_ARGS};
 use crate::heap::{Kind, ObjRef};
 use crate::{Error, HardwareBridge, Output};
 
@@ -27,6 +38,38 @@ const C_BASE: usize = 1;
 const C_DICT: usize = 2;
 const I_CLASS: usize = 0;
 const I_DICT: usize = 1;
+/// The methods of `op`: its own, the right operand's (`b.__radd__(a)` for
+/// `a + b`) and the in-place one (`a += b`).
+fn binop_methods(op: BinOp) -> [&'static str; 3] {
+    match op {
+        BinOp::Add => ["__add__", "__radd__", "__iadd__"],
+        BinOp::Sub => ["__sub__", "__rsub__", "__isub__"],
+        BinOp::Mul => ["__mul__", "__rmul__", "__imul__"],
+        BinOp::Div => ["__truediv__", "__rtruediv__", "__itruediv__"],
+        BinOp::FloorDiv => ["__floordiv__", "__rfloordiv__", "__ifloordiv__"],
+        BinOp::Mod => ["__mod__", "__rmod__", "__imod__"],
+        BinOp::Pow => ["__pow__", "__rpow__", "__ipow__"],
+        BinOp::BitAnd => ["__and__", "__rand__", "__iand__"],
+        BinOp::BitOr => ["__or__", "__ror__", "__ior__"],
+        BinOp::BitXor => ["__xor__", "__rxor__", "__ixor__"],
+        BinOp::Shl => ["__lshift__", "__rlshift__", "__ilshift__"],
+        BinOp::Shr => ["__rshift__", "__rrshift__", "__irshift__"],
+    }
+}
+
+/// A comparison's method, and the right operand's mirror of it.
+fn cmp_methods(op: CmpOp) -> Option<[&'static str; 2]> {
+    Some(match op {
+        CmpOp::Eq => ["__eq__", "__eq__"],
+        CmpOp::Ne => ["__ne__", "__ne__"],
+        CmpOp::Lt => ["__lt__", "__gt__"],
+        CmpOp::Le => ["__le__", "__ge__"],
+        CmpOp::Gt => ["__gt__", "__lt__"],
+        CmpOp::Ge => ["__ge__", "__le__"],
+        _ => return None,
+    })
+}
+
 /// Longest inheritance chain followed (guards against loops).
 const MAX_BASES: usize = 16;
 
@@ -396,6 +439,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     }
 
     /// Calls `obj.__name__(args)` if the class of the instance `obj` defines it.
+    #[inline(never)]
     pub(super) fn call_dunder(
         &mut self,
         obj: Value<'a>,
@@ -408,6 +452,113 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             return None;
         };
         Some(self.call_with_first(f, obj, args, &[]))
+    }
+
+    /// `obj.name(args)`'s answer; `None` if `obj` has no such method or
+    /// it returned `NotImplemented`.
+    fn answer(
+        &mut self,
+        obj: Value<'a>,
+        name: &str,
+        args: &[Value<'a>],
+    ) -> Option<Result<Value<'a>, Error>> {
+        let not_implemented = Self::builtins_attr("NotImplemented");
+        match self.call_dunder(obj, name, args)? {
+            Ok(v) if Some(v) == not_implemented => None,
+            other => Some(other),
+        }
+    }
+
+    /// `lhs op rhs` (both rooted) through an instance's methods; `None` if
+    /// neither operand has one.
+    #[inline(never)]
+    pub(super) fn instance_binop(
+        &mut self,
+        op: BinOp,
+        lhs: Value<'a>,
+        rhs: Value<'a>,
+    ) -> Option<Result<Value<'a>, Error>> {
+        let [name, reflected, _] = binop_methods(op);
+        self.answer(lhs, name, &[rhs])
+            .or_else(|| self.answer(rhs, reflected, &[lhs]))
+    }
+
+    /// `lhs op= rhs` (both rooted): `__iadd__`..., else as `lhs op rhs`.
+    pub(super) fn instance_inplace(
+        &mut self,
+        op: BinOp,
+        lhs: Value<'a>,
+        rhs: Value<'a>,
+    ) -> Option<Result<Value<'a>, Error>> {
+        let [.., inplace] = binop_methods(op);
+        self.answer(lhs, inplace, &[rhs])
+            .or_else(|| self.instance_binop(op, lhs, rhs))
+    }
+
+    /// `lhs op rhs` (both rooted) through `__eq__`, `__lt__`, ... or
+    /// `__contains__` (`in`); `None` if no operand answers.
+    pub(super) fn instance_compare(
+        &mut self,
+        op: CmpOp,
+        lhs: Value<'a>,
+        rhs: Value<'a>,
+    ) -> Option<Result<bool, Error>> {
+        if matches!(op, CmpOp::In | CmpOp::NotIn) {
+            let found = self.call_dunder(rhs, "__contains__", &[lhs])?;
+            return Some(found.map(|v| self.truthy(v) == (op == CmpOp::In)));
+        }
+        let [name, mirror] = cmp_methods(op)?;
+        match self
+            .answer(lhs, name, &[rhs])
+            .or_else(|| self.answer(rhs, mirror, &[lhs]))
+        {
+            Some(result) => Some(result.map(|v| self.truthy(v))),
+            // `a != b` as `not a == b`
+            None if op == CmpOp::Ne => self
+                .instance_compare(CmpOp::Eq, lhs, rhs)
+                .map(|eq| eq.map(|eq| !eq)),
+            None => None,
+        }
+    }
+
+    /// The truth of instance `v`: `__bool__`, else `__len__` != 0, else True.
+    #[inline(never)]
+    pub(super) fn instance_truth(&mut self, v: Value<'a>) -> Result<bool, Error> {
+        let base = self.sp;
+        self.push(v)?; // (rooted during the call)
+        let result = match self.call_dunder(v, "__bool__", &[]) {
+            Some(b) => b.map(|b| self.truthy(b)),
+            None => match self.call_dunder(v, "__len__", &[]) {
+                Some(n) => n.and_then(|n| n.as_int().map(|n| n != 0).ok_or(Error::TypeError)),
+                None => Ok(true),
+            },
+        };
+        self.sp = base;
+        result
+    }
+
+    /// `iter(v)` of instance `v` (rooted): what `__iter__` returns, or `v`
+    /// itself without one (then its `__next__` is asked for each item).
+    pub(super) fn instance_iter(&mut self, v: Value<'a>) -> Result<Value<'a>, Error> {
+        self.call_dunder(v, "__iter__", &[]).unwrap_or(Ok(v))
+    }
+
+    /// The next item of instance `it` (rooted): its `__next__`; `None` once
+    /// it raises `StopIteration`.
+    pub(super) fn instance_next(&mut self, it: Value<'a>) -> Result<Option<Value<'a>>, Error> {
+        match self.call_dunder(it, "__next__", &[]) {
+            None => Err(Error::TypeError), // (not an iterator)
+            Some(Ok(v)) => Ok(Some(v)),
+            Some(Err(Error::Exception))
+                if self.exc_class(self.exc)
+                    == super::exceptions::class_by_name("StopIteration") =>
+            {
+                self.exc = Value::None;
+                self.error_line = None;
+                Ok(None)
+            }
+            Some(Err(e)) => Err(e),
+        }
     }
 
     /// Like `call_dunder`, with keyword arguments.

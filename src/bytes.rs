@@ -476,6 +476,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             ("math", _, _) => self.math_call(name, args),
             #[cfg(feature = "stdlib")]
             ("struct", _, _) => self.struct_call(name, args),
+            #[cfg(feature = "stdlib")]
+            ("_stdin", _, _) => self.stdin_call(name, args),
+            #[cfg(feature = "framebuf")]
+            ("framebuf", _, _) => self.framebuf_call(args),
             ("sys", "exit", _) => {
                 let class = super::exceptions::class_by_name("SystemExit").unwrap_or(0);
                 Err(self.raise_new(class, args.first().copied()))

@@ -236,6 +236,11 @@ const FUNCTIONS: &[HwFn] = &[
         "sock",
         "A socket's W5500 state (Sn_SR: 0x14 listen, 0x17 established, 0x1C close-wait, 0x22 UDP, ...)",
     ),
+    HwFn::new(
+        "lan_available",
+        "sock",
+        "Bytes received and not read yet (for select)",
+    ),
     HwFn::with_args("lan_udp_open", 0, 1, "[port]", "A UDP socket on port (0: any): its number"),
     HwFn::new("lan_udp_sendto", "sock, data, host, port", "Send a datagram (up to 1472 bytes)"),
     HwFn::with_args(
@@ -350,6 +355,14 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
         "ssd1306",
         include_str!("../../micropython-esp32/modules/ssd1306.py"),
     ),
+    (
+        "select",
+        include_str!("../../micropython-esp32/modules/select.py"),
+    ),
+    (
+        "uselect",
+        include_str!("../../micropython-esp32/modules/select.py"),
+    ),
 ];
 
 #[cfg(not(feature = "board-zero"))]
@@ -373,6 +386,14 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
     (
         "ssd1306",
         include_str!("../../micropython-esp32/modules/ssd1306.py"),
+    ),
+    (
+        "select",
+        include_str!("../../micropython-esp32/modules/select.py"),
+    ),
+    (
+        "uselect",
+        include_str!("../../micropython-esp32/modules/select.py"),
     ),
     ("ssl", include_str!("../modules/ssl.py")),
     ("ussl", include_str!("../modules/ssl.py")),
@@ -888,12 +909,17 @@ impl HardwareBridge for Board {
                 self.socks &= !(1 << n);
                 Ok(None)
             }
-            "lan_sock_state" => {
+            "lan_sock_state" | "lan_available" => {
                 let n = u8::try_from(int(0)?)
                     .ok()
                     .filter(|n| *n < 8)
                     .ok_or(Error::ValueError)?;
-                Ok(Some(self.lan()?.state(n) as i64))
+                let lan = self.lan()?;
+                Ok(Some(if name == "lan_available" {
+                    lan.available(n) as i64
+                } else {
+                    lan.state(n) as i64
+                }))
             }
             "lan_tls_wrap" => {
                 let n = self.tcp_sock(int(0)?)?;

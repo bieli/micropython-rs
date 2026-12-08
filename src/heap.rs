@@ -67,6 +67,9 @@ pub enum Kind {
     /// A `struct.Struct(fmt)`: laid out like a tuple `(fmt,)` (see
     /// `interpreter/packing.rs`).
     Struct,
+    /// A `framebuf.FrameBuffer`: laid out like a tuple `(buf, width,
+    /// height, format, stride)` (see `interpreter/framebuf.rs`).
+    FrameBuffer,
     /// An exception instance: laid out like a tuple of its class number
     /// followed by its arguments.
     Exception,
@@ -110,6 +113,7 @@ impl Kind {
                 | Kind::PyModule
                 | Kind::MemoryView
                 | Kind::Struct
+                | Kind::FrameBuffer
         )
     }
 }
