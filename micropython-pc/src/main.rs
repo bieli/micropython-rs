@@ -29,6 +29,7 @@ mod dirfs;
 mod memory;
 mod net;
 mod repl;
+mod tls;
 mod ttgo;
 mod wifi;
 #[cfg(feature = "gui")]

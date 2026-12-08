@@ -511,6 +511,11 @@ pub const FROZEN: &[(&str, &str)] = &[
     ("machine", include_str!("../modules/machine.py")),
     ("socket", include_str!("../modules/socket.py")),
     ("usocket", include_str!("../modules/socket.py")),
+    ("ssl", include_str!("../modules/ssl.py")),
+    ("ussl", include_str!("../modules/ssl.py")),
+    ("tls", include_str!("../modules/ssl.py")),
+    ("urequests", include_str!("../modules/urequests.py")),
+    ("requests", include_str!("../modules/urequests.py")),
     (
         "select",
         include_str!("../../micropython-esp32/modules/select.py"),

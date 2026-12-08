@@ -878,3 +878,202 @@ print(uselect.POLLIN, uselect.POLLOUT, uselect.POLLERR, uselect.POLLHUP)
         text(&out.stderr)
     );
 }
+
+/// Answers HTTP/1.0 requests on `stream` (TLS or plain): `/json` with the
+/// request as JSON, `/slow` 300 ms late, `/abrupt` without TLS's goodbye
+/// (`abrupt` is set: the caller drops the connection as it is), anything
+/// else with its request line.
+fn answer(stream: &mut (impl Read + Write), abrupt: &mut bool) {
+    let mut req = Vec::new();
+    let mut byte = [0u8; 1];
+    while !req.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut byte) {
+            Ok(1) => req.push(byte[0]),
+            _ => return,
+        }
+    }
+    let head = String::from_utf8_lossy(&req).to_string();
+    let mut words = head.split(' ');
+    let (method, path) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    let header = |name: &str| {
+        head.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name}: ")))
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut body = vec![0u8; header("Content-Length").parse().unwrap_or(0)];
+    let _ = stream.read_exact(&mut body);
+    let content = match path {
+        "/slow" => {
+            std::thread::sleep(Duration::from_millis(300));
+            "late".to_string()
+        }
+        "/abrupt" => {
+            *abrupt = true;
+            "no close_notify".to_string()
+        }
+        p if p.starts_with("/json") => format!(
+            r#"{{"method": "{method}", "path": "{p}", "body": "{}", "x": "{}"}}"#,
+            String::from_utf8_lossy(&body).replace('"', "'"),
+            header("X-A")
+        ),
+        _ => head.lines().next().unwrap_or("").to_string(),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nX-Test: yes\r\n\r\n{content}"
+    );
+    let _ = stream.flush();
+}
+
+/// A TLS server on localhost with the test certificate (`tests/tls`), and a
+/// plain HTTP one: their ports.
+fn https_servers() -> (u16, u16) {
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/tls");
+    let cert =
+        rustls::pki_types::CertificateDer::from(std::fs::read(dir.join("server.der")).unwrap());
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+        std::fs::read(dir.join("server.key.der")).unwrap().into(),
+    );
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap(),
+    );
+    let tls = TcpListener::bind("127.0.0.1:0").unwrap();
+    let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ports = (
+        tls.local_addr().unwrap().port(),
+        plain.local_addr().unwrap().port(),
+    );
+    std::thread::spawn(move || {
+        for tcp in tls.incoming().flatten() {
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let Ok(conn) = rustls::ServerConnection::new(config) else {
+                    return;
+                };
+                let mut stream = rustls::StreamOwned::new(conn, tcp);
+                let mut abrupt = false;
+                answer(&mut stream, &mut abrupt);
+                if !abrupt {
+                    stream.conn.send_close_notify();
+                    let _ = stream.flush();
+                }
+            });
+        }
+    });
+    std::thread::spawn(move || {
+        for mut tcp in plain.incoming().flatten() {
+            std::thread::spawn(move || answer(&mut tcp, &mut false));
+        }
+    });
+    ports
+}
+
+/// `ssl` and `urequests` against the local servers: certificates not
+/// checked and checked (the test CA as `cadata`; refused without it, or for
+/// another name), `SSLContext`, `select` and timeouts on a TLS socket, a
+/// server that ends without TLS's goodbye, http:// and https:// requests.
+#[test]
+fn ssl_and_urequests_on_localhost() {
+    let (tls, plain) = https_servers();
+    let ca =
+        std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/tls/ca.der")).unwrap();
+    let ca_hex: String = ca.iter().map(|b| format!("{b:02x}")).collect();
+    let path = script(
+        "ssl",
+        r#"import sys, ssl, socket, select, binascii, urequests, time
+port, plain, ca = int(sys.argv[1]), int(sys.argv[2]), binascii.unhexlify(sys.argv[3])
+def conn(**kw):
+    s = socket.socket()
+    s.settimeout(5)
+    s.connect(('127.0.0.1', port))
+    return ssl.wrap_socket(s, **kw)
+s = conn(server_hostname='localhost')
+s.write(b'GET /echo HTTP/1.0\r\n\r\n')
+print('none', s.readline(), s.read())
+s.close()
+s = conn(server_hostname='localhost', cert_reqs=ssl.CERT_REQUIRED, cadata=ca)
+print('required', len(s.getpeercert(True)) > 300)
+s.close()
+s = conn(cert_reqs=ssl.CERT_REQUIRED, cadata=ca)
+print('by its IP')
+s.close()
+for kw in ({'server_hostname': 'localhost', 'cert_reqs': ssl.CERT_REQUIRED},
+           {'server_hostname': 'example.com', 'cert_reqs': ssl.CERT_REQUIRED, 'cadata': ca}):
+    try:
+        conn(**kw)
+        print('not refused')
+    except OSError as e:
+        print('refused', e.errno, 'UnknownIssuer' in e.args[1] or 'not valid for name' in e.args[1])
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ctx.verify_mode = ssl.CERT_REQUIRED
+ctx.load_verify_locations(cadata=ca)
+raw = socket.socket()
+raw.connect(('127.0.0.1', port))
+s = ctx.wrap_socket(raw, server_hostname='localhost')
+raw.close()
+s.write(b'GET /slow HTTP/1.0\r\n\r\n')
+p = select.poll()
+p.register(s, select.POLLIN)
+print('slow', p.poll(0), len(p.poll(3000)), s.read())
+s.close()
+s = conn(server_hostname='localhost')
+s.settimeout(0.05)
+s.write(b'GET /slow HTTP/1.0\r\n\r\n')
+try:
+    s.recv(10)
+except OSError as e:
+    print('timeout', e.errno)
+s.settimeout(5)
+print(s.read().endswith(b'late'))
+s.close()
+r = urequests.get('https://localhost:%d/abrupt' % port)
+print(r.status_code, r.headers['X-Test'], r.text)
+r = urequests.post('https://127.0.0.1:%d/json' % port, json={'a': 1})
+print(r.json())
+r = urequests.get('http://127.0.0.1:%d/json?q=1' % plain, headers={'X-A': 'b'})
+print(r.status_code, r.reason, r.json())
+try:
+    ssl.wrap_socket(socket.socket())
+except OSError as e:
+    print('unconnected', e.errno)
+try:
+    ssl.wrap_socket(socket.socket(), server_side=True)
+except ValueError:
+    print('no servers')
+"#,
+    );
+    let out = output(Command::new(BIN).arg("--no-window").arg(&path).args([
+        tls.to_string(),
+        plain.to_string(),
+        ca_hex,
+    ]));
+    let _ = std::fs::remove_file(path);
+    assert_eq!(
+        text(&out.stdout),
+        "none b'HTTP/1.0 200 OK\\r\\n' b'Content-Type: text/plain\\r\\nX-Test: yes\\r\\n\\r\\nGET /echo HTTP/1.0'\n\
+         required True\n\
+         by its IP\n\
+         refused 5 True\n\
+         refused 5 True\n\
+         slow [] 1 b'HTTP/1.0 200 OK\\r\\nContent-Type: text/plain\\r\\nX-Test: yes\\r\\n\\r\\nlate'\n\
+         timeout 110\n\
+         True\n\
+         200 yes no close_notify\n\
+         {'method': 'POST', 'path': '/json', 'body': \"{'a': 1}\", 'x': ''}\n\
+         200 OK {'method': 'GET', 'path': '/json?q=1', 'body': '', 'x': 'b'}\n\
+         unconnected 107\n\
+         no servers\n",
+        "stderr: {}",
+        text(&out.stderr)
+    );
+}

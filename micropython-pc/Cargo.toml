@@ -18,6 +18,10 @@ micropython-rs = { path = "..", features = ["host"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Ctrl-C (SIGINT, a Windows console's Ctrl-C) stops the running script
 ctrlc = "3"
+# ssl (https, urequests): TLS 1.2 and 1.3 in Rust, its cryptography from
+# `ring`; Mozilla's root certificates for CERT_REQUIRED
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 # The TTGO T-Display's screen: the same shapes and fonts as the board's
 embedded-graphics = "0.8"
 # macOS's list of Wi-Fi networks (system_profiler -json)

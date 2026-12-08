@@ -7,6 +7,9 @@
 //! every OS, so a script's `e.errno == errno.ETIMEDOUT` (110) holds on
 //! Windows too. Waits go in slices, so Ctrl-C stops them; a timeout of -1
 //! waits for ever, 0 not at all (`EAGAIN` when nothing is there).
+//!
+//! `tls_wrap` makes a connected TCP socket a TLS client's (`tls`, for
+//! `ssl`): `send`, `recv`, `ready` and `close` then carry its plain text.
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
@@ -14,8 +17,10 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use micropython_rs::{Arg, Error, HwFn, Module, Returns};
+use rustls::{ClientConnection, StreamOwned};
 
 use crate::bridge::ABORT;
+use crate::tls;
 
 pub const NET_MODULE: Module = Module {
     name: "_net",
@@ -65,6 +70,19 @@ pub const NET_MODULE: Module = Module {
             "h",
             "What the socket can do now: POLLIN 1, POLLOUT 4, POLLERR 8 (or -errno)",
         ),
+        HwFn::with_args(
+            "tls_wrap",
+            5,
+            5,
+            "h, server_hostname, verify, cadata, timeout_ms",
+            "Makes connected TCP socket h a TLS client's: the handshake (0 or -errno)",
+        ),
+        HwFn::new(
+            "tls_peercert",
+            "h",
+            "The server's certificate (DER) of TLS socket h (or -errno)",
+        )
+        .returning_values(),
         HwFn::new("close", "h", "Closes the socket"),
         HwFn::new("error", "errno", "The last error's words").returning_values(),
     ],
@@ -149,6 +167,50 @@ enum Sock {
     /// next `accept`'s).
     Listener(TcpListener, Option<(TcpStream, SocketAddr)>),
     Udp(UdpSocket),
+    /// A TLS client's connection (`tls_wrap`)
+    Tls(Box<Tls>),
+}
+
+type Tls = StreamOwned<ClientConnection, TcpStream>;
+
+/// A TLS error (a certificate refused, an alert) as `EIO`, in rustls's words.
+fn tls_failure(err: io::Error, what: &str) -> Failure {
+    if err.kind() == ErrorKind::InvalidData {
+        Failure::new(5, format!("{what}: {err}"))
+    } else {
+        Failure::io(err, what)
+    }
+}
+
+/// The TLS handshake, in slices (Ctrl-C, the timeout).
+fn handshake(t: &mut Tls, timeout_ms: i64) -> Result<()> {
+    let what = "TLS handshake";
+    let end = deadline(timeout_ms);
+    t.sock
+        .set_nonblocking(false)
+        .map_err(|e| Failure::io(e, what))?;
+    while t.conn.is_handshaking() {
+        let wait = slice(end, what)?;
+        t.sock
+            .set_read_timeout(Some(wait))
+            .map_err(|e| Failure::io(e, what))?;
+        match t.conn.complete_io(&mut t.sock) {
+            Ok((0, 0)) if t.conn.is_handshaking() => {
+                return Err(Failure::new(
+                    104,
+                    format!("{what}: the server closed the connection"),
+                ))
+            }
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(tls_failure(e, what)),
+        }
+    }
+    Ok(())
 }
 
 /// `select`'s events (MicroPython's numbers).
@@ -301,13 +363,34 @@ impl Net {
             "sendto" => self.sendto(int(0)?, data_arg(&args[1])?, &ip_arg(&args[2])?, int(3)?),
             "broadcast" => self.broadcast(int(0)?, int(1)? != 0),
             "ready" => self.ready(int(0)?),
+            "tls_wrap" => self.tls_wrap(
+                int(0)?,
+                &ip_arg(&args[1])?,
+                int(2)? != 0,
+                data_arg(&args[3])?,
+                int(4)?,
+            ),
             "close" => {
                 if let Some(slot) = usize::try_from(int(0)? - 1)
                     .ok()
                     .and_then(|i| self.socks.get_mut(i))
                 {
-                    if let Some(Sock::Tcp(s)) = slot {
-                        let _ = s.shutdown(Shutdown::Both);
+                    match slot {
+                        Some(Sock::Tcp(s)) => {
+                            let _ = s.shutdown(Shutdown::Both);
+                        }
+                        Some(Sock::Tls(t)) => {
+                            // (the server is told: close_notify)
+                            t.conn.send_close_notify();
+                            let _ = t.sock.set_nonblocking(false);
+                            while t.conn.wants_write() {
+                                if t.conn.write_tls(&mut t.sock).is_err() {
+                                    break;
+                                }
+                            }
+                            let _ = t.sock.shutdown(Shutdown::Both);
+                        }
+                        _ => {}
                     }
                     *slot = None;
                 }
@@ -381,6 +464,14 @@ impl Net {
                 }
                 Err(e) => Err(e),
             },
+            "tls_peercert" => match self.sock(int(0)?) {
+                Ok(Sock::Tls(t)) => match t.conn.peer_certificates().and_then(|c| c.first()) {
+                    Some(cert) => return out.bytes(cert),
+                    None => Err(Failure::new(107, "no certificate".into())),
+                },
+                Ok(_) => Err(Failure::new(EINVAL, "not a TLS socket".into())),
+                Err(e) => Err(e),
+            },
             "name" => match self.local_name(int(0)?) {
                 Ok(a) => {
                     out.begin_tuple()?;
@@ -420,6 +511,35 @@ impl Net {
         };
         let _ = stream.set_nodelay(true);
         Ok(self.add(Sock::Tcp(stream)))
+    }
+
+    /// Makes connected TCP socket `h` a TLS client's, after the handshake. A
+    /// failed handshake closes the connection.
+    fn tls_wrap(
+        &mut self,
+        h: i64,
+        host: &str,
+        verify: bool,
+        cadata: &[u8],
+        timeout_ms: i64,
+    ) -> Result<i64> {
+        let what = "TLS";
+        if !matches!(self.sock(h)?, Sock::Tcp(_)) {
+            return Err(Failure::new(EINVAL, "wrap a connected TCP socket".into()));
+        }
+        let config = tls::client_config(verify, cadata).map_err(|t| Failure::new(EINVAL, t))?;
+        let slot = &mut self.socks[(h - 1) as usize];
+        let Some(Sock::Tcp(stream)) = slot.take() else {
+            return Err(Failure::new(EINVAL, "wrap a connected TCP socket".into()));
+        };
+        let peer = stream.peer_addr().map_err(|e| Failure::io(e, what))?;
+        let name = tls::server_name(host, peer.ip()).map_err(|t| Failure::new(EINVAL, t))?;
+        let conn =
+            ClientConnection::new(config, name).map_err(|e| Failure::new(EINVAL, e.to_string()))?;
+        let mut t = Box::new(StreamOwned::new(conn, stream));
+        handshake(&mut t, timeout_ms)?;
+        *slot = Some(Sock::Tls(t));
+        Ok(0)
     }
 
     fn tcp_listen(&mut self, ip: &str, port: i64) -> Result<i64> {
@@ -478,6 +598,14 @@ impl Net {
                 .and_then(|()| s.send(data))
                 .map(|n| n as i64)
                 .map_err(|e| Failure::io(e, "send")),
+            Sock::Tls(t) => {
+                let t = &mut **t;
+                t.sock
+                    .set_nonblocking(false)
+                    .and_then(|()| rustls::Stream::new(&mut t.conn, &mut t.sock).write_all(data))
+                    .map(|()| data.len() as i64)
+                    .map_err(|e| tls_failure(e, "send"))
+            }
             Sock::Listener(..) => Err(Failure::new(107, "send: a listening socket".into())),
         }
     }
@@ -534,6 +662,25 @@ impl Net {
                     || s.recv(&mut buf),
                 )?
             }
+            Sock::Tls(t) => {
+                let t = &mut **t;
+                let sock: &TcpStream = &t.sock;
+                let conn = &mut t.conn;
+                waiting(
+                    timeout_ms,
+                    "recv",
+                    |w| {
+                        sock.set_nonblocking(w.is_none())?;
+                        sock.set_read_timeout(w)
+                    },
+                    || match rustls::Stream::new(&mut *conn, &mut { sock }).read(&mut buf) {
+                        // The connection closed without TLS's goodbye
+                        // (close_notify), as many web servers do: its end
+                        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(0),
+                        other => other,
+                    },
+                )?
+            }
             Sock::Listener(..) => return Err(Failure::new(107, "recv: a listening socket".into())),
         };
         buf.truncate(got);
@@ -586,6 +733,38 @@ impl Net {
                 let _ = s.set_nonblocking(false);
                 peeked(r)
             }
+            // What has come is decrypted now (and kept for recv): POLLIN only
+            // for plain text, the end, or an error, not for a partial record
+            // or a session ticket
+            Sock::Tls(t) => {
+                let t = &mut **t;
+                t.sock
+                    .set_nonblocking(true)
+                    .map_err(|e| Failure::io(e, "ready"))?;
+                let mut ended = false;
+                loop {
+                    match t.conn.read_tls(&mut t.sock) {
+                        Ok(0) => {
+                            ended = true;
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+                let _ = t.sock.set_nonblocking(false);
+                match t.conn.process_new_packets() {
+                    Ok(state)
+                        if state.plaintext_bytes_to_read() > 0
+                            || state.peer_has_closed()
+                            || ended =>
+                    {
+                        POLLIN | POLLOUT
+                    }
+                    Ok(_) => POLLOUT,
+                    Err(_) => POLLIN | POLLOUT | POLLERR,
+                }
+            }
             // (the listener doesn't block: its connection is kept for accept)
             Sock::Listener(listener, taken) => {
                 if taken.is_none() {
@@ -609,6 +788,7 @@ impl Net {
             Sock::Tcp(s) => s.local_addr(),
             Sock::Listener(s, _) => s.local_addr(),
             Sock::Udp(s) => s.local_addr(),
+            Sock::Tls(t) => t.sock.local_addr(),
         }
         .map_err(|e| Failure::io(e, "getsockname"))
     }

@@ -63,6 +63,22 @@ jobs:
         if: matrix.cross
         run: rustup target add ${{ matrix.target }}
 
+      # ring (rustls's cryptography, for ssl) builds its C and assembly with
+      # clang on Windows ARM64: LLVM's (installed if missing) or Visual
+      # Studio's, on the PATH
+      - name: Put clang on the PATH (Windows ARM64)
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $dirs = @('C:\Program Files\LLVM\bin') + (Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\ARM64\bin' -ErrorAction SilentlyContinue | ForEach-Object FullName)
+          $found = $dirs | Where-Object { Test-Path (Join-Path $_ 'clang.exe') } | Select-Object -First 1
+          if (-not $found) {
+            choco install llvm -y --no-progress
+            $found = 'C:\Program Files\LLVM\bin'
+          }
+          & (Join-Path $found 'clang.exe') --version
+          $found | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
