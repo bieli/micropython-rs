@@ -507,26 +507,29 @@ impl Net {
     fn recv(&mut self, h: i64, n: i64, timeout_ms: i64) -> Result<Vec<u8>> {
         let mut buf = vec![0u8; n.clamp(0, 64 * 1024) as usize];
         let got = match self.sock(h)? {
+            // (the wait is set on the handle that reads: a `try_clone`'s
+            // timeout isn't the original's on Windows, whose read then
+            // waited for ever)
             Sock::Tcp(s) => {
-                let s2 = s.try_clone().map_err(|e| Failure::io(e, "recv"))?;
+                let s: &TcpStream = s;
                 waiting(
                     timeout_ms,
                     "recv",
                     |w| {
-                        s2.set_nonblocking(w.is_none())?;
-                        s2.set_read_timeout(w)
+                        s.set_nonblocking(w.is_none())?;
+                        s.set_read_timeout(w)
                     },
-                    || s.read(&mut buf),
+                    || { s }.read(&mut buf),
                 )?
             }
             Sock::Udp(s) => {
-                let s2 = s.try_clone().map_err(|e| Failure::io(e, "recv"))?;
+                let s: &UdpSocket = s;
                 waiting(
                     timeout_ms,
                     "recv",
                     |w| {
-                        s2.set_nonblocking(w.is_none())?;
-                        s2.set_read_timeout(w)
+                        s.set_nonblocking(w.is_none())?;
+                        s.set_read_timeout(w)
                     },
                     || s.recv(&mut buf),
                 )?
@@ -542,13 +545,13 @@ impl Net {
         let Sock::Udp(s) = self.sock(h)? else {
             return Err(Failure::new(EINVAL, "recvfrom() is for UDP sockets".into()));
         };
-        let s2 = s.try_clone().map_err(|e| Failure::io(e, "recvfrom"))?;
+        let s: &UdpSocket = s;
         let (got, from) = waiting(
             timeout_ms,
             "recvfrom",
             |w| {
-                s2.set_nonblocking(w.is_none())?;
-                s2.set_read_timeout(w)
+                s.set_nonblocking(w.is_none())?;
+                s.set_read_timeout(w)
             },
             || s.recv_from(&mut buf),
         )?;
