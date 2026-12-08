@@ -1,11 +1,64 @@
 //! `mpy-cli` as a user runs it: a script file, its arguments, stdin, the
 //! exit status, Ctrl-C, a closed pipe, the REPL.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_mpy-cli");
+
+/// How long a test's `mpy-cli` may run: one that hangs is killed, and the
+/// test fails with what it printed (not a CI job that waits for hours).
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// `child.wait_with_output()`, within `LIMIT`.
+fn finish(mut child: Child) -> Output {
+    fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut data = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut data);
+            }
+            data
+        })
+    }
+    drop(child.stdin.take()); // (its end of the input)
+    let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "mpy-cli still ran after {} s: killed\nstdout:\n{}\nstderr:\n{}",
+                LIMIT.as_secs(),
+                text(&stdout.join().unwrap()),
+                text(&stderr.join().unwrap())
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Output {
+        status,
+        stdout: stdout.join().unwrap(),
+        stderr: stderr.join().unwrap(),
+    }
+}
+
+/// `command.output()`, within `LIMIT`.
+fn output(command: &mut Command) -> Output {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    finish(child)
+}
 
 /// A script in the temporary folder (a name per test: they run in parallel).
 fn script(name: &str, source: &str) -> PathBuf {
@@ -31,7 +84,7 @@ fn run(name: &str, source: &str, args: &[&str], stdin: &str) -> Output {
         .unwrap()
         .write_all(stdin.as_bytes())
         .unwrap();
-    let output = child.wait_with_output().unwrap();
+    let output = finish(child);
     let _ = std::fs::remove_file(path);
     output
 }
@@ -39,14 +92,9 @@ fn run(name: &str, source: &str, args: &[&str], stdin: &str) -> Output {
 /// Runs a script with `mpy-cli`'s options (before the script) and no stdin.
 fn run_with(options: &[&str], name: &str, source: &str) -> Output {
     let path = script(name, source);
-    let output = Command::new(BIN)
-        .args(options)
-        .arg(&path)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let out = output(Command::new(BIN).args(options).arg(&path));
     let _ = std::fs::remove_file(path);
-    output
+    out
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -108,7 +156,7 @@ fn uncaught_exception_goes_to_stderr() {
         "{err}"
     );
     assert_eq!(out.status.code(), Some(1));
-    let missing = Command::new(BIN).arg("no-such-script.py").output().unwrap();
+    let missing = output(Command::new(BIN).arg("no-such-script.py"));
     assert_eq!(missing.status.code(), Some(2));
     assert!(text(&missing.stderr).contains("can't open file"));
 }
@@ -178,7 +226,7 @@ fn repl_shares_stdin_with_input() {
         .unwrap()
         .write_all(b"x = input()\nhello\nprint(x * 2)\nimport sys\nprint(sys.argv)\n")
         .unwrap();
-    let out = text(&child.wait_with_output().unwrap().stdout);
+    let out = text(&finish(child).stdout);
     assert!(out.contains("hellohello\n"), "{out}");
     assert!(out.contains("['']\n"), "{out}");
 }
@@ -200,7 +248,7 @@ fn closed_pipe_ends_quietly() {
         .read_line(&mut first)
         .unwrap();
     assert_eq!(first, "0\n");
-    let out = child.wait_with_output().unwrap();
+    let out = finish(child);
     let _ = std::fs::remove_file(path);
     assert_eq!(out.status.code(), Some(141));
     assert_eq!(text(&out.stderr), "");
@@ -232,7 +280,7 @@ fn ctrl_c_raises_keyboard_interrupt() {
             .status()
             .unwrap();
         assert!(kill.success());
-        let out = child.wait_with_output().unwrap();
+        let out = finish(child);
         let _ = std::fs::remove_file(path);
         assert!(started.elapsed().as_secs() < 5, "{name}: too slow");
         assert_eq!(out.status.code(), Some(130), "{name}");
@@ -254,12 +302,12 @@ fn folder(name: &str) -> PathBuf {
 
 fn run_in(dir: &PathBuf, options: &[&str], source: &str) -> Output {
     std::fs::write(dir.join("main.py"), source).unwrap();
-    Command::new(BIN)
-        .current_dir(dir)
-        .args(options)
-        .arg("main.py")
-        .output()
-        .unwrap()
+    output(
+        Command::new(BIN)
+            .current_dir(dir)
+            .args(options)
+            .arg("main.py"),
+    )
 }
 
 /// `open()`, `os` and `import` work on the folder's files, with the boards'
@@ -438,11 +486,7 @@ fn big_heap_and_quick_memory_error() {
          except MemoryError:\n    print('MemoryError', len(l) > 50000)\n",
     );
     let started = std::time::Instant::now();
-    let out = Command::new(BIN)
-        .args(["--heap", "1"])
-        .arg(&path)
-        .output()
-        .unwrap();
+    let out = output(Command::new(BIN).args(["--heap", "1"]).arg(&path));
     let _ = std::fs::remove_file(path);
     assert_eq!(
         text(&out.stdout),
@@ -451,10 +495,7 @@ fn big_heap_and_quick_memory_error() {
         text(&out.stderr)
     );
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
-    let bad = Command::new(BIN)
-        .args(["--heap", "0", "x.py"])
-        .output()
-        .unwrap();
+    let bad = output(Command::new(BIN).args(["--heap", "0", "x.py"]));
     assert_eq!(bad.status.code(), Some(2));
 }
 
@@ -503,11 +544,7 @@ fn simulated_analog_inputs() {
          try:\n    adc_mv(36, 0)\nexcept ValueError:\n    print('ValueError 0 samples')\n\
          try:\n    ADC(36, atten=0)\nexcept ValueError as e:\n    print('ValueError', e)\n",
     );
-    let out = Command::new(BIN)
-        .arg("--no-window")
-        .arg(&path)
-        .output()
-        .unwrap();
+    let out = output(Command::new(BIN).arg("--no-window").arg(&path));
     let _ = std::fs::remove_file(path);
     assert_eq!(
         text(&out.stdout),
@@ -615,7 +652,7 @@ fn uart_over_a_pseudo_terminal() {
     }
     assert_eq!(got, b"ping\n");
     master.write_all(b"pong\nrest").unwrap();
-    let out = child.wait_with_output().unwrap();
+    let out = finish(child);
     let _ = std::fs::remove_file(path);
     // Linux has standard rates only (macOS takes any)
     let odd_rate = if cfg!(target_os = "linux") {

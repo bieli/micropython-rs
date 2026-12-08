@@ -74,8 +74,11 @@ jobs:
       # Everything the interpreter does: unit tests, the CPython conformance
       # scripts (tests/cpython), the module tests against mock hardware; then
       # mpy-cli as a user runs it (arguments, stdin, exit status, Ctrl-C)
+      # (a test that hangs fails within minutes: mpy-cli's tests kill a
+      # script after 120 s, and the step stops at 30 min)
       - name: Tests
         if: ${{ !matrix.cross }}
+        timeout-minutes: 30
         run: |
           cargo test
           RUST_MIN_STACK=268435456 cargo test --features host
