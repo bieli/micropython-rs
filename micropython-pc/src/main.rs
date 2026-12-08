@@ -207,6 +207,9 @@ fn run_script(
         .with_frozen_modules(bridge::FROZEN)
         .with_sys(bridge::platform(), argv);
     vm.set_abort_flag(&ABORT);
+    // sys.stdin: the same bytes as input()
+    vm.set_console_input(bridge::console_read);
+    vm.set_console_end(bridge::console_ended);
     vm.set_stack_floor(memory::stack_floor());
 
     let Err(err) = vm.eval(script) else {

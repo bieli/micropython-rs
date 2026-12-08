@@ -14,9 +14,8 @@ use crate::memory::Memory;
 use micropython_rs::{Error, FileSystem, Interpreter, Output};
 use std::cell::RefCell;
 use std::io::{Read, Write};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::channel;
 
 const CTRL_A: u8 = 0x01;
 const CTRL_B: u8 = 0x02;
@@ -30,8 +29,9 @@ fn write(s: &str) {
     Stdout.write_str(s);
 }
 
-/// Bytes from stdin; Ctrl-C while a program runs sets the abort flag.
-fn reader() -> Receiver<u8> {
+/// Bytes from stdin (`bridge::share_console`: the REPL's, `input()`'s and
+/// `sys.stdin`'s); Ctrl-C while a program runs sets the abort flag.
+fn start_reader() {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
@@ -48,7 +48,7 @@ fn reader() -> Receiver<u8> {
         // stdin closed: the channel closes, and the session ends once
         // everything received so far has run
     });
-    rx
+    bridge::share_console(rx);
 }
 
 /// Sources must live as long as the interpreter: a REPL session keeps them.
@@ -64,14 +64,9 @@ type Vm = Interpreter<'static, Stdout, PcBridge>;
 /// # Safety
 ///
 /// The interpreter that had `memory` before must be gone (dropped).
-unsafe fn new_vm(
-    files: &'static RefCell<dyn FileSystem>,
-    input: &Rc<Receiver<u8>>,
-    memory: &mut Memory,
-) -> Vm {
+unsafe fn new_vm(files: &'static RefCell<dyn FileSystem>, memory: &mut Memory) -> Vm {
     let out: &'static mut Stdout = Box::leak(Box::new(Stdout));
-    let hw: &'static mut PcBridge =
-        Box::leak(Box::new(PcBridge::new(Input::shared(input.clone()))));
+    let hw: &'static mut PcBridge = Box::leak(Box::new(PcBridge::new(Input::shared())));
     // SAFETY: the caller's promise
     let parts = unsafe { memory.parts() };
     let mut vm = Interpreter::with_hardware(out, hw)
@@ -85,6 +80,8 @@ unsafe fn new_vm(
         // sys.argv: [''] at an interactive prompt, as CPython
         .with_sys(bridge::platform(), &[""]);
     vm.set_abort_flag(&ABORT);
+    vm.set_console_input(bridge::console_read);
+    vm.set_console_end(bridge::console_ended);
     vm.set_stack_floor(crate::memory::stack_floor());
     vm
 }
@@ -116,15 +113,15 @@ fn banner() {
 }
 
 pub fn main(files: &'static RefCell<dyn FileSystem>, mut memory: Memory) -> ! {
-    let input = Rc::new(reader());
+    start_reader();
     // SAFETY: the first interpreter
-    let mut vm = unsafe { new_vm(files, &input, &mut memory) };
+    let mut vm = unsafe { new_vm(files, &mut memory) };
     let mut raw = false;
     let mut line: Vec<u8> = Vec::new();
     banner();
     write(">>> ");
     loop {
-        let Ok(byte) = input.recv() else {
+        let Some(byte) = bridge::console_wait() else {
             std::process::exit(0);
         };
         match byte {
@@ -150,7 +147,7 @@ pub fn main(files: &'static RefCell<dyn FileSystem>, mut memory: Memory) -> ! {
                 // Soft reboot: a new interpreter (files stay)
                 // SAFETY: the old interpreter (it has no destructor) isn't
                 // used again: the new one takes its place and its memory
-                vm = unsafe { new_vm(files, &input, &mut memory) };
+                vm = unsafe { new_vm(files, &mut memory) };
                 if raw {
                     write("OK\r\n"); // like MicroPython: the empty command is acknowledged
                 }
@@ -175,8 +172,8 @@ pub fn main(files: &'static RefCell<dyn FileSystem>, mut memory: Memory) -> ! {
             }
             CTRL_E if raw && line.is_empty() => {
                 // Raw-paste mode: "understood, but not supported"
-                let (a, b) = (input.recv(), input.recv());
-                if a == Ok(b'A') && b == Ok(CTRL_A) {
+                let (a, b) = (bridge::console_wait(), bridge::console_wait());
+                if a == Some(b'A') && b == Some(CTRL_A) {
                     write("R\x00");
                 }
             }

@@ -205,6 +205,45 @@ fn input_reads_lines_then_eof_error() {
     );
 }
 
+/// `sys.stdin` reads the same bytes as `input()`; at the end of the input
+/// its reads give what is left, then '', and `select` sees it readable.
+#[test]
+fn sys_stdin_and_select() {
+    let out = run(
+        "stdin",
+        "import sys, select\nprint(input())\n\
+         print(repr(sys.stdin.read(3)), repr(sys.stdin.readline()))\n\
+         p = select.poll()\np.register(sys.stdin, select.POLLIN)\nprint(len(p.poll(1000)))\n\
+         print(repr(sys.stdin.read()))\n\
+         print(repr(sys.stdin.readline()), repr(sys.stdin.read(2)), len(p.poll(0)))\n",
+        &[],
+        "first\nabcdef\r\nza\u{17c}\u{f3}\u{142}\u{107}\nend",
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "first\n'abc' 'def\\n'\n1\n'za\u{17c}\u{f3}\u{142}\u{107}\\nend'\n'' '' 1\n"
+    );
+}
+
+/// At the REPL (Thonny's raw REPL), a script reads what is sent after it.
+#[test]
+fn repl_script_reads_sys_stdin() {
+    let mut child = Command::new(BIN)
+        .arg("--repl")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"\x01import sys\nprint(repr(sys.stdin.read(3)), repr(sys.stdin.readline()))\n\x04abcde\r\n")
+        .unwrap();
+    let out = text(&finish(child).stdout);
+    assert!(out.contains("OK'abc' 'de\\n'\n"), "{out}");
+}
+
 #[test]
 fn windows_and_old_mac_line_endings() {
     let out = run("crlf", "s = '''a\r\nb'''\r\nprint(len(s))\r\n", &[], "");

@@ -11,6 +11,9 @@
 //   sys.stdin.readline()    a line: Enter ('\r' or '\n') ends it, as '\n'
 //   sys.stdin.read()        everything until Ctrl-D
 //
+// A console that ends (a PC's stdin from a pipe, `set_console_end`): the
+// reads stop there, with what came ('' at the end), as CPython's do.
+//
 // Up to 256 bytes a call. Not echoed (MicroPython's stdin isn't either).
 // Ctrl-C still stops the script (KeyboardInterrupt). `select.poll()` asks
 // `_ready()`: a character waiting (it's kept for the next read).
@@ -45,7 +48,7 @@ const CTRL_D: u8 = 0x04;
 
 impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// The next typed byte; with `wait`, waits for it (Ctrl-C stops the
-    /// wait). `None`: nothing yet, or no console.
+    /// wait). `None`: nothing yet, no console, or the console's end.
     fn console_byte(&mut self, wait: bool) -> Result<Option<u8>, Error> {
         if let Some(b) = self.console_peek.take() {
             return Ok(Some(b));
@@ -59,10 +62,15 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Some(CTRL_C) if aborted => return Err(Error::Interrupted),
                 Some(b) => return Ok(Some(b)),
                 None if aborted => return Err(Error::Interrupted),
-                None if !wait => return Ok(None),
+                None if !wait || self.console_ended() => return Ok(None),
                 None => {}
             }
         }
+    }
+
+    /// Nothing more will come (`set_console_end`).
+    fn console_ended(&self) -> bool {
+        self.console_end.is_some_and(|ended| ended())
     }
 
     /// The functions of `sys.stdin`.
@@ -77,7 +85,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             "_ready" => {
                 let b = self.console_byte(false)?;
                 self.console_peek = b;
-                return Ok(Value::Int(b.is_some() as i64));
+                // (at the end, a read gives '' at once: readable)
+                return Ok(Value::Int((b.is_some() || self.console_ended()) as i64));
             }
             "readline" => {
                 while len < MAX_READ {

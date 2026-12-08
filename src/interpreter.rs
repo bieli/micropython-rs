@@ -333,6 +333,9 @@ pub struct Interpreter<'a, O: Output, H: HardwareBridge = NoHardware> {
     /// and a byte `select` looked at but nobody read yet.
     #[cfg(feature = "stdlib")]
     console_in: Option<fn() -> Option<u8>>,
+    /// True when no more will come (`set_console_end`: a PC's stdin closed)
+    #[cfg(feature = "stdlib")]
+    console_end: Option<fn() -> bool>,
     #[cfg(feature = "stdlib")]
     console_peek: Option<u8>,
     /// `sys.platform` and `sys.argv` (see `with_sys`).
@@ -462,6 +465,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             abort: None,
             #[cfg(feature = "stdlib")]
             console_in: None,
+            #[cfg(feature = "stdlib")]
+            console_end: None,
             #[cfg(feature = "stdlib")]
             console_peek: None,
             sys_platform: "micropython-rs",
@@ -765,6 +770,19 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
         #[cfg(not(feature = "stdlib"))]
         let _ = read; // (no `sys` without the standard library)
+    }
+
+    /// For a console that can end (a PC's stdin, a pipe): `ended()` is true
+    /// once nothing more will come. `sys.stdin` then reads what is left and
+    /// gives `''`, as CPython does, instead of waiting, and `select` sees it
+    /// readable.
+    pub fn set_console_end(&mut self, ended: fn() -> bool) {
+        #[cfg(feature = "stdlib")]
+        {
+            self.console_end = Some(ended);
+        }
+        #[cfg(not(feature = "stdlib"))]
+        let _ = ended;
     }
 
     /// The `Output` the interpreter prints to, e.g. for a REPL to write its
@@ -6757,6 +6775,37 @@ print(total, bytes(v), bytes(w))\n";
             ),
             "'' 0\n"
         );
+    }
+
+    /// `sys.stdin` from a console that ends (a PC's stdin from a pipe): the
+    /// reads stop at the end with what came, then give '', and `select` sees
+    /// it readable.
+    #[test]
+    #[cfg(feature = "stdlib")]
+    fn test_sys_stdin_end() {
+        use core::sync::atomic::AtomicUsize;
+        static TYPED: &[u8] = b"ab\ncd";
+        static AT: AtomicUsize = AtomicUsize::new(0);
+        fn typed() -> Option<u8> {
+            let at = AT.load(Ordering::Relaxed);
+            let b = TYPED.get(at).copied();
+            AT.store((at + 1).min(TYPED.len()), Ordering::Relaxed);
+            b
+        }
+        fn ended() -> bool {
+            AT.load(Ordering::Relaxed) >= TYPED.len()
+        }
+        let src = "import sys\n\
+                   print(repr(sys.stdin.read(1)), repr(sys.stdin.readline()), repr(sys.stdin.read(5)))\n\
+                   print(repr(sys.stdin.readline()), repr(sys.stdin.read()), repr(sys.stdin.read(2)), sys.stdin._ready())\n";
+        let mut out = MockOut::new();
+        let mut heap = [0u8; 4096];
+        let mut vm = Interpreter::new(&mut out).with_heap(&mut heap);
+        vm.set_console_input(typed);
+        vm.set_console_end(ended);
+        vm.eval(src).unwrap();
+        let _ = vm;
+        assert_eq!(out.as_str(), "'a' 'b\\n' 'cd'\n'' '' '' 1\n");
     }
 
     /// the exception types, and bytes values unpacked while the heap

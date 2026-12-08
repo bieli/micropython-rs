@@ -12,9 +12,9 @@
 //! start of the program and don't wrap.
 
 use std::io::{BufRead, Write};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, Offset, TimeZone, Timelike};
@@ -124,77 +124,113 @@ const FUNCTIONS: &[HwFn] = &[
     .returning_values(),
 ];
 
-/// Where `input()` reads: bytes from a thread reading stdin, so a waiting
-/// `input()` still sees Ctrl-C.
+/// What is typed: stdin's bytes, from a thread reading it, so a waiting
+/// `input()` or `sys.stdin.read()` still sees Ctrl-C. One queue for the
+/// program: `input()`, `sys.stdin` (`console_read`) and the REPL take from it.
+static CONSOLE: Mutex<Option<Receiver<u8>>> = Mutex::new(None);
+/// stdin has ended and every byte of it was taken.
+static CONSOLE_ENDED: AtomicBool = AtomicBool::new(false);
+
+/// For the REPL, which reads stdin itself (Ctrl-C there is the abort flag):
+/// its bytes become the queue.
+pub fn share_console(rx: Receiver<u8>) {
+    *CONSOLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+}
+
+/// Waits up to `wait` for the next byte; `None` when none came (or stdin
+/// has ended: `CONSOLE_ENDED`). A script's stdin is read (by a thread
+/// started then) from the first use.
+fn console_byte(wait: Duration) -> Option<u8> {
+    let mut console = CONSOLE.lock().unwrap_or_else(|e| e.into_inner());
+    let rx = console.get_or_insert_with(|| {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut stdin = std::io::stdin().lock();
+            while let Ok(buf) = stdin.fill_buf() {
+                if buf.is_empty() {
+                    break;
+                }
+                let n = buf.len();
+                if buf.iter().any(|&b| tx.send(b).is_err()) {
+                    break;
+                }
+                stdin.consume(n);
+            }
+        });
+        rx
+    });
+    match rx.recv_timeout(wait) {
+        Ok(b) => Some(b),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => {
+            CONSOLE_ENDED.store(true, Ordering::Relaxed);
+            None
+        }
+    }
+}
+
+/// The REPL's next byte, waiting for it; `None` once stdin has ended.
+pub fn console_wait() -> Option<u8> {
+    loop {
+        if let Some(b) = console_byte(Duration::from_secs(1)) {
+            return Some(b);
+        }
+        if CONSOLE_ENDED.load(Ordering::Relaxed) {
+            return None;
+        }
+    }
+}
+
+/// For `sys.stdin` (`Interpreter::set_console_input`): the next byte, or
+/// `None` after 2 ms (the interpreter asks again while it waits: this keeps
+/// that loop from spinning a core).
+pub fn console_read() -> Option<u8> {
+    console_byte(Duration::from_millis(2))
+}
+
+/// For `sys.stdin` (`Interpreter::set_console_end`): stdin has ended (a pipe
+/// or a file, all read; Ctrl-D at a terminal's line start).
+pub fn console_ended() -> bool {
+    CONSOLE_ENDED.load(Ordering::Relaxed)
+}
+
+/// Where `input()` reads: the console's queue.
 pub struct Input {
-    rx: Option<Rc<Receiver<u8>>>,
     /// The REPL's terminal: echo what's typed, and Enter is `\r`
     echo: bool,
 }
 
 impl Input {
-    /// For a script: stdin is read (by a thread started then) at the first
-    /// `input()`.
+    /// For a script.
     pub fn stdin() -> Self {
-        Input {
-            rx: None,
-            echo: false,
-        }
+        Input { echo: false }
     }
 
-    /// For the REPL, which reads stdin itself and shares its bytes.
-    pub fn shared(rx: Rc<Receiver<u8>>) -> Self {
-        Input {
-            rx: Some(rx),
-            echo: true,
-        }
-    }
-
-    fn receiver(&mut self) -> Rc<Receiver<u8>> {
-        self.rx
-            .get_or_insert_with(|| {
-                let (tx, rx) = channel();
-                std::thread::spawn(move || {
-                    let mut stdin = std::io::stdin().lock();
-                    while let Ok(buf) = stdin.fill_buf() {
-                        if buf.is_empty() {
-                            break;
-                        }
-                        let n = buf.len();
-                        if buf.iter().any(|&b| tx.send(b).is_err()) {
-                            break;
-                        }
-                        stdin.consume(n);
-                    }
-                });
-                Rc::new(rx)
-            })
-            .clone()
+    /// For the REPL (`share_console`).
+    pub fn shared() -> Self {
+        Input { echo: true }
     }
 
     /// The next line (`EndOfFile` when stdin ended before any of it).
     fn line(&mut self) -> Result<String, Error> {
-        let rx = self.receiver();
         let mut line = Vec::new();
         loop {
             if ABORT.load(Ordering::Relaxed) {
                 return Err(Error::Interrupted);
             }
-            match rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(b'\n') => break,
-                Ok(b'\r') if self.echo => break,
-                Ok(b'\r') => {}
-                Ok(byte) => {
+            match console_byte(Duration::from_millis(20)) {
+                Some(b'\n') => break,
+                Some(b'\r') if self.echo => break,
+                Some(b'\r') => {}
+                Some(byte) => {
                     line.push(byte);
                     if self.echo {
                         Stdout.write_str(&String::from_utf8_lossy(&[byte]));
                     }
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) if line.is_empty() => {
-                    return Err(Error::EndOfFile)
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
+                None if !console_ended() => {}
+                None if line.is_empty() => return Err(Error::EndOfFile),
+                None => break,
             }
         }
         if self.echo {
