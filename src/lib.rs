@@ -118,7 +118,7 @@ impl Error {
             Error::IndentationError => "unexpected indent or dedent",
             Error::RecursionLimit => "maximum recursion depth exceeded",
             Error::ValueError => "invalid value",
-            Error::IoError => "I/O error",
+            Error::IoError => "[Errno 5] EIO",
             Error::ImportError => "no module or name to import",
             Error::AttributeError => "no such attribute",
             Error::IndexError => "index out of range",

@@ -64,6 +64,9 @@ pub enum Kind {
     /// A `memoryview`: laid out like a tuple `(bytes or bytearray, start,
     /// stop)` (see `interpreter/views.rs`).
     MemoryView,
+    /// A `struct.Struct(fmt)`: laid out like a tuple `(fmt,)` (see
+    /// `interpreter/packing.rs`).
+    Struct,
     /// An exception instance: laid out like a tuple of its class number
     /// followed by its arguments.
     Exception,
@@ -106,6 +109,7 @@ impl Kind {
                 | Kind::Closure
                 | Kind::PyModule
                 | Kind::MemoryView
+                | Kind::Struct
         )
     }
 }

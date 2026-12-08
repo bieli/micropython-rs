@@ -3085,6 +3085,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Value::Obj(_) if self.is_memoryview(receiver) => {
                 self.memoryview_method(receiver, attr, args)
             }
+            #[cfg(feature = "stdlib")]
+            Value::Obj(r) if self.heap.kind(r) == Kind::Struct => self.struct_method(r, attr, args),
             Value::Obj(_) => match self.file_method(receiver, attr, args) {
                 Some(result) => result,
                 None if matches!(

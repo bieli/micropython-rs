@@ -20,7 +20,8 @@
 # settimeout(0) / setblocking(False) don't wait (OSError EAGAIN when nothing
 # is there), settimeout(s) waits s seconds (then OSError ETIMEDOUT).
 # Errors are OSError with MicroPython's errno numbers (Linux's) on every OS.
-# readinto() fills a bytearray. (No ssl yet.)
+# readinto(), recv_into() and recvfrom_into() fill a bytearray (or a
+# memoryview of one). `select` waits for several sockets at once. (No ssl yet.)
 
 import _net
 
@@ -194,6 +195,27 @@ class socket:
         data = self.read(n)
         buf[:len(data)] = data
         return len(data)
+
+    def recv_into(self, buf, nbytes=0):
+        # One recv() into buf: up to nbytes (len(buf)) bytes; how many came
+        n = len(buf) if nbytes <= 0 else min(nbytes, len(buf))
+        data = self.recv(n)
+        buf[:len(data)] = data
+        return len(data)
+
+    def recvfrom_into(self, buf, nbytes=0):
+        n = len(buf) if nbytes <= 0 else min(nbytes, len(buf))
+        data, address = self.recvfrom(n)
+        buf[:len(data)] = data
+        return len(data), address
+
+    def _ready(self):
+        # For select: what it can do now (POLLIN 1, POLLOUT 4, POLLERR 8)
+        if self._buf:
+            return 5                    # (readline() kept the rest)
+        if not self._h:
+            return 4 if self._type == SOCK_DGRAM else 0
+        return _ok(_net.ready(self._h))
 
     def makefile(self, mode='rb', buffering=0):
         return self

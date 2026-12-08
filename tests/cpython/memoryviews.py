@@ -79,3 +79,8 @@ for c in chunks:
     view[n:n + len(c)] = c
     n += len(c)
 print(packet, n)
+
+# Attributes
+ba = bytearray(b'0123456789')
+v = memoryview(ba)[2:5]
+print(v.nbytes, v.readonly, v.itemsize, v.format, v.obj is ba, memoryview(b'xy').readonly, memoryview(v).obj is ba)

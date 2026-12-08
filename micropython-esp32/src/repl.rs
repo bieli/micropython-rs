@@ -187,6 +187,9 @@ static FROZEN_MODULES: &[(&str, &str)] = &[
     // On top of the native `utime` (board.rs), with the calendar functions
     #[cfg(feature = "machine")]
     ("time", include_str!("../modules/time.py")),
+    // The SSD1306 OLED driver (over machine's I2C or SPI)
+    #[cfg(feature = "machine")]
+    ("ssd1306", include_str!("../modules/ssd1306.py")),
     #[cfg(feature = "wifi")]
     ("network", include_str!("../modules/network.py")),
     #[cfg(all(feature = "wifi", feature = "machine"))]

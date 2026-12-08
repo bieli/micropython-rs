@@ -181,6 +181,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Kind::Dict => "dict",
                 Kind::Set => "set",
                 Kind::MemoryView => "memoryview",
+                #[cfg(feature = "stdlib")]
+                Kind::Struct => return super::packing::struct_type(),
                 Kind::File => "TextIOWrapper",
                 Kind::BoundMethod => "builtin_function_or_method",
                 Kind::Class => "type",
@@ -209,6 +211,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Some(class) => self.exc_matches(class, spec),
                 None => Ok(false),
             },
+            // (`struct.Struct`)
+            Value::NativeFn { .. } => Ok(self.type_of(v) == spec),
             Value::Obj(r) if self.heap.kind(r) == Kind::Class => {
                 Ok(self.class_of(v).is_some_and(|c| self.derives_from(c, r)))
             }
@@ -259,6 +263,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             Value::Module(m) => Ok(self.module_attr(m, name).ok()),
             Value::Obj(_) if self.file_attr(obj, name).is_some() => Ok(self.file_attr(obj, name)),
+            Value::Obj(r) if self.heap.kind(r) == Kind::MemoryView => Ok(self.view_attr(r, name)),
+            #[cfg(feature = "stdlib")]
+            Value::Obj(r) if self.heap.kind(r) == Kind::Struct => self.struct_attr(r, name),
             Value::Obj(_) if self.exc_class(obj).is_some() => match self.exc_attr(obj, name) {
                 Ok(v) => Ok(Some(v)),
                 Err(Error::AttributeError) => Ok(None),
@@ -334,6 +341,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Some(Kind::List) => LIST,
                 Some(Kind::Tuple) => &["index", "count"],
                 Some(Kind::MemoryView) => &["hex", "tobytes", "tolist", "release"],
+                Some(Kind::Struct) => {
+                    &["pack", "pack_into", "unpack", "unpack_from", "iter_unpack"]
+                }
                 Some(Kind::Dict) => DICT,
                 Some(Kind::Set) => &[
                     "add",

@@ -22,8 +22,13 @@
 // out of range, the wrong number of values, a buffer of the wrong size), or
 // TypeError (a value of the wrong type). `Q` values above 2**63-1 can't be
 // unpacked (ints are 64-bit signed): OverflowError.
+//
+// `struct.Struct(fmt)` keeps a format for its methods (`s.pack(...)`,
+// `s.unpack(data)`, ..., `s.size`, `s.format`). `iter_unpack(fmt, data)`
+// gives a list of the tuples (CPython: an iterator), one per `calcsize(fmt)`
+// bytes. (MicroPython has neither.)
 
-use super::{Interpreter, Value};
+use super::{Interpreter, Value, CORE_MODULES, MAX_CALL_ARGS};
 use crate::heap::{Kind, ObjRef};
 use crate::{Error, HardwareBridge, HwFn, Module, Output};
 
@@ -59,9 +64,28 @@ pub(crate) const STRUCT: Module = Module {
             "fmt, data, [offset]",
             "a tuple of the values at offset (0)",
         ),
+        HwFn::new(
+            "iter_unpack",
+            "fmt, data",
+            "a list of the tuples in data, calcsize(fmt) bytes each",
+        ),
+        HwFn::new(
+            "Struct",
+            "fmt",
+            "fmt kept: s.pack(...), s.unpack(data), s.size",
+        ),
     ],
     constants: &[],
 };
+
+/// `struct.Struct`, the type of its objects.
+pub(super) fn struct_type<'a>() -> Value<'a> {
+    let index = |found: Option<usize>| found.unwrap_or(0) as u8;
+    Value::NativeFn {
+        module: index(CORE_MODULES.iter().position(|m| m.name == STRUCT.name)),
+        func: index(STRUCT.functions.iter().position(|f| f.name == "Struct")),
+    }
+}
 
 /// One item of a format: its code, repeat count and offset.
 #[derive(Clone, Copy)]
@@ -238,8 +262,68 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 )?;
                 self.unpack_values(fmt, args[1], at, count)
             }
+            "iter_unpack" => {
+                let len = self.bytes_of(args[1]).ok_or(Error::TypeError)?.len();
+                if size == 0 || len % size != 0 {
+                    return Err(Error::ValueError);
+                }
+                let list = self.new_container(Kind::List, len / size)?;
+                self.push(Value::Obj(list))?; // rooted while tuples are made
+                let result = (|| {
+                    for i in 0..len / size {
+                        let t = self.unpack_values(fmt, args[1], i * size, count)?;
+                        self.set_slot(list, i, t);
+                        self.set_count(list, i + 1);
+                    }
+                    Ok(Value::Obj(list))
+                })();
+                self.sp -= 1;
+                result
+            }
+            "Struct" => {
+                let fmt = self.stored(fmt)?; // (a literal's text goes to the heap)
+                let s = self.new_tuple(&[fmt])?;
+                if let Value::Obj(r) = s {
+                    self.heap.set_kind(r, Kind::Struct);
+                }
+                Ok(s)
+            }
             _ => Err(Error::UnknownIdentifier),
         }
+    }
+
+    /// `s.pack(...)` and the other functions, with the format of Struct `r`.
+    pub(super) fn struct_method(
+        &mut self,
+        r: ObjRef,
+        name: &str,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>, Error> {
+        let spec = STRUCT
+            .functions
+            .iter()
+            .find(|f| f.name == name && !matches!(name, "calcsize" | "Struct"))
+            .ok_or(Error::AttributeError)?;
+        let mut all = [Value::None; MAX_CALL_ARGS + 1];
+        let all = all
+            .get_mut(..args.len() + 1)
+            .ok_or(Error::TooManyArguments)?;
+        all[0] = self.slot(r, 0);
+        all[1..].copy_from_slice(args);
+        if all.len() < spec.min_args as usize || all.len() > spec.max_args as usize {
+            return Err(Error::TypeError);
+        }
+        self.struct_call(name, all)
+    }
+
+    /// `s.size` and `s.format` of Struct `r`.
+    pub(super) fn struct_attr(&self, r: ObjRef, name: &str) -> Result<Option<Value<'a>>, Error> {
+        let fmt = self.slot(r, 0);
+        Ok(match name {
+            "size" => Some(Value::Int(self.measure(fmt)?.0 as i64)),
+            "format" => Some(fmt),
+            _ => None,
+        })
     }
 
     /// Where `size` bytes start in `buffer` at `offset` (from the end when

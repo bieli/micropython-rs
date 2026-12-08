@@ -78,3 +78,36 @@ try:
     struct.pack_into('<h', b'ab', 0, 1)
 except Exception:
     print('pack_into: bytes')
+
+# iter_unpack: one tuple per record
+records = struct.pack('<hB', 1, 2) + struct.pack('<hB', -3, 4)
+print(list(struct.iter_unpack('<hB', records)), [r for r in struct.iter_unpack('>H', bytearray(b'\x00\x01\x00\x02'))])
+print(list(struct.iter_unpack('<h', b'')))
+for fmt, data in [('<h', b'\x01\x02\x03'), ('', b''), ('<x', b'\x00\x00')]:
+    try:
+        print(fmt, list(struct.iter_unpack(fmt, data)))
+    except Exception:
+        print(fmt, 'error')
+
+# Struct: a format kept, with the same methods
+s = struct.Struct('<HhB')
+print(s.size, s.format, type(s) == struct.Struct, isinstance(s, struct.Struct), isinstance(b'', struct.Struct))
+data = s.pack(1, -2, 3)
+print(data, s.unpack(data), s.unpack_from(b'\x00' + data, 1), list(s.iter_unpack(data + data)))
+buf = bytearray(7)
+s.pack_into(buf, 2, 0xABCD, -1, 9)
+print(buf, struct.Struct('>I').unpack(b'\x00\x00\x01\x00'), struct.Struct(b'<q').size)
+unpack = struct.Struct('>H').unpack
+print(unpack(b'\x12\x34'), [struct.Struct(f).size for f in ('', 'bi', '<10s', '=bi')])
+try:
+    struct.Struct('<z')
+except Exception:
+    print('Struct: bad format')
+try:
+    s.pack(1, 2)
+except Exception:
+    print('Struct: 2 values for 3')
+try:
+    s.unpack(b'\x00')
+except Exception:
+    print('Struct: 1 byte for 5')

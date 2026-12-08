@@ -223,6 +223,9 @@ pub(crate) fn render(
             if kind == Kind::MemoryView {
                 return sink("<memory>");
             }
+            if kind == Kind::Struct {
+                return sink("<Struct>");
+            }
             if kind == Kind::Exception {
                 // `ValueError('bad')` (repr) or `bad` (str)
                 let (class, user) = match slot(view, r, 0) {

@@ -21,3 +21,4 @@ TypeError str
 TypeError list
 unhashable
 bytearray(b'abcdefgh') 8
+3 False 1 B True True True

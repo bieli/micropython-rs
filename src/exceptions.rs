@@ -238,6 +238,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         if err == Error::OutOfMemory && self.memory_error != Value::None {
             return Ok(self.memory_error); // the heap may be full: no allocation
         }
+        if err == Error::IoError {
+            // A board's bus or device failed: OSError(EIO) as MicroPython
+            // raises it (`e.errno == 5`, "[Errno 5] EIO")
+            return self.new_exception(error_class(err), &[Value::Int(5), Value::Str("EIO")]);
+        }
         let message = err.message();
         let args = [Value::Str(message)];
         let args: &[Value<'a>] = if message.is_empty() { &[] } else { &args };

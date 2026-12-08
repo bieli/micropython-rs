@@ -16,7 +16,8 @@
 #   srv.listen(1)
 #   conn, addr = srv.accept()
 #
-# readinto() fills a bytearray.
+# readinto(), recv_into() and recvfrom_into() fill a bytearray (or a
+# memoryview of one).
 #
 # Timeouts: settimeout(None) waits forever (Ctrl-C still stops it),
 # settimeout(0) / setblocking(False) don't wait (OSError when nothing is
@@ -174,6 +175,19 @@ class socket:
         data = self.read(n)
         buf[:len(data)] = data
         return len(data)
+
+    def recv_into(self, buf, nbytes=0):
+        # One recv() into buf: up to nbytes (len(buf)) bytes; how many came
+        n = len(buf) if nbytes <= 0 else min(nbytes, len(buf))
+        data = self.recv(n)
+        buf[:len(data)] = data
+        return len(data)
+
+    def recvfrom_into(self, buf, nbytes=0):
+        n = len(buf) if nbytes <= 0 else min(nbytes, len(buf))
+        data, address = self.recvfrom(n)
+        buf[:len(data)] = data
+        return len(data), address
 
     def makefile(self, mode='rb', buffering=0):
         return self

@@ -60,6 +60,11 @@ pub const NET_MODULE: Module = Module {
         .returning_values(),
         HwFn::new("name", "h", "(ip, port) of the socket's own end").returning_values(),
         HwFn::new("broadcast", "h, on", "SO_BROADCAST on a UDP socket"),
+        HwFn::new(
+            "ready",
+            "h",
+            "What the socket can do now: POLLIN 1, POLLOUT 4, POLLERR 8 (or -errno)",
+        ),
         HwFn::new("close", "h", "Closes the socket"),
         HwFn::new("error", "errno", "The last error's words").returning_values(),
     ],
@@ -140,9 +145,16 @@ type Result<T> = std::result::Result<T, Failure>;
 
 enum Sock {
     Tcp(TcpStream),
-    Listener(TcpListener),
+    /// A listening socket, and the connection `ready` took from it (the
+    /// next `accept`'s).
+    Listener(TcpListener, Option<(TcpStream, SocketAddr)>),
     Udp(UdpSocket),
 }
+
+/// `select`'s events (MicroPython's numbers).
+const POLLIN: i64 = 1;
+const POLLOUT: i64 = 4;
+const POLLERR: i64 = 8;
 
 #[derive(Default)]
 pub struct Net {
@@ -288,6 +300,7 @@ impl Net {
             "send" => self.send(int(0)?, data_arg(&args[1])?),
             "sendto" => self.sendto(int(0)?, data_arg(&args[1])?, &ip_arg(&args[2])?, int(3)?),
             "broadcast" => self.broadcast(int(0)?, int(1)? != 0),
+            "ready" => self.ready(int(0)?),
             "close" => {
                 if let Some(slot) = usize::try_from(int(0)? - 1)
                     .ok()
@@ -416,15 +429,18 @@ impl Net {
         listener
             .set_nonblocking(true)
             .map_err(|e| Failure::io(e, "listening"))?;
-        Ok(self.add(Sock::Listener(listener)))
+        Ok(self.add(Sock::Listener(listener, None)))
     }
 
     fn accept(&mut self, h: i64, timeout_ms: i64) -> Result<(i64, SocketAddr)> {
-        let Sock::Listener(listener) = self.sock(h)? else {
+        let Sock::Listener(listener, taken) = self.sock(h)? else {
             return Err(Failure::new(EINVAL, "accept() needs listen() first".into()));
         };
         let end = deadline(timeout_ms);
         let (stream, peer) = loop {
+            if let Some(pair) = taken.take() {
+                break pair;
+            }
             match listener.accept() {
                 Ok(pair) => break pair,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -462,7 +478,7 @@ impl Net {
                 .and_then(|()| s.send(data))
                 .map(|n| n as i64)
                 .map_err(|e| Failure::io(e, "send")),
-            Sock::Listener(_) => Err(Failure::new(107, "send: a listening socket".into())),
+            Sock::Listener(..) => Err(Failure::new(107, "send: a listening socket".into())),
         }
     }
 
@@ -515,7 +531,7 @@ impl Net {
                     || s.recv(&mut buf),
                 )?
             }
-            Sock::Listener(_) => return Err(Failure::new(107, "recv: a listening socket".into())),
+            Sock::Listener(..) => return Err(Failure::new(107, "recv: a listening socket".into())),
         };
         buf.truncate(got);
         Ok(buf)
@@ -540,10 +556,55 @@ impl Net {
         Ok((buf, from))
     }
 
+    /// What socket `h` can do now, without waiting (`select`'s question):
+    /// POLLIN when a read or accept would get something (or the end, or an
+    /// error), POLLOUT when it may send (always, once connected: the OS
+    /// takes the bytes), POLLERR for an error.
+    fn ready(&mut self, h: i64) -> Result<i64> {
+        let peeked = |r: io::Result<usize>| match r {
+            Ok(_) => POLLIN | POLLOUT,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => POLLOUT,
+            // (Windows: a datagram longer than the byte peeked; recv says)
+            Err(_) => POLLIN | POLLOUT | POLLERR,
+        };
+        let mut byte = [0u8; 1];
+        Ok(match self.sock(h)? {
+            Sock::Tcp(s) => {
+                s.set_nonblocking(true)
+                    .map_err(|e| Failure::io(e, "ready"))?;
+                let r = s.peek(&mut byte);
+                let _ = s.set_nonblocking(false);
+                peeked(r)
+            }
+            Sock::Udp(s) => {
+                s.set_nonblocking(true)
+                    .map_err(|e| Failure::io(e, "ready"))?;
+                let r = s.peek_from(&mut byte).map(|(n, _)| n);
+                let _ = s.set_nonblocking(false);
+                peeked(r)
+            }
+            // (the listener doesn't block: its connection is kept for accept)
+            Sock::Listener(listener, taken) => {
+                if taken.is_none() {
+                    match listener.accept() {
+                        Ok(pair) => *taken = Some(pair),
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(_) => return Ok(POLLIN | POLLERR),
+                    }
+                }
+                if taken.is_some() {
+                    POLLIN
+                } else {
+                    0
+                }
+            }
+        })
+    }
+
     fn local_name(&mut self, h: i64) -> Result<SocketAddr> {
         match self.sock(h)? {
             Sock::Tcp(s) => s.local_addr(),
-            Sock::Listener(s) => s.local_addr(),
+            Sock::Listener(s, _) => s.local_addr(),
             Sock::Udp(s) => s.local_addr(),
         }
         .map_err(|e| Failure::io(e, "getsockname"))

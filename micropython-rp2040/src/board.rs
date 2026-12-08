@@ -346,6 +346,10 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
     ("json", include_str!("../modules/json.py")),
     ("ujson", include_str!("../modules/json.py")),
     ("neopixel", include_str!("../modules/neopixel.py")),
+    (
+        "ssd1306",
+        include_str!("../../micropython-esp32/modules/ssd1306.py"),
+    ),
 ];
 
 #[cfg(not(feature = "board-zero"))]
@@ -366,6 +370,10 @@ pub static FROZEN_MODULES: &[(&str, &str)] = &[
     ("json", include_str!("../modules/json.py")),
     ("ujson", include_str!("../modules/json.py")),
     ("neopixel", include_str!("../modules/neopixel.py")),
+    (
+        "ssd1306",
+        include_str!("../../micropython-esp32/modules/ssd1306.py"),
+    ),
     ("ssl", include_str!("../modules/ssl.py")),
     ("ussl", include_str!("../modules/ssl.py")),
     ("tls", include_str!("../modules/ssl.py")),

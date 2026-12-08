@@ -144,6 +144,20 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
     }
 
+    /// `mv.nbytes`, `mv.readonly`, `mv.obj`; `itemsize` and `format` (a
+    /// view's items are bytes: 1 and 'B').
+    pub(super) fn view_attr(&self, r: ObjRef, name: &str) -> Option<Value<'a>> {
+        let (base, a, b) = self.view_parts(r);
+        Some(match name {
+            "nbytes" => Value::Int((b - a) as i64),
+            "readonly" => Value::Bool(self.writable(Value::Obj(r)).is_none()),
+            "obj" => base,
+            "itemsize" => Value::Int(1),
+            "format" => Value::Str("B"),
+            _ => return None,
+        })
+    }
+
     /// The methods of a memoryview: `tobytes()`, `hex()`, `tolist()`,
     /// `release()` (does nothing: views don't lock).
     pub(super) fn memoryview_method(

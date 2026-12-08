@@ -694,6 +694,8 @@ print(conn.readinto(buf), buf)
 print(conn.readinto(buf, 2), buf)
 c.send(memoryview(b'..xy')[2:])
 print(conn.readinto(memoryview(buf)[2:]), buf)
+c.send(b'0123')
+print(conn.recv_into(buf, 3), buf, conn.recv(10))
 conn.settimeout(0.2)
 try:
     conn.recv(10)
@@ -720,6 +722,10 @@ data, frm = u1.recvfrom(100)
 print('udp', data, frm[0])
 u1.sendto(b'pong', frm)
 print('udp back', u2.recv(100))
+u2.sendto(b'abc', u1.getsockname())
+b2 = bytearray(5)
+n, frm = u1.recvfrom_into(b2)
+print('udp into', n, b2, frm[0])
 print(socket.getaddrinfo('localhost', 80)[0][-1][1], len(socket.getaddrinfo('127.0.0.1', 80, socket.AF_INET)))
 try:
     socket.getaddrinfo('no-such-host.invalid', 80)
@@ -736,14 +742,99 @@ except OSError as e:
          4 bytearray(b'abcd')\n\
          2 bytearray(b'efcd')\n\
          2 bytearray(b'efxy')\n\
+         3 bytearray(b'012y') b'3'\n\
          timeout 110 [Errno 110] ETIMEDOUT: recv: timed out\n\
          nonblocking 11\n\
          closed b''\n\
          refused 111\n\
          udp b'ping' 127.0.0.1\n\
          udp back b'pong'\n\
+         udp into 3 bytearray(b'abc\\x00\\x00') 127.0.0.1\n\
          80 1\n\
          dns -2\n",
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+#[test]
+fn select_waits_for_sockets() {
+    // select's poll objects and select(): a connection to accept, data to
+    // read (and a line readline() kept), a closed peer, UDP, the timeouts
+    let out = run_with(
+        &["--no-window"],
+        "select",
+        r#"import socket, select, time
+srv = socket.socket()
+srv.bind(('127.0.0.1', 0))
+srv.listen(2)
+port = srv.getsockname()[1]
+p = select.poll()
+p.register(srv, select.POLLIN)
+print('idle', p.poll(0))
+t = time.ticks_ms()
+print('wait', p.poll(50), time.ticks_diff(time.ticks_ms(), t) >= 45)
+c = socket.socket()
+c.connect(('127.0.0.1', port))
+ev = p.poll(1000)
+print('conn', len(ev), ev[0][0] is srv, ev[0][1])
+conn, peer = srv.accept()
+print('accepted', peer[0], p.poll(0))
+p.register(conn, select.POLLIN)
+print('nothing', p.poll(0))
+c.send(b'hi')
+ev = p.poll(1000)
+print('data', [(o is conn, e) for o, e in ev], conn.recv(10))
+p.modify(conn, select.POLLIN | select.POLLOUT)
+print('out', [(o is conn, e) for o, e in p.poll(0)])
+p.unregister(conn)
+print('unreg', p.poll(0))
+c.send(b'x')
+r, w, x = select.select([conn, srv], [c], [], 1.0)
+print('select', [o is conn for o in r], [o is c for o in w], x)
+print(conn.recv(5))
+r, w, x = select.select([conn], [], [], 0.05)
+print('select timeout', r, w, x)
+conn.send(b'line1\nline2\n')
+time.sleep_ms(20)
+print(c.readline())
+print('buffered', select.select([c], [], [], 0)[0] == [c], c.readline())
+c.close()
+print('closed', select.select([conn], [], [], 1)[0] == [conn], conn.recv(5))
+u1 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+u1.bind(('127.0.0.1', 0))
+u2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+print('udp idle', select.select([u1], [], [], 0)[0])
+u2.sendto(b'ping', u1.getsockname())
+print('udp', select.select([u1], [u2], [], 1)[0] == [u1], u1.recv(10))
+try:
+    p.register(42, select.POLLIN)
+except TypeError:
+    print('TypeError')
+import uselect
+print(uselect.POLLIN, uselect.POLLOUT, uselect.POLLERR, uselect.POLLHUP)
+"#,
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "idle []\n\
+         wait [] True\n\
+         conn 1 True 1\n\
+         accepted 127.0.0.1 []\n\
+         nothing []\n\
+         data [(True, 1)] b'hi'\n\
+         out [(True, 4)]\n\
+         unreg []\n\
+         select [True] [True] []\n\
+         b'x'\n\
+         select timeout [] [] []\n\
+         b'line1\\n'\n\
+         buffered True b'line2\\n'\n\
+         closed True b''\n\
+         udp idle []\n\
+         udp True b'ping'\n\
+         TypeError\n\
+         1 4 8 16\n",
         "{}",
         text(&out.stderr)
     );

@@ -11,6 +11,10 @@ const MACHINE: &str = include_str!("../micropython-esp32/modules/machine.py");
 const FROZEN: &[(&str, &str)] = &[
     ("machine", MACHINE),
     ("time", include_str!("../micropython-esp32/modules/time.py")),
+    (
+        "ssd1306",
+        include_str!("../micropython-esp32/modules/ssd1306.py"),
+    ),
 ];
 
 /// The firmware's native `utime`, for `machine.RTC` (through `time`).
@@ -596,3 +600,98 @@ fn bench_suite() {
     // GPIO tests left the pin low
     assert!(log.ends_with("pin_write(4,0)\n"), "{}", log);
 }
+
+/// The SSD1306 OLED driver (micropython-esp32/modules/ssd1306.py): what it
+/// draws and sends, as CPython runs the same script (a bus of its own that
+/// counts and checksums), then through machine's I2C and SPI.
+#[test]
+fn ssd1306_oled() {
+    let (out, _) = run(SSD1306_SCRIPT, b"");
+    assert_eq!(out, SSD1306_CPYTHON);
+    let (out, log) = run(
+        "from machine import I2C, SPI, Pin\n\
+         import ssd1306\n\
+         o = ssd1306.SSD1306_I2C(128, 32, I2C(0))\n\
+         o.text('Hi', 0, 0)\n\
+         o.show()\n\
+         s = ssd1306.SSD1306_SPI(64, 48, SPI(1), Pin(16, Pin.OUT), Pin(17, Pin.OUT), Pin(5, Pin.OUT))\n\
+         print(len(o.buffer), len(s.buffer))\n",
+        b"",
+    );
+    assert_eq!(out, "512 384\n");
+    // I2C: the commands in one write (after 0x00: here the multiplex ratio
+    // for 32 lines), the picture in one write (after 0x40)
+    assert!(
+        log.contains("i2c_write(60,b[0, 174, 32, 0, 64, 161, 168, 31, 200,"),
+        "{log}"
+    );
+    assert_eq!(log.matches("i2c_write(60,b[64, ").count(), 2, "{log}");
+    // SPI: the reset pulse, then the commands with CS and DC low, the picture
+    // with DC high
+    let spi = log.split("pin_write(17,0)").nth(1).unwrap();
+    assert!(
+        spi.contains(
+            "pin_write(5,1)\npin_write(16,0)\npin_write(5,0)\nspi_write(b[174, 32, 0, 64,"
+        ),
+        "{spi}"
+    );
+    assert!(
+        spi.contains("pin_write(16,1)\npin_write(5,0)\nspi_write(b[0, 0,"),
+        "{spi}"
+    );
+}
+
+const SSD1306_SCRIPT: &str = r#"import ssd1306
+
+class Bus:
+    def __init__(self):
+        self.n = 0
+        self.last = b''
+    def writeto(self, addr, data):
+        self.n += 1
+        self.last = bytes(data)
+
+def digest(b):
+    h = 0
+    for v in b:
+        h = (h * 31 + v) % 1000000007
+    return h
+
+b = Bus()
+d = ssd1306.SSD1306_I2C(128, 64, b)
+print(b.n, len(b.last), b.last[:3])
+d.text('Hello, OLED! ~{}', 0, 0)
+d.text('y=13', 5, 13)
+d.rect(0, 20, 128, 44, 1)
+d.fill_rect(10, 30, 20, 9, 1)
+d.line(0, 63, 127, 21, 1)
+d.hline(40, 50, 60, 1)
+d.vline(100, 22, 40, 1)
+d.pixel(64, 40, 0)
+print(d.pixel(10, 30), d.pixel(64, 40), d.pixel(200, 3))
+print(digest(d.buffer))
+d.scroll(3, -5)
+print(digest(d.buffer))
+d.text('inv', 50, 33, 0)
+d.scroll(-7, 11)
+print(digest(d.buffer))
+d.show()
+print(b.n, len(b.last), digest(b.last))
+d.invert(1); d.contrast(10); d.rotate(True); d.poweroff(); d.poweron()
+print(b.n)
+s = ssd1306.SSD1306_I2C(72, 40, b, addr=0x3D)
+s.fill(1)
+s.show()
+print(len(s.buffer), b.last[:2], len(b.last))
+"#;
+
+/// What CPython 3.8 printed for `SSD1306_SCRIPT`.
+const SSD1306_CPYTHON: &str = "3 1025 b'@\\x00\\x00'\n\
+1 0 0\n\
+375142306\n\
+629646372\n\
+153620589\n\
+5 1025 859868045\n\
+10\n\
+360 b'@\\xff' 361\n\
+";

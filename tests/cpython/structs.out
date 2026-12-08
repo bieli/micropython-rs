@@ -48,3 +48,15 @@ h< error
 3 error
 pack_into: too small
 pack_into: bytes
+[(1, 2), (-3, 4)] [(1,), (2,)]
+[]
+<h error
+ error
+<x [(), ()]
+5 <HhB True True False
+b'\x01\x00\xfe\xff\x03' (1, -2, 3) (1, -2, 3) [(1, -2, 3), (1, -2, 3)]
+bytearray(b'\x00\x00\xcd\xab\xff\xff\t') (256,) 8
+(4660,) [0, 8, 10, 5]
+Struct: bad format
+Struct: 2 values for 3
+Struct: 1 byte for 5

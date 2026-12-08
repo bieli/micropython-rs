@@ -464,7 +464,7 @@ pub fn platform() -> &'static str {
 
 /// The frozen modules: the boards' `time.py` over the `utime` above,
 /// `network` over `wifi_scan`, `machine` over `_hw` (`devices`) and the
-/// analog inputs (its `ADC`), `socket` over `_net` (`net`), and the
+/// analog inputs (its `ADC`), `socket` over `_net` (`net`) with `select`, and the
 /// RP2040 port's `json` (pure Python). `u`-names as MicroPython has them.
 pub const FROZEN: &[(&str, &str)] = &[
     (
@@ -475,6 +475,12 @@ pub const FROZEN: &[(&str, &str)] = &[
     ("machine", include_str!("../modules/machine.py")),
     ("socket", include_str!("../modules/socket.py")),
     ("usocket", include_str!("../modules/socket.py")),
+    ("select", include_str!("../modules/select.py")),
+    ("uselect", include_str!("../modules/select.py")),
+    (
+        "ssd1306",
+        include_str!("../../micropython-esp32/modules/ssd1306.py"),
+    ),
     (
         "json",
         include_str!("../../micropython-rp2040/modules/json.py"),
