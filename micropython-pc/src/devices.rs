@@ -690,7 +690,10 @@ mod tests {
             .call_values("error", &[Arg::Int(9)], &mut out)
             .unwrap();
         assert_eq!(errno_name(ENODEV), Some("ENODEV"));
+        // (Windows words it its own way: "The system cannot find the file specified.")
+        #[cfg(unix)]
         assert_eq!(os_text(ENOENT), "No such file or directory");
+        assert!(!os_text(ENOENT).is_empty());
         // A missing device: ENOENT where the OS has such files
         let missing = devices.call("i2c_open", &[Arg::Str("/dev/i2c-mpy-none")]);
         #[cfg(target_os = "linux")]

@@ -26,7 +26,10 @@ SOFT_RESET = SOFT_RESET
 
 reset = reset
 reset_cause = reset_cause
-deepsleep = deepsleep          # deepsleep(): only RESET wakes it; deepsleep(ms): also ms later
+try:
+    deepsleep = deepsleep      # deepsleep(): only RESET wakes it; deepsleep(ms): also ms later
+except NameError:
+    pass                       # (a board without it: no machine.deepsleep)
 unique_id = unique_id
 lightsleep = sleep_ms
 
