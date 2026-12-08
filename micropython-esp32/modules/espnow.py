@@ -16,8 +16,8 @@
 # station isn't connected (a connected station takes its access point's).
 #
 # recv() waits with sleep_ms(): Ctrl-C, the watchdog, Pin.irq/Timer callbacks
-# and Wi-Fi go on meanwhile. Not here: iterating over an ESPNow object and
-# recvinto() (the interpreter has neither __iter__ nor bytearray); rxbuf= is
+# and Wi-Fi go on meanwhile. Not here: iterating over an ESPNow object (the
+# interpreter has no __iter__) and recvinto() (not written yet); rxbuf= is
 # accepted and ignored (the driver keeps the last 10 messages), and stats()
 # counts no dropped messages.
 

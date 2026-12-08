@@ -11,6 +11,8 @@ True
 ['line one', 'line two', 'zażółć', 'appended', '']
 3 3
 b'\x00\x01\xff\x00\x00\x00' 6 255
+4 bytearray(b'\x00\x01\xff\x00')
+2 bytearray(b'\x00\x00\xff\x00') 0 6
 6 38 True
 ['t_data.bin', 't_notes.txt']
 ['t_moved.bin', 't_notes.txt']

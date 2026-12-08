@@ -587,7 +587,8 @@ fn uart_over_a_pseudo_terminal() {
              print('wrote', u.write(b'ping\\n'))\n\
              print(u.readline())\n\
              print('any', u.any())\n\
-             print(u.read(2), u.read())\n\
+             b = bytearray(3)\n\
+             print(u.read(2), u.readinto(b), b)\n\
              u2 = UART('{port}', 9600)\n\
              print(u2.read() is None)\n\
              import sys\n\
@@ -622,7 +623,8 @@ fn uart_over_a_pseudo_terminal() {
     } else {
         ""
     };
-    let expected = format!("wrote 5\nb'pong\\n'\nany 4\nb're' b'st'\nTrue\n{odd_rate}");
+    let expected =
+        format!("wrote 5\nb'pong\\n'\nany 4\nb're' 2 bytearray(b'st\\x00')\nTrue\n{odd_rate}");
     let stdout = text(&out.stdout);
     assert_eq!(stdout, expected, "{}", text(&out.stderr));
 }
@@ -649,6 +651,10 @@ c.send(b'hello\nworld')
 print(conn.readline(), conn.recv(5))
 conn.sendall(json.dumps({'ok': True}).encode())
 print(json.loads(c.recv(100)))
+c.send(b'abcdef')
+buf = bytearray(4)
+print(conn.readinto(buf), buf)
+print(conn.readinto(buf, 2), buf)
 conn.settimeout(0.2)
 try:
     conn.recv(10)
@@ -688,6 +694,8 @@ except OSError as e:
          peer 127.0.0.1\n\
          b'hello\\n' b'world'\n\
          {'ok': True}\n\
+         4 bytearray(b'abcd')\n\
+         2 bytearray(b'efcd')\n\
          timeout 110 [Errno 110] ETIMEDOUT: recv: timed out\n\
          nonblocking 11\n\
          closed b''\n\

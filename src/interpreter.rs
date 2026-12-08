@@ -1083,8 +1083,12 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     // Like Python, `x += 1` needs `x` in the current scope
                     // (a global can't be updated from inside a function).
                     let current = self.get_scope_var(name)?;
-                    if op == BinOp::Add && self.obj_kind(current) == Some(Kind::List) {
-                        // `list += iterable` extends the list in place
+                    if op == BinOp::Add
+                        && (self.obj_kind(current) == Some(Kind::List)
+                            || self.is_bytearray(current))
+                    {
+                        // `list += iterable` extends the list in place (and
+                        // `bytearray += data` the bytearray)
                         let base = self.sp;
                         let result = self.push(current).and_then(|()| {
                             let rhs = self.eval_expr(code, expr)?;
@@ -2534,6 +2538,22 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     let val = self.slice_value(obj, start, end)?;
                     self.sp -= bounds;
                     self.stack[self.sp - 1] = val;
+                }
+                Item::SliceKey { has_start, has_end } => {
+                    let bounds = has_start as usize + has_end as usize;
+                    let mut next = self.sp - bounds;
+                    let mut bound = |present: bool| {
+                        if present {
+                            next += 1;
+                            self.stack[next - 1]
+                        } else {
+                            Value::None
+                        }
+                    };
+                    let (start, end) = (bound(has_start), bound(has_end));
+                    let key = self.new_slice(start, end)?;
+                    self.sp -= bounds;
+                    self.push(key)?;
                 }
                 Item::BuildList(n) => self.build(Kind::List, n as usize)?,
                 Item::BuildTuple(n) => self.build(Kind::Tuple, n as usize)?,
@@ -5607,6 +5627,7 @@ print(outer(), count)
         let medium = cfg!(all(feature = "classes", feature = "format"));
         for (name, src, expected, enabled) in [
             case!("builtins_values"),
+            case!("bytearrays"),
             case!("bytes", cfg!(feature = "stdlib")),
             case!("classes", medium),
             case!("closures", medium),

@@ -57,6 +57,7 @@ const FUNCTIONS: &[HwFn] = &[
     HwFn::with_args("spi_init", 3, 5, "sck, mosi, miso, [khz], [mode]", ""),
     HwFn::new("spi_write", "data", ""),
     HwFn::with_args("spi_read", 1, 2, "n, [fill]", "").returning_bytes(),
+    HwFn::new("spi_transfer", "data", "").returning_bytes(),
     HwFn::new("wdt_enable", "timeout_ms", ""),
     HwFn::new("wdt_feed", "", ""),
     HwFn::new("reset", "", ""),
@@ -163,6 +164,11 @@ impl HardwareBridge for MockBoard {
                 self.rx.drain(..n.min(5)).collect() // arrives 5 bytes at a time
             }
             "unique_id" => vec![0x24, 0x0a, 0xc4, 1, 2, 3],
+            // What a loopback answers, plus one
+            "spi_transfer" => match args.first() {
+                Some(Arg::Bytes(b)) => b.iter().map(|x| x.wrapping_add(1)).collect(),
+                _ => return Err(Error::TypeError),
+            },
             _ => return Err(Error::UnknownIdentifier),
         };
         out[..data.len()].copy_from_slice(&data);
@@ -305,7 +311,7 @@ fn run(script: &str, rx: &[u8]) -> (String, String) {
         ..Default::default()
     };
     let mut heap = vec![0u8; 32 * 1024];
-    // The firmware's function table (machine.py alone has 53 functions)
+    // The firmware's function table (machine.py alone has 58 functions)
     let mut slots = [None; 96];
     let mut vm = Interpreter::with_hardware(&mut out, &mut board)
         .with_heap(&mut heap)
@@ -381,6 +387,36 @@ fn i2c() {
         "i2c_init(21,22,400000)\ni2c_scan()\ni2c_write_read(104,b[117],1)\ni2c_read(60,2)\n\
          i2c_write(104,b[107, 0])\ni2c_write(60,b[0, 175])\ni2c_write_read(80,b[1, 2],2)\n\
          i2c_init(26,25,100000)\ni2c_init(21,22,400000)\n"
+    );
+}
+
+#[test]
+fn into_methods_fill_a_bytearray() {
+    let (out, log) = run(
+        "from machine import I2C, UART, SPI\n\
+         i2c = I2C(0)\nb = bytearray(3)\ni2c.readfrom_into(0x3c, b)\nprint(b)\n\
+         m = bytearray(2)\ni2c.readfrom_mem_into(0x68, 0x3b, m)\nprint(m)\n\
+         u = UART(2)\nr = bytearray(4)\nprint(u.readinto(r), r)\n\
+         print(u.readinto(r, 2), r)\nprint(u.readinto(r), r, u.readinto(r))\n\
+         spi = SPI(1)\ns = bytearray(2)\nspi.readinto(s, 0xff)\nprint(s)\n\
+         w = bytearray(b'\\x01\\x02')\nspi.write_readinto(w, w)\nprint(w)\n",
+        b"abcdefg",
+    );
+    assert_eq!(
+        out,
+        "bytearray(b'\\xa0\\xa1\\xa2')\nbytearray(b'\\xa0\\xa1')\n\
+         4 bytearray(b'abcd')\n2 bytearray(b'efcd')\n1 bytearray(b'gfcd') None\n\
+         bytearray(b'\\xa0\\xa1')\nbytearray(b'\\x02\\x03')\n"
+    );
+    assert!(
+        log.contains("i2c_read(60,3)\ni2c_write_read(104,b[59],2)\n"),
+        "{}",
+        log
+    );
+    assert!(
+        log.contains("spi_read(2,255)\nspi_transfer(b[1, 2])\n"),
+        "{}",
+        log
     );
 }
 

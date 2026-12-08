@@ -166,11 +166,17 @@ class I2C:
     def readfrom(self, addr, nbytes, stop=True):
         return _ok(_hw.i2c_read(self._h, addr, nbytes))
 
+    def readfrom_into(self, addr, buf, stop=True):
+        buf[:] = _ok(_hw.i2c_read(self._h, addr, len(buf)))
+
     def writeto(self, addr, buf, stop=True):
         return _ok(_hw.i2c_write(self._h, addr, buf))
 
     def readfrom_mem(self, addr, memaddr, nbytes, addrsize=8):
         return _ok(_hw.i2c_write_read(self._h, addr, _mem(memaddr, addrsize), nbytes))
+
+    def readfrom_mem_into(self, addr, memaddr, buf, addrsize=8):
+        buf[:] = _ok(_hw.i2c_write_read(self._h, addr, _mem(memaddr, addrsize), len(buf)))
 
     def writeto_mem(self, addr, memaddr, buf, addrsize=8):
         _ok(_hw.i2c_write(self._h, addr, _mem(memaddr, addrsize) + buf))
@@ -212,6 +218,13 @@ class UART:
             data = data[:nbytes]
         return data if data else None
 
+    def readinto(self, buf, nbytes=None):
+        data = self.read(len(buf) if nbytes is None else nbytes)
+        if not data:
+            return None
+        buf[:len(data)] = data
+        return len(data)
+
     def readline(self):
         while b'\n' not in self._buf:
             more = _ok(_hw.uart_read(self._h, 512, self._timeout))
@@ -249,12 +262,19 @@ class SPI:
     def read(self, nbytes, write=0):
         return _ok(_hw.spi_xfer(self._h, bytes([write]) * nbytes))
 
+    def readinto(self, buf, write=0):
+        buf[:] = _ok(_hw.spi_xfer(self._h, bytes([write]) * len(buf)))
+
     def write(self, buf):
         _ok(_hw.spi_xfer(self._h, buf))
 
+    def write_readinto(self, write_buf, read_buf):
+        # The bytes read while write_buf is written (read_buf, as long, may be it)
+        read_buf[:] = _ok(_hw.spi_xfer(self._h, write_buf))
+
     def write_read(self, buf):
-        # The bytes read while buf is written (MicroPython's write_readinto,
-        # without a bytearray)
+        # The bytes read while buf is written, returned (write_readinto
+        # puts them in a bytearray)
         return _ok(_hw.spi_xfer(self._h, buf))
 
 

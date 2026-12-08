@@ -172,10 +172,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         for &p in parts {
             at += self.copy_into(p, 0, usize::MAX, dst, at);
         }
-        Ok(if kind == Kind::Bytes {
-            Value::HBytes(dst)
-        } else {
+        Ok(if kind == Kind::Str {
             Value::HStr(dst)
+        } else {
+            Value::HBytes(dst)
         })
     }
 
@@ -240,17 +240,18 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 if (Self::is_str(lhs) && Self::is_str(rhs))
                     || (Self::is_bytes(lhs) && Self::is_bytes(rhs)) =>
             {
-                if self.raw_bytes(rhs).is_some_and(<[u8]>::is_empty) {
-                    return Ok(lhs);
-                }
-                if self.raw_bytes(lhs).is_some_and(<[u8]>::is_empty) {
-                    return Ok(rhs);
-                }
+                // (a bytearray is new each time: `ba + b''` isn't `ba`)
                 let kind = if Self::is_bytes(lhs) {
-                    Kind::Bytes
+                    self.bytes_kind(lhs)
                 } else {
                     Kind::Str
                 };
+                if self.raw_bytes(rhs).is_some_and(<[u8]>::is_empty) && kind != Kind::ByteArray {
+                    return Ok(lhs);
+                }
+                if self.raw_bytes(lhs).is_some_and(<[u8]>::is_empty) && !self.is_bytearray(rhs) {
+                    return Ok(rhs);
+                }
                 self.concat_values(kind, &[lhs, rhs])
             }
             BinOp::Mul => {
@@ -262,20 +263,21 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 };
                 let unit = self.raw_bytes(s).map_or(0, <[u8]>::len);
                 let kind = if Self::is_bytes(s) {
-                    Kind::Bytes
+                    self.bytes_kind(s)
                 } else {
                     Kind::Str
                 };
-                if n <= 0 || unit == 0 {
+                if (n <= 0 || unit == 0) && kind != Kind::ByteArray {
                     return Ok(if kind == Kind::Bytes {
                         Value::Bytes(b"")
                     } else {
                         Value::Str("")
                     });
                 }
-                if n == 1 {
+                if n == 1 && kind != Kind::ByteArray {
                     return Ok(s);
                 }
+                let n = n.max(0);
                 let total = unit
                     .checked_mul(n as usize)
                     .filter(|&t| t <= self.heap.capacity());
@@ -283,10 +285,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 for k in 0..n as usize {
                     self.copy_into(s, 0, usize::MAX, dst, k * unit);
                 }
-                Ok(if kind == Kind::Bytes {
-                    Value::HBytes(dst)
-                } else {
+                Ok(if kind == Kind::Str {
                     Value::HStr(dst)
+                } else {
+                    Value::HBytes(dst)
                 })
             }
             _ => Err(Error::TypeError),
@@ -299,6 +301,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         obj: Value<'a>,
         index: Value<'a>,
     ) -> Result<Value<'a>, Error> {
+        // `x[a:b] += v`: the slice
+        if let Some((start, end)) = self.slice_bounds(index) {
+            let bound = |b: Option<i64>| b.map_or(Value::None, Value::Int);
+            return self.slice_value(obj, bound(start), bound(end));
+        }
         if let Value::Obj(r) = obj {
             // An instance: its class's __getitem__, else not subscriptable (its
             // slots are its attributes, not items)
@@ -638,7 +645,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     ) -> Option<Result<Value<'a>, Error>> {
         if !matches!(
             name,
-            "len" | "str" | "repr" | "int" | "ord" | "chr" | "bytes"
+            "len" | "str" | "repr" | "int" | "ord" | "chr" | "bytes" | "bytearray"
         ) {
             return None;
         }
@@ -661,6 +668,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 },
             },
             ("bytes", _) => self.bytes_builtin(args),
+            ("bytearray", _) => self.bytearray_builtin(args),
             ("str", []) => Ok(Value::Str("")),
             ("str", [v]) => self.stringify(*v, false),
             ("repr", [v]) => self.stringify(*v, true),

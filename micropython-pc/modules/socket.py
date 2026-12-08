@@ -20,7 +20,7 @@
 # settimeout(0) / setblocking(False) don't wait (OSError EAGAIN when nothing
 # is there), settimeout(s) waits s seconds (then OSError ETIMEDOUT).
 # Errors are OSError with MicroPython's errno numbers (Linux's) on every OS.
-# (No readinto(): the interpreter has no bytearray to fill; no ssl yet.)
+# readinto() fills a bytearray. (No ssl yet.)
 
 import _net
 
@@ -187,6 +187,13 @@ class socket:
                 self._buf = chunk[i + 1:] + self._buf
                 return line + chunk[:i + 1]
             line += chunk
+
+    def readinto(self, buf, nbytes=-1):
+        # As read(): up to nbytes (len(buf)) bytes, fewer only at the end
+        n = len(buf) if nbytes < 0 else min(nbytes, len(buf))
+        data = self.read(n)
+        buf[:len(data)] = data
+        return len(data)
 
     def makefile(self, mode='rb', buffering=0):
         return self

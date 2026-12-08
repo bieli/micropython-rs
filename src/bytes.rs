@@ -8,7 +8,7 @@
 // runtime, on the heap). Indexing gives an `int`, as in Python.
 
 use super::{Interpreter, Value};
-use crate::heap::Kind;
+use crate::heap::{Kind, ObjRef};
 use crate::{Error, HardwareBridge, Output};
 #[cfg(feature = "stdlib")]
 use crate::{HwFn, Module};
@@ -95,22 +95,235 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         start: Option<i64>,
         end: Option<i64>,
     ) -> Result<Value<'a>, Error> {
-        let n = self.bytes_of(obj).ok_or(Error::TypeError)?.len() as i64;
-        let clamp = |i: i64| (if i < 0 { i + n } else { i }).clamp(0, n);
-        let (a, b) = (
-            start.map_or(0, clamp) as usize,
-            end.map_or(n, clamp) as usize,
-        );
-        if a >= b {
-            return Ok(Value::Bytes(b""));
-        }
+        let n = self.bytes_of(obj).ok_or(Error::TypeError)?.len();
+        let (a, b) = super::containers::clamp_slice(start, end, n);
+        let kind = self.bytes_kind(obj);
         match obj {
             Value::Bytes(data) => Ok(Value::Bytes(&data[a..b])),
+            _ if a == b && kind == Kind::Bytes => Ok(Value::Bytes(b"")),
             _ => {
-                let r = self.alloc_obj(Kind::Bytes, b - a)?;
+                let r = self.alloc_obj(kind, b - a)?;
                 self.copy_into(obj, a, b, r, 0);
                 Ok(Value::HBytes(r))
             }
+        }
+    }
+
+    /// True for a `bytearray`.
+    pub(super) fn is_bytearray(&self, v: Value<'a>) -> bool {
+        matches!(v, Value::HBytes(r) if self.heap.kind(r) == Kind::ByteArray)
+    }
+
+    /// The kind of what a slice, `+` or `*` of bytes `v` makes: a
+    /// bytearray's is a bytearray, as in Python.
+    pub(super) fn bytes_kind(&self, v: Value<'a>) -> Kind {
+        if self.is_bytearray(v) {
+            Kind::ByteArray
+        } else {
+            Kind::Bytes
+        }
+    }
+
+    /// A new object of `kind` with the bytes of `v` (rooted).
+    fn copy_bytes(&mut self, kind: Kind, v: Value<'a>) -> Result<Value<'a>, Error> {
+        let n = self.bytes_of(v).ok_or(Error::TypeError)?.len();
+        let r = self.alloc_obj(kind, n)?;
+        self.copy_into(v, 0, n, r, 0);
+        Ok(Value::HBytes(r))
+    }
+
+    /// `bytearray()`, `bytearray(n)` (zeros), `bytearray(b)`,
+    /// `bytearray(s, 'utf-8')`, `bytearray([1, 2])`: always a new one.
+    pub(super) fn bytearray_builtin(&mut self, args: &[Value<'a>]) -> Result<Value<'a>, Error> {
+        let v = match args {
+            [] => Value::Bytes(b""),
+            [v] if Self::is_bytes(*v) => *v,
+            _ => self.bytes_builtin(args)?,
+        };
+        match v {
+            // Made just now by `bytes()`: it becomes the bytearray
+            Value::HBytes(r) if !args.contains(&v) => {
+                self.heap.set_kind(r, Kind::ByteArray);
+                Ok(v)
+            }
+            _ => {
+                let base = self.sp;
+                let result = self
+                    .push(v)
+                    .and_then(|()| self.copy_bytes(Kind::ByteArray, v));
+                self.sp = base;
+                result
+            }
+        }
+    }
+
+    /// The bytes of `v` for writing into a bytearray: bytes and bytearrays
+    /// as they are, other iterables of ints 0-255 as new bytes (`v` and
+    /// the result rooted by the caller: it pushes what this returns).
+    fn bytes_source(&mut self, v: Value<'a>, into: ObjRef) -> Result<Value<'a>, Error> {
+        match v {
+            // The bytearray itself: a copy first (its bytes are about to move)
+            Value::HBytes(r) if r == into => self.copy_bytes(Kind::Bytes, v),
+            _ if Self::is_bytes(v) => Ok(v),
+            _ if self.obj_kind(v).is_some() => self.bytes_builtin(&[v]),
+            _ => Err(Error::TypeError),
+        }
+    }
+
+    /// Makes bytearray `r` `len` bytes long (new bytes are zeros); may collect.
+    fn bytes_resize(&mut self, r: ObjRef, len: usize) -> Result<(), Error> {
+        if self.heap.realloc(r, len) {
+            return Ok(());
+        }
+        self.collect();
+        if self.heap.realloc(r, len) {
+            return Ok(());
+        }
+        if self.drop_dict_indexes() {
+            self.collect();
+        }
+        if self.heap.realloc(r, len) {
+            Ok(())
+        } else {
+            Err(Error::OutOfMemory)
+        }
+    }
+
+    /// Replaces bytes `a..b` of bytearray `r` with `m` bytes, to be written
+    /// at `a` (they are zeros until then); may collect.
+    fn bytearray_room(&mut self, r: ObjRef, a: usize, b: usize, m: usize) -> Result<(), Error> {
+        let n = self.heap.bytes(r).len();
+        let len = n - (b - a) + m;
+        if len > n {
+            self.bytes_resize(r, len)?;
+        }
+        self.heap.bytes_mut(r).copy_within(b..n, a + m);
+        if len < n {
+            self.heap.realloc(r, len);
+        }
+        Ok(())
+    }
+
+    /// Replaces bytes `a..b` of bytearray `r` with those of `v` (rooted).
+    fn bytearray_splice(
+        &mut self,
+        r: ObjRef,
+        a: usize,
+        b: usize,
+        v: Value<'a>,
+    ) -> Result<(), Error> {
+        let base = self.sp;
+        let result = (|| {
+            let src = self.bytes_source(v, r)?;
+            self.push(src)?;
+            let m = self.bytes_of(src).map_or(0, <[u8]>::len);
+            self.bytearray_room(r, a, b, m)?;
+            self.copy_into(src, 0, m, r, a);
+            Ok(())
+        })();
+        self.sp = base;
+        result
+    }
+
+    /// `ba[i] = x`, `ba[a:b] = data`, and with `v` `None`, `del ba[i]` and
+    /// `del ba[a:b]`. Not for bytes (TypeError: they can't change).
+    pub(super) fn bytearray_set(
+        &mut self,
+        r: ObjRef,
+        key: Value<'a>,
+        v: Option<Value<'a>>,
+    ) -> Result<(), Error> {
+        if self.heap.kind(r) != Kind::ByteArray {
+            return Err(Error::TypeError);
+        }
+        let n = self.heap.bytes(r).len();
+        if self.slice_bounds(key).is_some() {
+            let (a, b) = self.slice_range(key, n);
+            return match v {
+                Some(v) => self.bytearray_splice(r, a, b, v),
+                None => self.bytearray_room(r, a, b, 0),
+            };
+        }
+        let i = key.as_int().ok_or(Error::TypeError)?;
+        let i = if i < 0 { i + n as i64 } else { i };
+        if i < 0 || i >= n as i64 {
+            return Err(Error::IndexError);
+        }
+        let i = i as usize;
+        match v {
+            Some(v) => {
+                self.heap.bytes_mut(r)[i] = byte_value(v)?;
+                Ok(())
+            }
+            None => self.bytearray_room(r, i, i + 1, 0),
+        }
+    }
+
+    /// Methods that change a bytearray; `None` for the others (those of bytes).
+    fn bytearray_method(
+        &mut self,
+        r: ObjRef,
+        name: &str,
+        args: &[Value<'a>],
+    ) -> Option<Result<Value<'a>, Error>> {
+        if !matches!(
+            name,
+            "append" | "extend" | "insert" | "pop" | "remove" | "clear" | "copy"
+        ) {
+            return None;
+        }
+        Some(self.bytearray_call(r, name, args))
+    }
+
+    fn bytearray_call(
+        &mut self,
+        r: ObjRef,
+        name: &str,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>, Error> {
+        let n = self.heap.bytes(r).len();
+        match (name, args) {
+            ("append", [x]) => {
+                let x = byte_value(*x)?;
+                self.bytearray_room(r, n, n, 1)?;
+                self.heap.bytes_mut(r)[n] = x;
+                Ok(Value::None)
+            }
+            ("extend", [it]) => self.bytearray_splice(r, n, n, *it).map(|()| Value::None),
+            ("insert", [at, x]) => {
+                let at = at.as_int().ok_or(Error::TypeError)?;
+                let at = (if at < 0 { at + n as i64 } else { at }).clamp(0, n as i64) as usize;
+                let x = byte_value(*x)?;
+                self.bytearray_room(r, at, at, 1)?;
+                self.heap.bytes_mut(r)[at] = x;
+                Ok(Value::None)
+            }
+            ("pop", [] | [_]) => {
+                let i = match args.first() {
+                    Some(i) => i.as_int().ok_or(Error::TypeError)?,
+                    None => -1,
+                };
+                let i = if i < 0 { i + n as i64 } else { i };
+                if i < 0 || i >= n as i64 {
+                    return Err(Error::IndexError);
+                }
+                let x = self.heap.bytes(r)[i as usize];
+                self.bytearray_room(r, i as usize, i as usize + 1, 0)?;
+                Ok(Value::Int(x as i64))
+            }
+            ("remove", [x]) => {
+                let x = byte_value(*x)?;
+                let i = self.heap.bytes(r).iter().position(|&b| b == x);
+                let i = i.ok_or(Error::ValueError)?;
+                self.bytearray_room(r, i, i + 1, 0)?;
+                Ok(Value::None)
+            }
+            ("clear", []) => {
+                self.heap.realloc(r, 0);
+                Ok(Value::None)
+            }
+            ("copy", []) => self.copy_bytes(Kind::ByteArray, Value::HBytes(r)),
+            _ => Err(Error::TypeError),
         }
     }
 
@@ -121,6 +334,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         name: &str,
         args: &[Value<'a>],
     ) -> Result<Value<'a>, Error> {
+        if let Value::HBytes(r) = v {
+            if self.heap.kind(r) == Kind::ByteArray {
+                if let Some(result) = self.bytearray_method(r, name, args) {
+                    return result;
+                }
+            }
+        }
         let data = self.bytes_of(v).ok_or(Error::TypeError)?;
         let needle = args.first().and_then(|&a| self.bytes_of(a));
         match (name, args.len()) {
@@ -173,6 +393,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     pub(super) fn bytes_builtin(&mut self, args: &[Value<'a>]) -> Result<Value<'a>, Error> {
         match args {
             [] => Ok(Value::Bytes(b"")),
+            [v] if self.is_bytearray(*v) => self.copy_bytes(Kind::Bytes, *v),
             [v] if Self::is_bytes(*v) => Ok(*v),
             [n] if n.as_int().is_some() => {
                 let n = n.as_int().unwrap_or(0);
@@ -278,6 +499,12 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             _ => Err(Error::UnknownIdentifier),
         }
     }
+}
+
+/// A byte given as an int (`ba[i] = x`, `ba.append(x)`).
+fn byte_value(v: Value<'_>) -> Result<u8, Error> {
+    let x = v.as_int().ok_or(Error::TypeError)?;
+    u8::try_from(x).map_err(|_| Error::ValueError)
 }
 
 fn hex_into(data: &[u8], out: &mut [u8]) {

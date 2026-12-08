@@ -23,6 +23,10 @@ with open('t_data.bin', 'wb') as f:
 with open('t_data.bin', 'rb') as f:
     data = f.read()
     print(data, len(data), data[2])
+with open('t_data.bin', 'rb') as f:
+    buf = bytearray(4)
+    print(f.readinto(buf), buf)
+    print(f.readinto(buf), buf, f.readinto(buf), f.tell())
 print(os.stat('t_data.bin')[6], os.stat('t_notes.txt')[6], os.stat('t_notes.txt')[0] & 0o170000 == 0o100000)
 print(sorted([n for n in os.listdir() if n.startswith('t_')]))
 os.rename('t_data.bin', 't_moved.bin')

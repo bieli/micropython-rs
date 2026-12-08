@@ -181,6 +181,15 @@ fn range_len((start, stop, step): (i64, i64, i64)) -> usize {
 }
 
 /// Python index rules: negative counts from the end; `None` if out of range.
+/// The indexes `a..b` that `[start:end]` covers in a sequence of `n`,
+/// clamped like Python's (`b` is never below `a`).
+pub(super) fn clamp_slice(start: Option<i64>, end: Option<i64>, n: usize) -> (usize, usize) {
+    let n = n as i64;
+    let clamp = |i: i64| (if i < 0 { i + n } else { i }).clamp(0, n) as usize;
+    let a = start.map_or(0, clamp);
+    (a, end.map_or(n as usize, clamp).max(a))
+}
+
 fn norm_index(i: i64, len: usize) -> Option<usize> {
     let i = if i < 0 { i + len as i64 } else { i };
     (0..len as i64).contains(&i).then_some(i as usize)
@@ -202,6 +211,11 @@ pub(crate) fn render(
             } else {
                 sink(view.str(r))
             }
+        }
+        Value::HBytes(r) if view.kind(r) == Kind::ByteArray => {
+            sink("bytearray(");
+            super::bytes::write_bytes_repr(view.bytes(r), sink);
+            sink(")");
         }
         Value::HBytes(r) => super::bytes::write_bytes_repr(view.bytes(r), sink),
         Value::Obj(r) => {
@@ -571,8 +585,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     // causes a `MemoryError`. Making one never collects.
 
     fn check_hashable(&self, key: Value<'a>) -> Result<(), Error> {
+        if self.is_bytearray(key) {
+            return Err(Error::TypeError);
+        }
         match self.obj_kind(key) {
-            Some(Kind::List | Kind::Dict | Kind::Set) => Err(Error::TypeError),
+            Some(Kind::List | Kind::Dict | Kind::Set | Kind::Slice) => Err(Error::TypeError),
             Some(Kind::Tuple) => {
                 let r = self.seq(key).ok_or(Error::TypeError)?;
                 (0..self.count(r)).try_for_each(|i| self.check_hashable(self.slot(r, i)))
@@ -1142,10 +1159,17 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         if container == Value::Globals {
             return self.globals_set(key, v);
         }
+        if let Value::HBytes(r) = container {
+            return self.bytearray_set(r, key, Some(v));
+        }
         let Value::Obj(r) = container else {
             return Err(Error::TypeError);
         };
         match self.heap.kind(r) {
+            Kind::List if self.obj_kind(key) == Some(Kind::Slice) => {
+                let (a, b) = self.slice_range(key, self.count(r));
+                self.list_splice(r, a, b, v)
+            }
             Kind::List => {
                 let i = key.as_int().ok_or(Error::TypeError)?;
                 let i = norm_index(i, self.count(r)).ok_or(Error::IndexError)?;
@@ -1167,10 +1191,18 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         if container == Value::Globals {
             return self.globals_del(key);
         }
+        if let Value::HBytes(r) = container {
+            return self.bytearray_set(r, key, None);
+        }
         let Value::Obj(r) = container else {
             return Err(Error::TypeError);
         };
         match self.heap.kind(r) {
+            Kind::List if self.obj_kind(key) == Some(Kind::Slice) => {
+                let (a, b) = self.slice_range(key, self.count(r));
+                let empty = self.new_container(Kind::Tuple, 0)?;
+                self.list_splice(r, a, b, Value::Obj(empty))
+            }
             Kind::List => {
                 let i = key.as_int().ok_or(Error::TypeError)?;
                 let i = norm_index(i, self.count(r)).ok_or(Error::IndexError)?;
@@ -1184,6 +1216,87 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             _ => Err(Error::TypeError),
         }
+    }
+
+    /// `list[a:b] = items`: the elements `a..b` become those of `items`
+    /// (any iterable; rooted).
+    fn list_splice(
+        &mut self,
+        r: ObjRef,
+        a: usize,
+        b: usize,
+        items: Value<'a>,
+    ) -> Result<(), Error> {
+        let base = self.sp;
+        let result = (|| {
+            self.push(items)?;
+            // A list or tuple as it is; anything else (and the list itself)
+            // as a new list first
+            let src = match self.seq(items) {
+                Some(src) if src != r => src,
+                _ => {
+                    let copy = self.collect_list(items, Kind::List)?;
+                    self.push(copy)?;
+                    self.seq(copy).ok_or(Error::TypeError)?
+                }
+            };
+            let (n, m) = (self.count(r), self.count(src));
+            let len = n - (b - a) + m;
+            self.reserve(r, len)?;
+            self.heap.bytes_mut(r).copy_within(
+                HEADER + b * SLOT..HEADER + n * SLOT,
+                HEADER + (a + m) * SLOT,
+            );
+            for k in 0..m {
+                let v = self.slot(src, k);
+                self.set_slot(r, a + k, v);
+            }
+            self.set_count(r, len);
+            Ok(())
+        })();
+        self.sp = base;
+        result
+    }
+
+    /// A slice object for `x[start:end] = v` and `del x[start:end]` (the
+    /// bounds are ints, bools or None).
+    pub(super) fn new_slice(
+        &mut self,
+        start: Value<'a>,
+        end: Value<'a>,
+    ) -> Result<Value<'a>, Error> {
+        let bound = |v: Value<'a>| match v {
+            Value::None => Ok(None),
+            other => other.as_int().map(Some).ok_or(Error::TypeError),
+        };
+        let (start, end) = (bound(start)?, bound(end)?);
+        let r = self.alloc_obj(Kind::Slice, 17)?;
+        let b = self.heap.bytes_mut(r);
+        b[0] = start.is_some() as u8 | (end.is_some() as u8) << 1;
+        b[1..9].copy_from_slice(&start.unwrap_or(0).to_le_bytes());
+        b[9..17].copy_from_slice(&end.unwrap_or(0).to_le_bytes());
+        Ok(Value::Obj(r))
+    }
+
+    /// The bounds of a slice object, `None` where they were left out.
+    pub(super) fn slice_bounds(&self, key: Value<'a>) -> Option<(Option<i64>, Option<i64>)> {
+        let Value::Obj(r) = key else { return None };
+        if self.heap.kind(r) != Kind::Slice {
+            return None;
+        }
+        let b = self.heap.bytes(r);
+        let int = |at: usize| i64::from_le_bytes(b[at..at + 8].try_into().unwrap_or([0; 8]));
+        Some((
+            (b[0] & 1 != 0).then(|| int(1)),
+            (b[0] & 2 != 0).then(|| int(9)),
+        ))
+    }
+
+    /// The indexes `a..b` a slice object covers in a sequence of `n`,
+    /// clamped like Python's (`b` is never below `a`).
+    pub(super) fn slice_range(&self, key: Value<'a>, n: usize) -> (usize, usize) {
+        let (start, end) = self.slice_bounds(key).unwrap_or((None, None));
+        clamp_slice(start, end, n)
     }
 
     fn list_remove_at(&mut self, r: ObjRef, i: usize) {

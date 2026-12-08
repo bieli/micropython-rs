@@ -1,0 +1,41 @@
+bytearray(b'\x00\x00\x00\x00') 4 True True False
+bytearray(b'') bytearray(b'ab') bytearray(b'ABC') bytearray(b'hi')
+bytearray(b'\x00\x01\x02') bytearray(b'xy')
+bytearray(b'Hell!') 72 33 bytearray(b'el') bytearray(b'')
+bytearray(b'HEEl!')
+bytearray(b'Habcdl!') 7
+bytearray(b'Hl!')
+bytearray(b'\x01\x02Hl!')
+bytearray(b'\x01\x02Hl!!!')
+bytearray(b'\x01\x02Hl!!!')
+bytearray(b'\x02Hl!!')
+bytearray(b'\x02!!')
+bytearray(b'\x02!xy!')
+False True 0
+bytearray(b'\t\x01\xffab\x03\x04\x08Z\x07') 10
+7 9 bytearray(b'\x01\xffab\x03\x04\x08Z')
+bytearray(b'\x01\xffb\x03\x04\x08Z')
+bytearray(b'\x01\xffb\x03\x04\x08Z') bytearray(b'') 0
+bytearray(b'\x01\xffb\x03\x04\x08Z\x01\xffb\x03\x04\x08Z')
+True True True True True True
+abc 616263 2 True True
+b'abc' True [97, 98, 99] 294 99 True False
+bytearray(b'abcd') b'0abc' bytearray(b'abcabc') bytearray(b'abcabc') bytearray(b'') bytearray(b'abc')
+True True True True
+bytearray(b'324') bytearray(b'324') True
+bytearray(b'3245')
+ValueError 256
+ValueError -1
+IndexError get
+IndexError set
+TypeError unhashable
+TypeError bytes
+IndexError pop
+ValueError remove
+[1, 'a', 'b', 'c', 4, 5]
+['b', 'c', 4, 5]
+['b', 'c', 4, 5, 6, 7]
+['b', 'c', 4, 5, 6, 7]
+['b', 7]
+['b', 0, 1, 2, 7]
+['b', 0, 1, 'x', 'y']

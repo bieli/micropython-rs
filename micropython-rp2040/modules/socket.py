@@ -16,7 +16,7 @@
 #   srv.listen(1)
 #   conn, addr = srv.accept()
 #
-# (No readinto(): the interpreter has no bytearray to fill.)
+# readinto() fills a bytearray.
 #
 # Timeouts: settimeout(None) waits forever (Ctrl-C still stops it),
 # settimeout(0) / setblocking(False) don't wait (OSError when nothing is
@@ -167,6 +167,13 @@ class socket:
                 self._buf = chunk[i + 1:] + self._buf
                 return line + chunk[:i + 1]
             line += chunk
+
+    def readinto(self, buf, nbytes=-1):
+        # As read(): up to nbytes (len(buf)) bytes, fewer only at the end
+        n = len(buf) if nbytes < 0 else min(nbytes, len(buf))
+        data = self.read(n)
+        buf[:len(data)] = data
+        return len(data)
 
     def makefile(self, mode='rb', buffering=0):
         return self

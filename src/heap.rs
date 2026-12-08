@@ -45,6 +45,9 @@ pub enum Kind {
     Str,
     /// Raw bytes.
     Bytes,
+    /// A `bytearray`: its bytes, like `Bytes` (a `Value::HBytes` too), but
+    /// changed in place; its length is the object's.
+    ByteArray,
     /// Containers: a length (u32) followed by encoded values (see
     /// `interpreter/containers.rs`); a dict stores key/value pairs.
     List,
@@ -55,6 +58,9 @@ pub enum Kind {
     Set,
     /// `range(start, stop, step)`: three i64.
     Range,
+    /// The key of `x[a:b] = v` and `del x[a:b]`: a flag byte (bit 0: a
+    /// start, bit 1: an end) and the two bounds as i64.
+    Slice,
     /// An exception instance: laid out like a tuple of its class number
     /// followed by its arguments.
     Exception,

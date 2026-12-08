@@ -148,6 +148,12 @@ pub enum Item<'a> {
         has_start: bool,
         has_end: bool,
     },
+    /// The target of `x[a:b] = v` and `del x[a:b]`: like `Slice`, but pushes
+    /// a slice object (the key that `x[a:b]` is assigned or deleted with).
+    SliceKey {
+        has_start: bool,
+        has_end: bool,
+    },
     /// `.attr(args)`: pops `argc` arguments and the module below them, calls
     /// the module function (`[Ident(d), args..., CallAttr { line, argc }]`).
     /// One string per item keeps `Item` at 24 bytes.
@@ -964,10 +970,9 @@ impl<'a> Parser<'a> {
                 } else {
                     let start = code.len;
                     self.parse_test(code)?;
-                    if code.last() != Some(Item::Index) {
+                    if !Self::item_target(code)? {
                         return Err(Error::InvalidSyntax);
                     }
-                    code.pop();
                     Stmt::DelItem(Expr {
                         start: start as u8,
                         len: (code.len - start) as u8,
@@ -1120,11 +1125,10 @@ impl<'a> Parser<'a> {
                         },
                     });
                 }
-                // `123 = 456`, `f() = 1`, `a[1:2] = x`: not assignable here
-                if code.last() != Some(Item::Index) {
+                // `123 = 456`, `f() = 1`: not assignable
+                if !Self::item_target(code)? {
                     return Err(Error::InvalidSyntax);
                 }
-                code.pop();
                 let target = Expr {
                     start: start as u8,
                     len: (code.len - start) as u8,
@@ -1787,6 +1791,23 @@ impl<'a> Parser<'a> {
                     return Ok(());
                 }
             }
+        }
+    }
+
+    /// Makes the end of `code` the container and key of an item to assign
+    /// or delete (`x[k]`, `x[a:b]`); false if it doesn't end with one.
+    fn item_target(code: &mut Code<'a>) -> Result<bool, Error> {
+        match code.last() {
+            Some(Item::Index) => {
+                code.pop();
+                Ok(true)
+            }
+            Some(Item::Slice { has_start, has_end }) => {
+                code.pop();
+                code.push(Item::SliceKey { has_start, has_end })?;
+                Ok(true)
+            }
+            _ => Ok(false),
         }
     }
 

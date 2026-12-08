@@ -28,6 +28,7 @@ const NAMES: &[&str] = &[
     "range",
     "float",
     "set",
+    "bytearray",
     "NoneType",
     "function",
     "builtin_function_or_method",
@@ -72,9 +73,9 @@ const NAMES: &[&str] = &[
     "pow",
     "_irq_handler",
 ];
-const FIRST_FUNCTION: u8 = 16;
+const FIRST_FUNCTION: u8 = 17;
 /// Types that can't be called (`NoneType()`, `function()`, `module()`).
-const FIRST_UNCALLABLE_TYPE: u8 = 10;
+const FIRST_UNCALLABLE_TYPE: u8 = 11;
 
 /// `import builtins`: its attributes are the built-in functions, types and
 /// exception classes (see `Interpreter::builtins_attr`).
@@ -171,6 +172,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Value::Int(_) => "int",
             Value::Float(_) => "float",
             Value::Str(_) | Value::HStr(_) => "str",
+            Value::HBytes(r) if self.heap.kind(r) == Kind::ByteArray => "bytearray",
             Value::Bytes(_) | Value::HBytes(_) => "bytes",
             Value::Obj(r) => match self.heap.kind(r) {
                 Kind::List => "list",
@@ -292,6 +294,20 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             "format",
         ];
         const BYTES: &[&str] = &["hex", "decode", "startswith", "endswith", "find"];
+        const BYTEARRAY: &[&str] = &[
+            "hex",
+            "decode",
+            "startswith",
+            "endswith",
+            "find",
+            "append",
+            "extend",
+            "insert",
+            "pop",
+            "remove",
+            "clear",
+            "copy",
+        ];
         const LIST: &[&str] = &[
             "append", "extend", "insert", "pop", "remove", "index", "count", "clear", "reverse",
             "sort", "copy",
@@ -309,6 +325,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         ];
         let table: &[&str] = match obj {
             Value::Str(_) | Value::HStr(_) => STR,
+            Value::HBytes(r) if self.heap.kind(r) == Kind::ByteArray => BYTEARRAY,
             Value::Bytes(_) | Value::HBytes(_) => BYTES,
             Value::Globals => DICT,
             _ => match self.obj_kind(obj) {
@@ -337,6 +354,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Some(Kind::File) => &[
                     "read",
                     "readline",
+                    "readinto",
                     "readlines",
                     "write",
                     "close",

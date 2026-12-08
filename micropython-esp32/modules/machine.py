@@ -14,7 +14,7 @@
 # the >>> prompt. hard=True is accepted and works the same way. Edge
 # triggers only (no IRQ_LOW_LEVEL / IRQ_HIGH_LEVEL). RTC keeps the time while
 # the board runs; it starts at 2000-01-01 after a reset or power-up (no
-# battery-backed time). No *_into methods (they need bytearray) yet.
+# battery-backed time). The *_into methods fill a bytearray.
 # Floats work where MicroPython takes them: time.sleep(0.5), machine values
 # from int arithmetic (duty_ns, read_uv) stay ints, as on MicroPython.
 
@@ -225,11 +225,17 @@ class I2C:
     def readfrom(self, addr, nbytes, stop=True):
         return i2c_read(addr, nbytes)
 
+    def readfrom_into(self, addr, buf, stop=True):
+        buf[:] = i2c_read(addr, len(buf))
+
     def writeto(self, addr, buf, stop=True):
         return i2c_write(addr, buf)
 
     def readfrom_mem(self, addr, memaddr, nbytes, addrsize=8):
         return i2c_write_read(addr, _mem(memaddr, addrsize), nbytes)
+
+    def readfrom_mem_into(self, addr, memaddr, buf, addrsize=8):
+        buf[:] = i2c_write_read(addr, _mem(memaddr, addrsize), len(buf))
 
     def writeto_mem(self, addr, memaddr, buf, addrsize=8):
         i2c_write(addr, _mem(memaddr, addrsize) + buf)
@@ -275,6 +281,13 @@ class UART:
             data = data[:nbytes]
         return data if data else None
 
+    def readinto(self, buf, nbytes=None):
+        data = self.read(len(buf) if nbytes is None else nbytes)
+        if not data:
+            return None
+        buf[:len(data)] = data
+        return len(data)
+
     def readline(self):
         while b'\n' not in self._buf:
             more = uart_read(512, self._timeout)
@@ -314,8 +327,15 @@ class SPI:
     def read(self, nbytes, write=0):
         return spi_read(nbytes, write)
 
+    def readinto(self, buf, write=0):
+        buf[:] = spi_read(len(buf), write)
+
     def write(self, buf):
         spi_write(buf)
+
+    def write_readinto(self, write_buf, read_buf):
+        # The bytes read while write_buf is written (read_buf, as long, may be it)
+        read_buf[:] = spi_transfer(write_buf)
 
 
 SoftSPI = SPI
