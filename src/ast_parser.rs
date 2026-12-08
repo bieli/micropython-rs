@@ -187,6 +187,14 @@ pub enum Item<'a> {
     BuildDict(u8),
     /// `{a, b}`: pops `n` values, pushes a new set.
     BuildSet(u8),
+    /// A display with `*it` (`**d` in a dict): `[a, *b, c]` is `a
+    /// BuildList(1) b Spread c Grow(1)`. `Spread` pops an iterable (a
+    /// dict's `**` a mapping) and adds its elements (its pairs) to the list,
+    /// set or dict below it; `Grow(n)` pops `n` values (a dict's: `n / 2`
+    /// pairs) and adds them; `Freeze` makes the list a tuple (`(*a, b)`).
+    Spread,
+    Grow(u8),
+    Freeze,
     /// A comprehension: `[a for targets in iter if cond ...]`,
     /// `{a: b for targets in iter if cond ...}` or `{a for ...}`. The header
     /// is followed by its parts, each a complete expression of the given
@@ -216,6 +224,47 @@ pub enum Item<'a> {
         cond: u8,
         b: u8,
     },
+}
+
+/// What a `[...]`, `(...)` or `{...}` display makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Display {
+    List,
+    Tuple,
+    Dict,
+    Set,
+}
+
+impl Display {
+    /// The item that makes it of `n` elements.
+    fn build<'a>(self, n: u8) -> Item<'a> {
+        match self {
+            Display::List => Item::BuildList(n),
+            Display::Tuple => Item::BuildTuple(n),
+            Display::Dict => Item::BuildDict(n),
+            Display::Set => Item::BuildSet(n),
+        }
+    }
+
+    /// The item that adds `n` elements (pairs) after a `*`: the number of
+    /// values on the stack.
+    fn grow<'a>(self, n: u8) -> Result<Item<'a>, Error> {
+        let values = if self == Display::Dict {
+            n.checked_mul(2).ok_or(Error::TooManyArguments)?
+        } else {
+            n
+        };
+        Ok(Item::Grow(values))
+    }
+
+    /// The item that starts it at a `*`: a tuple is built as a list, then
+    /// `Freeze`.
+    fn collection<'a>(self, n: u8) -> Item<'a> {
+        match self {
+            Display::Tuple => Item::BuildList(n),
+            other => other.build(n),
+        }
+    }
 }
 
 /// What a comprehension makes.
@@ -1462,14 +1511,25 @@ impl<'a> Parser<'a> {
     fn parse_display(&mut self, code: &mut Code<'a>) -> Result<(), Error> {
         let open = self.current;
         self.advance()?;
-        let (close, build): (Token<'a>, fn(u8) -> Item<'a>) = match open {
-            Token::LParen => (Token::RParen, Item::BuildTuple),
-            Token::LBracket => (Token::RBracket, Item::BuildList),
-            _ => (Token::RBrace, Item::BuildDict),
+        let (close, kind) = match open {
+            Token::LParen => (Token::RParen, Display::Tuple),
+            Token::LBracket => (Token::RBracket, Display::List),
+            _ => (Token::RBrace, Display::Dict),
         };
         if self.current == close {
             self.advance()?;
-            return code.push(build(0));
+            return code.push(kind.build(0));
+        }
+        // `[*a, ...]`, `{*a, ...}` (a set), `{**d, ...}`
+        if self.current == Token::Star || self.current == Token::DoubleStar && open == Token::LBrace
+        {
+            let kind = match kind {
+                Display::Dict if self.current == Token::Star => Display::Set,
+                other => other,
+            };
+            code.push(kind.collection(0))?;
+            self.parse_spread(code)?;
+            return self.parse_elements(code, kind, close, 0, true);
         }
         let start = code.len;
         self.parse_test(code)?;
@@ -1493,35 +1553,73 @@ impl<'a> Parser<'a> {
             // `(x for x in y)` is evaluated as a list (no generators)
             return self.expect(close);
         }
-        if set {
-            let n = if self.current == Token::Comma {
-                self.parse_more_elements(code, close)?
-            } else {
-                1
-            };
-            self.expect(close)?;
-            return code.push(Item::BuildSet(n));
-        }
-        let mut n = 1u8;
-        if dict {
-            while self.current == Token::Comma {
-                self.advance()?;
-                if self.current == close {
-                    break;
-                }
-                self.nested(|p| p.parse_test(code))?;
-                self.expect(Token::Colon)?;
-                self.nested(|p| p.parse_test(code))?;
-                n = n.checked_add(1).ok_or(Error::TooManyArguments)?;
-            }
-        } else if self.current == Token::Comma {
-            n = self.parse_more_elements(code, close)?;
-        } else if open == Token::LParen {
+        if open == Token::LParen && self.current != Token::Comma {
             // `(x)` is just `x`
             return self.expect(close);
         }
+        let kind = if set { Display::Set } else { kind };
+        self.parse_elements(code, kind, close, 1, false)
+    }
+
+    /// The rest of a display, after its first element: `, x` (`, k: v` in a
+    /// dict) and `, *it` (`, **d`) up to `close`. `n` elements are on the
+    /// stack; `built`: the collection is below them already (made at the
+    /// first `*`, which adds to it).
+    fn parse_elements(
+        &mut self,
+        code: &mut Code<'a>,
+        kind: Display,
+        close: Token<'a>,
+        mut n: u8,
+        mut built: bool,
+    ) -> Result<(), Error> {
+        while self.current == Token::Comma {
+            self.advance()?;
+            if self.current == close {
+                break;
+            }
+            let star = if kind == Display::Dict {
+                Token::DoubleStar
+            } else {
+                Token::Star
+            };
+            if self.current == star {
+                // The elements so far go into the collection, then the spread
+                code.push(if built {
+                    kind.grow(n)?
+                } else {
+                    kind.collection(n)
+                })?;
+                built = true;
+                n = 0;
+                self.parse_spread(code)?;
+                continue;
+            }
+            self.nested(|p| p.parse_test(code))?;
+            if kind == Display::Dict {
+                self.expect(Token::Colon)?;
+                self.nested(|p| p.parse_test(code))?;
+            }
+            n = n.checked_add(1).ok_or(Error::TooManyArguments)?;
+        }
         self.expect(close)?;
-        code.push(build(n))
+        if !built {
+            return code.push(kind.build(n));
+        }
+        if n > 0 {
+            code.push(kind.grow(n)?)?;
+        }
+        if kind == Display::Tuple {
+            code.push(Item::Freeze)?;
+        }
+        Ok(())
+    }
+
+    /// `*it` (`**d`) in a display, at the star: the iterable, then `Spread`.
+    fn parse_spread(&mut self, code: &mut Code<'a>) -> Result<(), Error> {
+        self.advance()?;
+        self.nested(|p| p.parse_or(code))?;
+        code.push(Item::Spread)
     }
 
     /// or := and ('or' and)*

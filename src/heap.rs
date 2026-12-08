@@ -56,6 +56,9 @@ pub enum Kind {
     /// A set: its elements in insertion order, one slot each, found like a
     /// dict's keys (and with the same hash index when it's big).
     Set,
+    /// A `frozenset`: laid out as a set; it can't change, and it can be a
+    /// dict key or a set's element.
+    FrozenSet,
     /// `range(start, stop, step)`: three i64.
     Range,
     /// The key of `x[a:b] = v` and `del x[a:b]`: a flag byte (bit 0: a
@@ -101,6 +104,7 @@ impl Kind {
                 | Kind::Tuple
                 | Kind::Dict
                 | Kind::Set
+                | Kind::FrozenSet
                 | Kind::Exception
                 | Kind::File
                 | Kind::BoundMethod

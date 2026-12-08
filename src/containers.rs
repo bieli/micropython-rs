@@ -329,9 +329,14 @@ pub(crate) fn render(
                 sink("set()");
                 return;
             }
+            if kind == Kind::FrozenSet && count(view, r) == 0 {
+                sink("frozenset()");
+                return;
+            }
             let (open, close) = match kind {
                 Kind::List => ("[", "]"),
                 Kind::Tuple => ("(", ")"),
+                Kind::FrozenSet => ("frozenset({", "})"),
                 _ => ("{", "}"),
             };
             sink(open);
@@ -369,6 +374,11 @@ pub(crate) fn render(
     }
 }
 
+/// A set or a frozenset: the same layout, the same lookups.
+fn is_set_kind(kind: Kind) -> bool {
+    matches!(kind, Kind::Set | Kind::FrozenSet)
+}
+
 impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     pub(super) fn obj_kind(&self, v: Value<'a>) -> Option<Kind> {
         match v {
@@ -392,9 +402,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
     }
 
+    /// `v` as a set or frozenset handle, if it is one.
     fn set_ref(&self, v: Value<'a>) -> Option<ObjRef> {
         match v {
-            Value::Obj(r) if self.heap.kind(r) == Kind::Set => Some(r),
+            Value::Obj(r) if is_set_kind(self.heap.kind(r)) => Some(r),
             _ => None,
         }
     }
@@ -402,7 +413,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// Slots per entry where keys are looked up: a dict's pairs, a set's
     /// elements.
     fn stride(&self, r: ObjRef) -> usize {
-        if self.heap.kind(r) == Kind::Set {
+        if is_set_kind(self.heap.kind(r)) {
             1
         } else {
             2
@@ -578,6 +589,53 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         self.push(val)
     }
 
+    /// `Spread` (`grow` `None`): the iterable on top goes into the list,
+    /// set or dict below it (a dict's `**`: the mapping's pairs). `Grow(n)`:
+    /// the top `n` values (`n / 2` key/value pairs for a dict) do. The
+    /// collection stays.
+    pub(super) fn spread(&mut self, grow: Option<usize>) -> Result<(), Error> {
+        let from = self.sp - grow.unwrap_or(1);
+        let Value::Obj(r) = self.stack[from - 1] else {
+            return Err(Error::TypeError);
+        };
+        let kind = self.heap.kind(r);
+        match grow {
+            None => {
+                let it = self.stack[from];
+                match kind {
+                    Kind::Dict => {
+                        // (`**x` takes a dict only)
+                        if self.dict(it).is_none() {
+                            return Err(Error::TypeError);
+                        }
+                        self.dict_method(r, "update", &[it])?;
+                    }
+                    Kind::Set => self.set_extend(r, it)?,
+                    _ => {
+                        let it = self.iterable(it)?;
+                        self.push(it)?;
+                        self.extend_list(r, it)?;
+                    }
+                }
+            }
+            Some(n) => {
+                let n = if kind == Kind::Dict { n / 2 } else { n };
+                for k in 0..n {
+                    match kind {
+                        Kind::Dict => {
+                            let (key, v) = (self.stack[from + 2 * k], self.stack[from + 2 * k + 1]);
+                            self.dict_set(r, key, v)?;
+                        }
+                        Kind::Set => self.set_add(r, self.stack[from + k])?,
+                        _ => self.list_append(r, self.stack[from + k])?,
+                    }
+                }
+            }
+        }
+        self.sp = from;
+        Ok(())
+    }
+
     // ---- dicts -------------------------------------------------------
     //
     // A dict is its pairs in insertion order. A dict of `INDEX_FROM` entries
@@ -605,6 +663,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 let r = self.seq(key).ok_or(Error::TypeError)?;
                 (0..self.count(r)).try_for_each(|i| self.check_hashable(self.slot(r, i)))
             }
+            // (a frozenset: its elements are hashable already)
             _ => Ok(()),
         }
     }
@@ -685,6 +744,12 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Value::Obj(r) if self.heap.kind(r) == Kind::Tuple && depth < MAX_RENDER_DEPTH => {
                 (0..self.count(r)).fold(0x7475_706C, |h, i| {
                     mix((h as u64) << 32 | self.key_hash(self.slot(r, i), depth + 1) as u64)
+                })
+            }
+            // A frozenset: its elements' hashes, whatever their order
+            Value::Obj(r) if self.heap.kind(r) == Kind::FrozenSet && depth < MAX_RENDER_DEPTH => {
+                (0..self.count(r)).fold(0x6672_6F7A, |h: u32, i| {
+                    h.wrapping_add(mix(self.key_hash(self.slot(r, i), depth + 1) as u64))
                 })
             }
             Value::Obj(r) => self.heap.kind(r) as u32,
@@ -889,9 +954,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             && (0..self.count(x)).all(|i| self.set_has(y, self.slot(x, i)))
     }
 
-    /// A new set: `x | y`, `x & y`, `x - y` or `x ^ y` (both rooted).
+    /// A new set: `x | y`, `x & y`, `x - y` or `x ^ y` (both rooted); a
+    /// frozenset when `x` is one (as in Python, the left operand's type).
     fn set_combine(&mut self, op: BinOp, x: ObjRef, y: ObjRef) -> Result<Value<'a>, Error> {
-        let dst = self.new_container(Kind::Set, 0)?;
+        let dst = self.new_container(self.heap.kind(x), 0)?;
         let base = self.sp;
         self.push(Value::Obj(dst))?;
         let result = (|| {
@@ -971,13 +1037,15 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     return true;
                 }
                 let (kx, ky) = (self.heap.kind(x), self.heap.kind(y));
-                if kx != ky || depth >= MAX_RENDER_DEPTH {
+                // (`{1} == frozenset({1})`)
+                let sets = is_set_kind(kx) && is_set_kind(ky);
+                if kx != ky && !sets || depth >= MAX_RENDER_DEPTH {
                     return false;
                 }
                 let view = self.heap.view();
                 match kx {
                     Kind::Range => range_parts(&view, x) == range_parts(&view, y),
-                    Kind::Set => self.count(x) == self.count(y) && self.set_subset(x, y),
+                    _ if sets => self.count(x) == self.count(y) && self.set_subset(x, y),
                     Kind::Dict => {
                         let n = self.count(x);
                         n == self.count(y)
@@ -1063,7 +1131,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Kind::List | Kind::Tuple => {
                 Ok((0..self.count(r)).any(|i| self.equal(self.slot(r, i), x)))
             }
-            Kind::Dict | Kind::Set => self.dict_find(r, x).map(|i| i.is_some()),
+            Kind::Dict | Kind::Set | Kind::FrozenSet => self.dict_find(r, x).map(|i| i.is_some()),
             // (its items are ints: `b'ab' in mv` is False, as in CPython)
             Kind::MemoryView => Ok(x
                 .as_int()
@@ -1125,7 +1193,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Ok(self.slot(r, 2 * i + 1))
             }
             // 'set' object is not subscriptable
-            Kind::Set => Err(Error::TypeError),
+            Kind::Set | Kind::FrozenSet => Err(Error::TypeError),
             Kind::Range => {
                 let parts = range_parts(&self.heap.view(), r);
                 let i = index.as_int().ok_or(Error::TypeError)?;
@@ -1409,7 +1477,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                         (i < range_len(parts)).then(|| Value::Int(parts.0 + i as i64 * parts.2))
                     }
                     Kind::Dict => (i < self.count(r)).then(|| self.slot(r, 2 * i)),
-                    Kind::List | Kind::Tuple | Kind::Set => {
+                    Kind::List | Kind::Tuple | Kind::Set | Kind::FrozenSet => {
                         (i < self.count(r)).then(|| self.slot(r, i))
                     }
                     Kind::File => return self.file_next_line(r),
@@ -1527,6 +1595,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Kind::List | Kind::Tuple => self.seq_method(r, kind, name, args),
             Kind::Dict => self.dict_method(r, name, args),
             Kind::Set => self.set_method(r, name, args),
+            // (a frozenset: the methods that don't change it)
+            Kind::FrozenSet
+                if !name.ends_with("update")
+                    && !matches!(name, "add" | "remove" | "discard" | "pop" | "clear") =>
+            {
+                self.set_method(r, name, args)
+            }
             _ => Err(Error::AttributeError),
         })
     }
@@ -1937,15 +2012,27 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             },
             ("dict", []) => self.new_container(Kind::Dict, 0).map(Value::Obj),
             ("set", []) => self.new_container(Kind::Set, 0).map(Value::Obj),
-            ("set", [it]) => {
+            ("frozenset", []) => self.new_container(Kind::FrozenSet, 0).map(Value::Obj),
+            // (a frozenset given is the result itself, as in CPython)
+            ("frozenset", [it]) if self.obj_kind(*it) == Some(Kind::FrozenSet) => Ok(*it),
+            ("set" | "frozenset", [it]) => {
+                let kind = if name == "set" {
+                    Kind::Set
+                } else {
+                    Kind::FrozenSet
+                };
                 let base = self.sp;
                 let r = self.set_of(*it).and_then(|r| {
                     // A set given is copied
-                    if Value::Obj(r) == *it {
-                        self.set_combine(BinOp::BitOr, r, r)
+                    let r = if Value::Obj(r) == *it {
+                        self.set_combine(BinOp::BitOr, r, r)?
                     } else {
-                        Ok(Value::Obj(r))
+                        Value::Obj(r)
+                    };
+                    if let Value::Obj(r) = r {
+                        self.heap.set_kind(r, kind);
                     }
+                    Ok(r)
                 });
                 self.sp = base;
                 r

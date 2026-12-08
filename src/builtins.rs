@@ -28,6 +28,7 @@ const NAMES: &[&str] = &[
     "range",
     "float",
     "set",
+    "frozenset",
     "bytearray",
     "memoryview",
     "NoneType",
@@ -78,9 +79,9 @@ const NAMES: &[&str] = &[
     // (a value, not a function: what an operator method returns to pass)
     "NotImplemented",
 ];
-const FIRST_FUNCTION: u8 = 18;
+const FIRST_FUNCTION: u8 = 19;
 /// Types that can't be called (`NoneType()`, `function()`, `module()`).
-const FIRST_UNCALLABLE_TYPE: u8 = 12;
+const FIRST_UNCALLABLE_TYPE: u8 = 13;
 
 /// `import builtins`: its attributes are the built-in functions, types and
 /// exception classes (see `Interpreter::builtins_attr`).
@@ -184,6 +185,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Kind::Tuple => "tuple",
                 Kind::Dict => "dict",
                 Kind::Set => "set",
+                Kind::FrozenSet => "frozenset",
                 Kind::MemoryView => "memoryview",
                 #[cfg(feature = "stdlib")]
                 Kind::Struct => return super::packing::struct_type(),
@@ -378,6 +380,16 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     "intersection_update",
                     "difference_update",
                     "symmetric_difference_update",
+                    "issubset",
+                    "issuperset",
+                    "isdisjoint",
+                ],
+                Some(Kind::FrozenSet) => &[
+                    "copy",
+                    "union",
+                    "intersection",
+                    "difference",
+                    "symmetric_difference",
                     "issubset",
                     "issuperset",
                     "isdisjoint",

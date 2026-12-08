@@ -128,8 +128,8 @@ flags |= 1 << 3                   # bitwise & | ^ ~ << >> and augmented assignme
 
 | Area | Supported |
 |------|-----------|
-| Values | `int` (64-bit), `float` (64-bit), `str`, `bytes`, `bool` (`True`/`False`), `None`, `list`, `tuple`, `dict`, `set`, `range` |
-| Containers | `[1, 2]`, `(1, 2)`, `{'k': v}`, `x[i]`, `x[a:b]`, `x[k] = v`, `del x[k]`, `lst[a:b] = items`, `del lst[a:b]`, `+`, `*`, `in`, `==`/`<`, comprehensions `[f(x) for x in it if c]` / `{k: v for ...}` (several `for` and `if` clauses), list methods `append extend insert pop remove index count clear reverse sort copy`, dict methods `get pop setdefault update keys values items clear copy`. Sets: `{1, 2}`, `set()`, `set(iterable)`, `{x for x in it}`, `in`, `len`, iteration, `\| & - ^` and `\|= &= -= ^=` (in place), subsets with `<= < >= >`, methods `add remove discard pop clear copy update union intersection difference symmetric_difference` (and their `_update` forms), `issubset issuperset isdisjoint`; elements must be hashable, as dict keys (no lists, dicts or sets). No `frozenset` |
+| Values | `int` (64-bit), `float` (64-bit), `str`, `bytes`, `bool` (`True`/`False`), `None`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range` |
+| Containers | `[1, 2]`, `(1, 2)`, `{'k': v}`, `x[i]`, `x[a:b]`, `x[k] = v`, `del x[k]`, `lst[a:b] = items`, `del lst[a:b]`, `+`, `*`, `in`, `==`/`<`, comprehensions `[f(x) for x in it if c]` / `{k: v for ...}` (several `for` and `if` clauses), list methods `append extend insert pop remove index count clear reverse sort copy`, dict methods `get pop setdefault update keys values items clear copy`. Sets: `{1, 2}`, `set()`, `set(iterable)`, `{x for x in it}`, `in`, `len`, iteration, `\| & - ^` and `\|= &= -= ^=` (in place), subsets with `<= < >= >`, methods `add remove discard pop clear copy update union intersection difference symmetric_difference` (and their `_update` forms), `issubset issuperset isdisjoint`; elements must be hashable, as dict keys (no lists, dicts or sets). `frozenset(iterable)`: a set that can't change, so it can be a dict key or a set's element; the methods that don't change a set; `\| & - ^` give the left operand's type (`frozenset({1}) \| {2}` is a frozenset), and `{1} == frozenset({1})`. Unpacking in displays: `[*a, *b, x]`, `(*a, x)`, `{*a, *b}`, `{**d, 'k': v}` |
 | Strings | Escapes (`'\n'`, `'\x41'`, `'\u263a'`), `+`, `*`, `len()`, `s[i]`, `s[a:b]`, `in` / `not in`, `str()`, `repr()`, `int(s, base)`, `ord()`, `chr()`, `s.encode()`, and methods `upper lower strip lstrip rstrip startswith endswith find count replace split join isdigit isalpha isalnum isspace isupper islower` |
 | Bytes | `b'...'` literals with escapes, `bytes()`, `bytes(n)`, `bytes(s, 'utf-8')`, `bytes([1, 2])` (any iterable of 0–255), `+`, `*`, `len()`, `b[i]` (an `int`), `b[a:b]`, `in`, `==`/`<`, `hex()`, `decode()`, `startswith endswith find`; `bytearray` (changes in place) and `memoryview` (a part of one, without a copy): [Bytes](#bytes) |
 | Modules | built in: `binascii` (`hexlify`, `unhexlify`), `struct` (`pack`, `unpack`, `pack_into`, `unpack_from`, `iter_unpack`, `calcsize`, `Struct`), `framebuf` (`FrameBuffer`: drawing for displays), `os` (files), `sys` (`path`, `version`, `platform`, `stdin`, `exit()`, ...), `builtins`; plus the native modules of the firmware (e.g. `display`) |
@@ -145,8 +145,8 @@ flags |= 1 << 3                   # bitwise & | ^ ~ << >> and augmented assignme
 | Scope | `global a, b` in a function, to assign globals (also creates them) |
 | Modules | `import m`, `import m as x, n`, `from m import f, C as K`; `m.f(...)`, `m.CONST`, for native modules written in Rust and for your own `m.py` files ([Your own modules](#your-own-modules-py-files)) |
 
-Not supported yet: complex numbers, `frozenset`, generators (`yield`), `nonlocal`, multiple inheritance, packages
-(`import a.b`).
+Not supported yet: complex numbers, generators (`yield`), `nonlocal`, starred assignment (`a, *rest = x`),
+multiple inheritance, packages (`import a.b`).
 See [ROADMAP.md](ROADMAP.md) for what's planned.
 
 ### Arithmetic operators

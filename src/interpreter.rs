@@ -2633,6 +2633,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Item::BuildTuple(n) => self.build(Kind::Tuple, n as usize)?,
                 Item::BuildDict(n) => self.build(Kind::Dict, n as usize)?,
                 Item::BuildSet(n) => self.build(Kind::Set, n as usize)?,
+                Item::Spread => self.spread(None)?,
+                Item::Grow(n) => self.spread(Some(n as usize))?,
+                Item::Freeze => {
+                    if let Value::Obj(r) = self.stack[self.sp - 1] {
+                        self.heap.set_kind(r, Kind::Tuple);
+                    }
+                }
                 Item::IfElse { a, cond, b } => {
                     let (a, cond, b) = (a as usize, cond as usize, b as usize);
                     let parts = &items[i..i + a + cond + b];
@@ -5815,6 +5822,7 @@ print(outer(), count)
             case!("readme_examples", medium),
             case!("sets"),
             case!("structs", cfg!(feature = "stdlib")),
+            case!("unpacking"),
         ] {
             if !enabled {
                 continue;
