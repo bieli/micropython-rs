@@ -1,0 +1,23 @@
+11 104 100 True True
+True True True True True False
+b'hello world' b'hello world' 68656c6c6f20776f726c64 [104, 101, 108, 108, 111] [119, 111, 114, 108, 100] 205
+True False [101, 108, 108] bytearray(b'he')
+5 b'world' 119 100
+bytearray(b'hello World')
+bytearray(b'HELLO World') b'World'
+bytearray(b'HELLO WORld')
+bytearray(b'HELLO there')
+bytearray(b'HELLO ther!') b'er!'
+b'LO' 0 b'' b'HE' 11
+bytearray(b'HELxy ther!')
+104 b'h'
+b'abc' 98 b'bc'
+TypeError read-only
+ValueError size
+ValueError 256
+IndexError get
+IndexError set
+TypeError str
+TypeError list
+unhashable
+bytearray(b'abcdefgh') 8

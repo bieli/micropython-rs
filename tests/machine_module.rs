@@ -420,6 +420,22 @@ fn into_methods_fill_a_bytearray() {
     );
 }
 
+/// The same methods with a part of a buffer: a memoryview's slice.
+#[test]
+fn into_methods_fill_a_memoryview() {
+    let (out, log) = run(
+        "from machine import I2C, UART\n\
+         buf = bytearray(6)\nmv = memoryview(buf)\n\
+         i2c = I2C(0)\ni2c.readfrom_into(0x3c, mv[1:3])\n\
+         u = UART(2)\nprint(u.readinto(mv[3:], 10), buf)\n\
+         i2c.writeto(0x3c, mv[:2])\n",
+        b"abcdefg",
+    );
+    assert_eq!(out, "3 bytearray(b'\\x00\\xa0\\xa1abc')\n");
+    assert!(log.contains("i2c_read(60,2)\n"), "{}", log);
+    assert!(log.contains("b[0, 160]"), "{}", log);
+}
+
 #[test]
 fn uart_spi_wdt_and_module_functions() {
     let (out, log) = run(

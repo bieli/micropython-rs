@@ -61,6 +61,9 @@ pub enum Kind {
     /// The key of `x[a:b] = v` and `del x[a:b]`: a flag byte (bit 0: a
     /// start, bit 1: an end) and the two bounds as i64.
     Slice,
+    /// A `memoryview`: laid out like a tuple `(bytes or bytearray, start,
+    /// stop)` (see `interpreter/views.rs`).
+    MemoryView,
     /// An exception instance: laid out like a tuple of its class number
     /// followed by its arguments.
     Exception,
@@ -102,6 +105,7 @@ impl Kind {
                 | Kind::Super
                 | Kind::Closure
                 | Kind::PyModule
+                | Kind::MemoryView
         )
     }
 }

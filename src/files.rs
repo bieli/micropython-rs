@@ -584,17 +584,12 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             // `f.readinto(buf)`, `f.readinto(buf, n)`: into a bytearray, as
             // much as fits; the number of bytes read (0 at the end)
             ("readinto", [buf] | [buf, _]) => {
-                let Value::HBytes(b) = *buf else {
-                    return Err(Error::TypeError);
-                };
-                if self.heap.kind(b) != Kind::ByteArray {
-                    return Err(Error::TypeError);
-                }
+                // (a bytearray, or a memoryview on one: its part)
+                let (b, start, room) = self.writable(*buf).ok_or(Error::TypeError)?;
                 let mode = self.open_mode(r)?;
                 if mode & READ == 0 {
                     return Err(self.os_error(FsError::NotOpen));
                 }
-                let room = self.heap.bytes(b).len();
                 let n = limit(args.get(1))?.map_or(room, |n| n.min(room));
                 let name = self.file_name(r)?;
                 let pos = self.file_int(r, F_POS) as u32;
@@ -603,7 +598,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 };
                 let got = files
                     .borrow_mut()
-                    .read_at(name.as_str(), pos, &mut self.heap.bytes_mut(b)[..n])
+                    .read_at(
+                        name.as_str(),
+                        pos,
+                        &mut self.heap.bytes_mut(b)[start..start + n],
+                    )
                     .map_err(|e| self.os_error(e))?;
                 self.set_file_int(r, F_POS, pos as i64 + got as i64);
                 Ok(Value::Int(got as i64))

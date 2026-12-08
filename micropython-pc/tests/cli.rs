@@ -655,6 +655,8 @@ c.send(b'abcdef')
 buf = bytearray(4)
 print(conn.readinto(buf), buf)
 print(conn.readinto(buf, 2), buf)
+c.send(memoryview(b'..xy')[2:])
+print(conn.readinto(memoryview(buf)[2:]), buf)
 conn.settimeout(0.2)
 try:
     conn.recv(10)
@@ -696,6 +698,7 @@ except OSError as e:
          {'ok': True}\n\
          4 bytearray(b'abcd')\n\
          2 bytearray(b'efcd')\n\
+         2 bytearray(b'efxy')\n\
          timeout 110 [Errno 110] ETIMEDOUT: recv: timed out\n\
          nonblocking 11\n\
          closed b''\n\

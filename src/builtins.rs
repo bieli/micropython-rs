@@ -29,6 +29,7 @@ const NAMES: &[&str] = &[
     "float",
     "set",
     "bytearray",
+    "memoryview",
     "NoneType",
     "function",
     "builtin_function_or_method",
@@ -73,9 +74,9 @@ const NAMES: &[&str] = &[
     "pow",
     "_irq_handler",
 ];
-const FIRST_FUNCTION: u8 = 17;
+const FIRST_FUNCTION: u8 = 18;
 /// Types that can't be called (`NoneType()`, `function()`, `module()`).
-const FIRST_UNCALLABLE_TYPE: u8 = 11;
+const FIRST_UNCALLABLE_TYPE: u8 = 12;
 
 /// `import builtins`: its attributes are the built-in functions, types and
 /// exception classes (see `Interpreter::builtins_attr`).
@@ -179,6 +180,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Kind::Tuple => "tuple",
                 Kind::Dict => "dict",
                 Kind::Set => "set",
+                Kind::MemoryView => "memoryview",
                 Kind::File => "TextIOWrapper",
                 Kind::BoundMethod => "builtin_function_or_method",
                 Kind::Class => "type",
@@ -331,6 +333,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             _ => match self.obj_kind(obj) {
                 Some(Kind::List) => LIST,
                 Some(Kind::Tuple) => &["index", "count"],
+                Some(Kind::MemoryView) => &["hex", "tobytes", "tolist", "release"],
                 Some(Kind::Dict) => DICT,
                 Some(Kind::Set) => &[
                     "add",

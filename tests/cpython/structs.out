@@ -1,0 +1,50 @@
+15 14 4 0
+8 4 5 16 4
+7 10 2
+b'\x02\x01' b'\x01\x02' b'\xab\xcd'
+b'\xff\xff\xfe\xff\xff\xff\xfd\xff\xff\xff\xff\xff\xff\xff'
+b'\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f' b'\xff\xff\xff\xff\xff\xff\xff\xfe'
+b'\x01\x00\x00\x00\x02\x00\x00\x00' b'\x01\x02\x00\x00\x00' b'\x01\x00\x00\x00\x02'
+b'\x01\x02\x03' b'\x00\x00\x07' b'\x01' b'\x00\x00'
+b'ab\x00\x00' b'ab' b'' b'xyz'
+b'A' b'\x01\x00' b'\x00\x00\x00\x00'
+b'\x01\x00' b'\x00\x00\xc0?\x00\x00\x00\x00\x00\x00\x02\xc0' b'@\x00\x00\x00' b'\x00\x00\x00\x00\x00\x00\xe0?'
+True
+(258,) (513,) (65535,)
+(-1, 255, -2, 65535, -3, 4294967295)
+(-1,) (9223372036854775807,)
+(97, 98, 99) (9,) (False, True)
+(b'abcd',) (b'x', b'y') (b'',)
+(1.5, -2.25) (2.0,)
+(1, 2)
+(1, 2)
+(256,) (770,) (1284,)
+(4, 5) (b'',)
+None bytearray(b'\x00\xff\xff4\x12\x00\x00\x00')
+bytearray(b'\x00\xff\xff4\x12\x00\xab\xcd')
+bytearray(b'\x00\x00\x00\x00\x12\x00\xab\xcd')
+16 -16 1024 [0.015625, -0.015625, 1.0]
+1 512 123456 b'payload'
+<B error
+<b error
+<h error
+<I error
+<Q error
+<B error
+<B error
+<z error
+<3 error
+h< error
+<h error
+<h error
+<3s error
+<c error
+<c error
+<h error
+<h error
+<h error
+1 error
+-3 error
+3 error
+pack_into: too small
+pack_into: bytes

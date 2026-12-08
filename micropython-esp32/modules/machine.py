@@ -282,7 +282,7 @@ class UART:
         return data if data else None
 
     def readinto(self, buf, nbytes=None):
-        data = self.read(len(buf) if nbytes is None else nbytes)
+        data = self.read(len(buf) if nbytes is None else min(nbytes, len(buf)))
         if not data:
             return None
         buf[:len(data)] = data

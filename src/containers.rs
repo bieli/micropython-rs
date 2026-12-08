@@ -220,6 +220,9 @@ pub(crate) fn render(
         Value::HBytes(r) => super::bytes::write_bytes_repr(view.bytes(r), sink),
         Value::Obj(r) => {
             let kind = view.kind(r);
+            if kind == Kind::MemoryView {
+                return sink("<memory>");
+            }
             if kind == Kind::Exception {
                 // `ValueError('bad')` (repr) or `bad` (str)
                 let (class, user) = match slot(view, r, 0) {
@@ -408,7 +411,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         slot(&self.heap.view(), r, i)
     }
 
-    fn set_count(&mut self, r: ObjRef, n: usize) {
+    pub(super) fn set_count(&mut self, r: ObjRef, n: usize) {
         self.heap.bytes_mut(r)[..HEADER].copy_from_slice(&(n as u32).to_le_bytes());
     }
 
@@ -589,7 +592,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             return Err(Error::TypeError);
         }
         match self.obj_kind(key) {
-            Some(Kind::List | Kind::Dict | Kind::Set | Kind::Slice) => Err(Error::TypeError),
+            Some(Kind::List | Kind::Dict | Kind::Set | Kind::Slice | Kind::MemoryView) => {
+                Err(Error::TypeError)
+            }
             Some(Kind::Tuple) => {
                 let r = self.seq(key).ok_or(Error::TypeError)?;
                 (0..self.count(r)).try_for_each(|i| self.check_hashable(self.slot(r, i)))
@@ -1053,6 +1058,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Ok((0..self.count(r)).any(|i| self.equal(self.slot(r, i), x)))
             }
             Kind::Dict | Kind::Set => self.dict_find(r, x).map(|i| i.is_some()),
+            // (its items are ints: `b'ab' in mv` is False, as in CPython)
+            Kind::MemoryView => Ok(x
+                .as_int()
+                .and_then(|n| u8::try_from(n).ok())
+                .is_some_and(|b| self.bytes_of(container).is_some_and(|d| d.contains(&b)))),
             Kind::Range => {
                 let (start, _, step) = range_parts(&self.heap.view(), r);
                 let len = range_len(range_parts(&self.heap.view(), r));
@@ -1089,6 +1099,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         };
         Some(match self.heap.kind(r) {
             Kind::Range => range_len(range_parts(&self.heap.view(), r)),
+            Kind::MemoryView => self.bytes_of(v).map_or(0, <[u8]>::len),
             // An instance has no length of its own (its class's __len__, if any)
             Kind::Instance => return None,
             _ => self.count(r),
@@ -1102,6 +1113,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         index: Value<'a>,
     ) -> Result<Value<'a>, Error> {
         match self.heap.kind(r) {
+            Kind::MemoryView => self.memoryview_index(r, index),
             Kind::Dict => {
                 let i = self.dict_find(r, index)?.ok_or(Error::KeyError)?;
                 Ok(self.slot(r, 2 * i + 1))
@@ -1130,6 +1142,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         end: Option<i64>,
     ) -> Result<Value<'a>, Error> {
         let kind = self.heap.kind(r);
+        if kind == Kind::MemoryView {
+            return self.memoryview_slice(r, start, end);
+        }
         if !matches!(kind, Kind::List | Kind::Tuple) {
             return Err(Error::TypeError);
         }
@@ -1170,6 +1185,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 let (a, b) = self.slice_range(key, self.count(r));
                 self.list_splice(r, a, b, v)
             }
+            Kind::MemoryView => self.memoryview_set(r, key, v),
             Kind::List => {
                 let i = key.as_int().ok_or(Error::TypeError)?;
                 let i = norm_index(i, self.count(r)).ok_or(Error::IndexError)?;
@@ -1387,6 +1403,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                         (i < self.count(r)).then(|| self.slot(r, i))
                     }
                     Kind::File => return self.file_next_line(r),
+                    Kind::MemoryView => self
+                        .bytes_of(it)
+                        .and_then(|d| d.get(i))
+                        .map(|&b| Value::Int(b as i64)),
                     _ => return Err(Error::TypeError),
                 };
                 *state += 1;

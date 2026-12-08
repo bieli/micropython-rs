@@ -80,7 +80,7 @@ release. On top of the boards' interpreter a script gets:
 | `display`, `buttons` | The TTGO T-Display's modules, the same calls and constants: its 240x135 screen in a window, scaled up (whole pixels when it fits), drawn with the board's embedded-graphics fonts and shapes; its LEFT and RIGHT buttons under it, clicked or pressed as keys (A or Left, D or Right), held for `LONG_MS` for a long press, both at once as on the board. The window opens at the first call; closing it ends `mpy-cli`; a script that ends leaves its picture up until then (the title says *finished*; the exit status is the script's). Without a display (SSH, CI) the script goes on unseen and `buttons.wait()` waits for Ctrl-C |
 | analog inputs | The TTGO's, simulated: `adc_read(pin)`, `adc_mv(pin, [samples])`, `adc_vref()`, `battery_mv([samples])` and `machine.ADC` (`read()`, `read_u16()`, `read_uv()`) on GPIO36, GPIO39 and GPIO34 (the battery through the board's divider, halved), through the ESP32's 12-bit ADC as the firmware converts it (raw 0 below 142 mV, 4095 from 3.44 V). Reading one opens the window with a control for each input read: a level, a steady, sine, triangle, square or random wave (swing, period), noise; the battery's presets (USB only, low, full, charging). Defaults: a 4 s sine around 1.65 V on GPIO36, 1.2 V on GPIO39, a 3.95 V battery. `ADC(Pin(36))` stays simulated: a `Pin` without a mode takes no GPIO line |
 | `machine`: `Pin`, `I2C`, `SPI`, `UART` | The PC's own hardware, with the boards' classes, so a Raspberry Pi (or a PC with a USB adapter) runs their scripts. **Linux:** `Pin(17)` is the first GPIO chip's line 17 (a Pi's GPIO17), `Pin('GPIO17')` a line by its name (on any chip: a Pi 5's header too), `Pin('gpiochip4:17')` either spelled out, through the kernel's GPIO character devices (Linux 5.10 and later): `IN`, `OUT`, `OPEN_DRAIN`, `PULL_UP`/`PULL_DOWN`, `value()`, `on()`, `off()`, `toggle()`, `irq()` on edges (callbacks between statements and during sleeps, which an edge wakes). `I2C(1)` is `/dev/i2c-1`: `scan()`, `readfrom`, `writeto`, `readfrom_mem`, `writeto_mem` (a repeated start), `readfrom_into`, `readfrom_mem_into`, or SMBus transfers on an adapter that only speaks SMBus (a PC's own: a register and up to 32 bytes at a time; `scan()` probes as `i2cdetect` does); a device that doesn't answer is `OSError` 19 (`ENODEV`), as on the boards. `SPI(0)` is `/dev/spidev0.0` (`SPI('0.1')`: chip select 1): `read`, `write`, `readinto`, `write_readinto` (and `write_read`, which returns the bytes), modes 0-3. The kernel's drivers own the pins and clocks: `scl=`, `sda=`, `freq=`, `sck=`... are accepted and left; `SoftI2C`/`SoftSPI` are `ValueError`. **Linux and macOS:** `UART('/dev/ttyUSB0', 115200, timeout=ms)`, a serial port by its name (`write`, `read`, `readinto`, `readline`, `any`; 8N1, no flow control). Errors are `OSError` with the errno and what it means (`[Errno 13] EACCES: /dev/i2c-1: permission denied (for the group 'i2c': sudo usermod -aG i2c $USER, ...)`); Windows has none of these yet (`ENODEV`) |
-| `socket`, `json` | `socket` (also `usocket`) over the PC's network, with the boards' API: TCP clients and servers, UDP (`sendto`, `recvfrom`, `SO_BROADCAST`), IPv4 and IPv6, `getaddrinfo()`; an address may name a host (`('example.com', 80)`), as in CPython. `settimeout(s)` (then `OSError` 110 `ETIMEDOUT`), `setblocking(False)` (`EAGAIN`, 11), `settimeout(None)` waits for ever; Ctrl-C stops every wait. Errors carry MicroPython's (Linux's) errno numbers on every OS (`ECONNREFUSED` is 111 on Windows too); a name not found is `OSError(-2)`, as on MicroPython's unix port. `readline()`, `read()`, `readinto(buf, [n])` (a `bytearray`), `makefile()`, `with`; no `ssl` yet. `json` (also `ujson`): the RP2040 port's, `dumps`/`loads`/`dump`/`load` without recursion |
+| `socket`, `json` | `socket` (also `usocket`) over the PC's network, with the boards' API: TCP clients and servers, UDP (`sendto`, `recvfrom`, `SO_BROADCAST`), IPv4 and IPv6, `getaddrinfo()`; an address may name a host (`('example.com', 80)`), as in CPython. `settimeout(s)` (then `OSError` 110 `ETIMEDOUT`), `setblocking(False)` (`EAGAIN`, 11), `settimeout(None)` waits for ever; Ctrl-C stops every wait. Errors carry MicroPython's (Linux's) errno numbers on every OS (`ECONNREFUSED` is 111 on Windows too); a name not found is `OSError(-2)`, as on MicroPython's unix port. `readline()`, `read()`, `readinto(buf, [n])` (a `bytearray` or a `memoryview`), `makefile()`, `with`; no `ssl` yet. `json` (also `ujson`): the RP2040 port's, `dumps`/`loads`/`dump`/`load` without recursion |
 | `network` | `WLAN(STA_IF)`: `active()` and `scan()` with the PC's Wi-Fi card, the boards' `(ssid, bssid, channel, RSSI, security, hidden)` tuples. Linux: NetworkManager (`nmcli`, a fresh scan, about 2 s); Windows: `netsh wlan` (the last scan Windows made; Windows 11 asks for the location permission); macOS: `system_profiler` (no BSSIDs; the names need the location permission). Signal percentages become dBm the way each system made them. No `connect()` or access point: the PC's own network connects it |
 
 So the TTGO's apps run on a PC unchanged, the Wi-Fi scanner on the laptop's Wi-Fi card for one, the voltmeter on
@@ -130,8 +130,8 @@ flags |= 1 << 3                   # bitwise & | ^ ~ << >> and augmented assignme
 | Values | `int` (64-bit), `float` (64-bit), `str`, `bytes`, `bool` (`True`/`False`), `None`, `list`, `tuple`, `dict`, `set`, `range` |
 | Containers | `[1, 2]`, `(1, 2)`, `{'k': v}`, `x[i]`, `x[a:b]`, `x[k] = v`, `del x[k]`, `lst[a:b] = items`, `del lst[a:b]`, `+`, `*`, `in`, `==`/`<`, comprehensions `[f(x) for x in it if c]` / `{k: v for ...}` (several `for` and `if` clauses), list methods `append extend insert pop remove index count clear reverse sort copy`, dict methods `get pop setdefault update keys values items clear copy`. Sets: `{1, 2}`, `set()`, `set(iterable)`, `{x for x in it}`, `in`, `len`, iteration, `\| & - ^` and `\|= &= -= ^=` (in place), subsets with `<= < >= >`, methods `add remove discard pop clear copy update union intersection difference symmetric_difference` (and their `_update` forms), `issubset issuperset isdisjoint`; elements must be hashable, as dict keys (no lists, dicts or sets). No `frozenset` |
 | Strings | Escapes (`'\n'`, `'\x41'`, `'\u263a'`), `+`, `*`, `len()`, `s[i]`, `s[a:b]`, `in` / `not in`, `str()`, `repr()`, `int(s, base)`, `ord()`, `chr()`, `s.encode()`, and methods `upper lower strip lstrip rstrip startswith endswith find count replace split join isdigit isalpha isalnum isspace isupper islower` |
-| Bytes | `b'...'` literals with escapes, `bytes()`, `bytes(n)`, `bytes(s, 'utf-8')`, `bytes([1, 2])` (any iterable of 0–255), `+`, `*`, `len()`, `b[i]` (an `int`), `b[a:b]`, `in`, `==`/`<`, `hex()`, `decode()`, `startswith endswith find` |
-| Modules | built in: `binascii` (`hexlify`, `unhexlify`), `os` (files), `sys` (`path`, `version`, `platform`, `exit()`, ...), `builtins`; plus the native modules of the firmware (e.g. `display`) |
+| Bytes | `b'...'` literals with escapes, `bytes()`, `bytes(n)`, `bytes(s, 'utf-8')`, `bytes([1, 2])` (any iterable of 0–255), `+`, `*`, `len()`, `b[i]` (an `int`), `b[a:b]`, `in`, `==`/`<`, `hex()`, `decode()`, `startswith endswith find`; `bytearray` (changes in place) and `memoryview` (a part of one, without a copy): [Bytes](#bytes) |
+| Modules | built in: `binascii` (`hexlify`, `unhexlify`), `struct` (`pack`, `unpack`, `pack_into`, `unpack_from`, `calcsize`), `os` (files), `sys` (`path`, `version`, `platform`, `exit()`, ...), `builtins`; plus the native modules of the firmware (e.g. `display`) |
 | Literals | `42`, `1_000`, `0x1F`, `0o17`, `0b1010`, `'single'`, `"double"`, `'''triple'''`, adjacent strings joined (`'ab' 'cd'`); lines join inside brackets and after `\` |
 | Operators | `+ - * / // % **`, `& \| ^ ~ << >>`, `== != < <= > >=` (chainable), `in`, `not in`, `is`, `is not`, `and or not`, `a if c else b` |
 | Assignment | `x = ...`, `a, b = b, a`, `(a, b) = ...`, `a = b = 0`, `x[k] = v`, `+= -= *= /= //= %= **= &= \|= ^= <<= >>=` (also `x[k] += v`), `del a, b`, `del x[k]` |
@@ -414,6 +414,43 @@ It works everywhere bytes do (`in`, comparisons, `decode`, `hex`, `find`, iterat
 functions); a slice, `+` and `*` of a bytearray give a new bytearray. It changes in place, so every name for it
 sees the change, and it can't be a dict key or a set element (`TypeError`). Its length is its object's: each
 `append` grows it by one byte (at the top of the heap, in place; elsewhere it moves there once).
+
+`memoryview(buf)` is a window on a bytearray (or bytes) without a copy: its slices are views of the same bytes, so a
+reader can fill a part of a buffer, and a view goes wherever bytes are read (`len`, `==`, `in`, iteration,
+`bytes()`, `f.write()`, `struct`, the boards' functions):
+
+```python
+buf = bytearray(8)
+mv = memoryview(buf)
+n = uart.readinto(mv[2:])           # into buf[2:], in place (uart: a machine.UART)
+mv[0:2] = b'ok'                     # a slice of a view takes exactly as many bytes (ValueError otherwise)
+i2c.writeto(0x3c, mv[:2 + n])       # no copy of the bytes for the call
+print(mv[0], len(mv[4:]), mv[:2].tobytes(), mv[:2].hex(), mv[:2].tolist())
+```
+
+A view on bytes is read-only (`TypeError`). Unlike CPython, a bytearray with views can still grow or shrink (a
+view then sees what is left of its range), `release()` does nothing, and views can't be dict keys. No `format`,
+`itemsize` or `cast` (a view is always of bytes).
+
+`struct` packs values into bytes and back, CPython's module (also `import ustruct`): sensor registers, packets,
+binary files.
+
+```python
+import struct
+x, y, z = struct.unpack('<3h', i2c.readfrom_mem(0x68, 0x3b, 6))   # 3 little-endian int16
+packet = struct.pack('>BHI', 1, 512, 123456)                       # big-endian (network order)
+struct.pack_into('<H', buf, 6, 0xABCD)                             # into a bytearray (or a view) at 6
+kind, length = struct.unpack_from('>BH', packet)                   # at an offset (0)
+print(struct.calcsize('>BHI'))                                     # 7
+```
+
+Formats as in CPython: `<` little-endian, `>` or `!` big-endian, `=` native order without alignment, `@` (the
+default) native with alignment; codes `x c b B ? h H i I l L q Q f d s` with repeat counts (`3h`; `4s` is 4
+bytes). Native is little-endian with a 32-bit board's sizes everywhere: `l` is 4 bytes (CPython's on a 64-bit PC
+is 8), so give `<` or `>` for data that travels. `f` and `d` need floats (not at the `minimal` level). CPython's
+`struct.error` is a `ValueError` here (a bad format, a value out of range, the wrong number of values, a buffer of
+the wrong size), or a `TypeError` (a value of the wrong type); a `Q` above 2\*\*63-1 can't be unpacked
+(`OverflowError`: ints are 64-bit). No `Struct` class or `iter_unpack`.
 
 ### Exceptions
 
@@ -757,7 +794,7 @@ one before:
 |-------|--------|---------------------------------------------|
 | `minimal` | ints, bools, `None`, strings, bytes, lists, tuples, dicts, comprehensions, `if`/`while`/`for`, `def` with defaults and keyword arguments, `lambda`, closures, decorators, exceptions, native modules and hardware functions, `builtins` | 16 / 48 / 6 |
 | `medium` | + floats and `math`, classes (`class`, `super()`, `@classmethod`, `__str__`, `__call__`, your own exceptions), string formatting (`%`, `str.format`, f-strings, `format()`, `hex()`/`bin()`/`oct()`) | 32 / 96 / 8 |
-| `full` | + files (`open()`, `os`), importing `.py` files and frozen modules, `sys`, `binascii`, `gc`: everything Thonny and mpremote need | 96 / 128 / 8 |
+| `full` | + files (`open()`, `os`), importing `.py` files and frozen modules, `sys`, `binascii`, `struct`, `gc`: everything Thonny and mpremote need | 96 / 128 / 8 |
 | `host` | `full` with a PC's limits ([`micropython-pc`](micropython-pc)): an `Interpreter` of about 0.5 MB, for a big native stack with `set_stack_floor` | functions from `with_func_slots` (255) / 8192 / 1000 |
 
 ```toml
@@ -1788,7 +1825,7 @@ and NTP clients (sockets 0-2); the other five are the scripts', TCP or UDP. The 
 `readline`, `makefile`), TCP servers (`bind`, `listen`, `accept`: the W5500 socket that takes a connection becomes it,
 and another free one listens on the same port for the next), UDP (`sendto`, `recvfrom`, or `connect` then `send`),
 `settimeout` / `setblocking` (`None` waits forever, Ctrl-C still stops it; 0 doesn't wait), `with`, `readinto(buf,
-[n])` into a `bytearray`. A sixth socket at once is an `OSError`; a soft reset closes them all.
+[n])` into a `bytearray` or a `memoryview`. A sixth socket at once is an `OSError`; a soft reset closes them all.
 
 **HTTPS** (TLS 1.3, `src/tls.rs`): [`embedded-tls`](https://crates.io/crates/embedded-tls) (no_std, no allocator) on
 a W5500 TCP socket; the RP2040 does the cryptography (ECDHE on P-256, AES-128-GCM, SHA-256) in about 0.7 s per
@@ -3221,7 +3258,7 @@ What it shows:
 * **The interpreter**: 11-13 thousand empty loop passes a second, about 1000x below native code; the chip matters
   less than the interpreter. `CPU_MHZ=240` (160 on the C3) runs everything 2-3x faster.
 
-The `*_into` methods fill a `bytearray`: `I2C.readfrom_into`, `I2C.readfrom_mem_into`, `UART.readinto(buf, [n])`
+The `*_into` methods fill a `bytearray` or a `memoryview` on one (a part of a buffer): `I2C.readfrom_into`, `I2C.readfrom_mem_into`, `UART.readinto(buf, [n])`
 (the bytes read, `None` if none came), `SPI.readinto(buf, [write])` and `SPI.write_readinto(write_buf, read_buf)`
 (the same length; it may be one buffer). `machine.deepsleep` is there on the ESP32s only (a board without it has no
 such name). Not there yet: level triggers, `Signal`. The module takes 58 of the firmware's 96 function slots (112 on the C3, 128 on the S3), and each

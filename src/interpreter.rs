@@ -44,8 +44,13 @@ mod format;
 #[cfg_attr(feature = "modules", path = "modules.rs")]
 #[cfg_attr(not(feature = "modules"), path = "off/modules.rs")]
 mod modules;
+#[cfg(feature = "stdlib")]
+#[path = "packing.rs"]
+mod packing;
 #[path = "strings.rs"]
 mod strings;
+#[path = "views.rs"]
+mod views;
 
 use core::cell::RefCell;
 use core::cmp::Ordering as CmpOrdering;
@@ -3077,6 +3082,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             Value::Str(_) | Value::HStr(_) => self.str_method(receiver, attr, args),
             Value::Bytes(_) | Value::HBytes(_) => self.bytes_method(receiver, attr, args),
+            Value::Obj(_) if self.is_memoryview(receiver) => {
+                self.memoryview_method(receiver, attr, args)
+            }
             Value::Obj(_) => match self.file_method(receiver, attr, args) {
                 Some(result) => result,
                 None if matches!(
@@ -3329,7 +3337,17 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     }
 
     fn find_module(&self, name: &str) -> Option<u8> {
-        (0..self.module_count() as u8).find(|&i| self.module(i).is_some_and(|m| m.name == name))
+        (0..self.module_count() as u8)
+            .find(|&i| self.module(i).is_some_and(|m| m.name == name))
+            .or_else(|| {
+                // `ustruct`, `ubinascii`, `uos`...: MicroPython's older names
+                // of the core modules
+                let short = name.strip_prefix('u')?;
+                CORE_MODULES
+                    .iter()
+                    .position(|m| m.name == short && m.name != "builtins")
+                    .map(|i| i as u8)
+            })
     }
 
     fn module_func(&self, module: u8, name: &str) -> Option<u8> {
@@ -3726,6 +3744,9 @@ fn bridge_args<'v>(
             Value::HStr(r) => Arg::Str(view.str(r)),
             Value::Bytes(b) => Arg::Bytes(b),
             Value::HBytes(r) => Arg::Bytes(view.bytes(r)),
+            Value::Obj(r) if view.kind(r) == Kind::MemoryView => {
+                Arg::Bytes(views::memoryview_bytes(view, r))
+            }
             Value::Float(f) => Arg::Float(crate::float_to_f64(f)),
             other => Arg::Int(other.as_int().ok_or(Error::TypeError)?),
         };
@@ -3744,6 +3765,8 @@ const CORE_MODULES: &[Module] = &[
     floats::MATH,
     #[cfg(feature = "files")]
     files::OS,
+    #[cfg(feature = "stdlib")]
+    packing::STRUCT,
     #[cfg(feature = "stdlib")]
     builtins::SYS_MODULE,
 ];
@@ -5035,6 +5058,7 @@ print(fact(6), fib(6))
             (cfg!(feature = "stdlib"), "gc"),
             (cfg!(feature = "float"), "math"),
             (cfg!(feature = "files"), "os"),
+            (cfg!(feature = "stdlib"), "struct"),
             (cfg!(feature = "stdlib"), "sys"),
         ];
         let present: std::vec::Vec<&str> = names
@@ -5649,9 +5673,11 @@ print(outer(), count)
             ),
             case!("formatting", medium),
             case!("functions"),
+            case!("memoryviews"),
             case!("modules", cfg!(all(feature = "files", feature = "modules"))),
             case!("readme_examples", medium),
             case!("sets"),
+            case!("structs", cfg!(feature = "stdlib")),
         ] {
             if !enabled {
                 continue;
@@ -6524,6 +6550,50 @@ print(outer(), count)
             let result = vm.eval(src);
             assert_eq!(result, Ok(()), "{kb} KB");
             assert_eq!(out, expected, "{kb} KB");
+        }
+    }
+
+    /// Views made in a loop on a 4 KB heap (`run_ok`): collections run
+    /// while views are alive, and keep their bytearray (only a view refers
+    /// to it).
+    #[test]
+    fn test_memoryview_small_heap() {
+        let mut out = MockOut::new();
+        let src = "def view():\n    return memoryview(bytearray(b'0123456789'))[2:]\n\
+v = view()\n\
+total = 0\n\
+for i in range(500):\n    w = view()[i % 5:]\n    w[0] = 65\n    junk = [i] * 20\n    total += len(w) + w[0]\n\
+print(total, bytes(v), bytes(w))\n";
+        assert_eq!(run_ok(src, &mut out), "35500 b'23456789' b'A789'\n");
+    }
+
+    /// `struct` beyond what CPython's output shows: its MicroPython name,
+    /// the exception types, and bytes values unpacked while the heap
+    /// (4 KB in `run_ok`) is collected under them.
+    #[test]
+    #[cfg(feature = "stdlib")]
+    fn test_struct_module() {
+        let mut out = MockOut::new();
+        let src = "import ustruct\nfrom struct import pack, unpack\n\
+print(ustruct.pack('<H', 1) == pack('<H', 1))\n\
+def kind(f, *a):\n    try:\n        f(*a)\n        return 'ok'\n    except OverflowError:\n        return 'OverflowError'\n    except ValueError:\n        return 'ValueError'\n    except TypeError:\n        return 'TypeError'\n\
+print(kind(pack, '<B', 256), kind(pack, '<h', 1.5), kind(unpack, '<Q', b'\\xff' * 8), kind(unpack, '<h', 'ab'))\n\
+print(kind(pack, '<z'), kind(pack, '<3'), kind(ustruct.pack_into, '<h', b'ab', 0, 1), kind(pack, 1))\n\
+n = 0\n\
+for i in range(300):\n    t = unpack('<20s20sB', bytes(range(i % 200, i % 200 + 41)))\n    n += len(t[0]) + len(t[1]) + t[2] - i % 200\n\
+print(n, t[0][:2], t[1][:2])\n";
+        assert_eq!(
+            run_ok(src, &mut out),
+            "True\nValueError TypeError OverflowError TypeError\nValueError ValueError TypeError TypeError\n24000 b'cd' b'wx'\n"
+        );
+        // (1e300 is a float64's: a float32 build reads it as inf)
+        #[cfg(all(feature = "float", not(feature = "float32")))]
+        {
+            let mut out = MockOut::new();
+            assert_eq!(
+                run_ok("import struct\ntry:\n    struct.pack('<f', 1e300)\nexcept OverflowError:\n    print('OverflowError')\nprint(struct.pack('<f', float('inf')))\n", &mut out),
+                "OverflowError\nb'\\x00\\x00\\x80\\x7f'\n"
+            );
         }
     }
 

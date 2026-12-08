@@ -37,6 +37,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         match v {
             Value::Bytes(b) => Some(b),
             Value::HBytes(r) => Some(self.heap.bytes(r)),
+            Value::Obj(r) if self.heap.kind(r) == Kind::MemoryView => {
+                Some(super::views::memoryview_bytes(&self.heap.view(), r))
+            }
             _ => None,
         }
     }
@@ -125,7 +128,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     }
 
     /// A new object of `kind` with the bytes of `v` (rooted).
-    fn copy_bytes(&mut self, kind: Kind, v: Value<'a>) -> Result<Value<'a>, Error> {
+    pub(super) fn copy_bytes(&mut self, kind: Kind, v: Value<'a>) -> Result<Value<'a>, Error> {
         let n = self.bytes_of(v).ok_or(Error::TypeError)?.len();
         let r = self.alloc_obj(kind, n)?;
         self.copy_into(v, 0, n, r, 0);
@@ -385,7 +388,14 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 let (data, out) = self.heap.src_dst(src, dst);
                 hex_into(data, out);
             }
-            _ => {}
+            // A memoryview: a byte at a time (the heap is borrowed in turn)
+            _ => {
+                let n = self.bytes_of(v).map_or(0, <[u8]>::len);
+                for i in 0..n {
+                    let b = self.bytes_of(v).map_or(0, |d| d[i]);
+                    hex_into(&[b], &mut self.heap.bytes_mut(dst)[2 * i..2 * i + 2]);
+                }
+            }
         }
     }
 
@@ -393,7 +403,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     pub(super) fn bytes_builtin(&mut self, args: &[Value<'a>]) -> Result<Value<'a>, Error> {
         match args {
             [] => Ok(Value::Bytes(b"")),
-            [v] if self.is_bytearray(*v) => self.copy_bytes(Kind::Bytes, *v),
+            [v] if self.is_bytearray(*v) || self.is_memoryview(*v) => {
+                self.copy_bytes(Kind::Bytes, *v)
+            }
             [v] if Self::is_bytes(*v) => Ok(*v),
             [n] if n.as_int().is_some() => {
                 let n = n.as_int().unwrap_or(0);
@@ -462,6 +474,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             ("gc", "isenabled", _) => Ok(Value::Bool(true)),
             ("gc", "enable" | "disable", _) => Ok(Value::None),
             ("math", _, _) => self.math_call(name, args),
+            #[cfg(feature = "stdlib")]
+            ("struct", _, _) => self.struct_call(name, args),
             ("sys", "exit", _) => {
                 let class = super::exceptions::class_by_name("SystemExit").unwrap_or(0);
                 Err(self.raise_new(class, args.first().copied()))
@@ -502,7 +516,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
 }
 
 /// A byte given as an int (`ba[i] = x`, `ba.append(x)`).
-fn byte_value(v: Value<'_>) -> Result<u8, Error> {
+pub(super) fn byte_value(v: Value<'_>) -> Result<u8, Error> {
     let x = v.as_int().ok_or(Error::TypeError)?;
     u8::try_from(x).map_err(|_| Error::ValueError)
 }

@@ -205,6 +205,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 self.heap.copy_obj(r, from, dst, at, len);
                 len
             }
+            // A memoryview: from the bytes it views
+            Value::Obj(r) if self.heap.kind(r) == Kind::MemoryView => {
+                let (base, a, b) = self.view_parts(r);
+                self.copy_into(base, a + from, a + to.min(b - a), dst, at)
+            }
             _ => 0,
         }
     }
@@ -645,7 +650,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     ) -> Option<Result<Value<'a>, Error>> {
         if !matches!(
             name,
-            "len" | "str" | "repr" | "int" | "ord" | "chr" | "bytes" | "bytearray"
+            "len" | "str" | "repr" | "int" | "ord" | "chr" | "bytes" | "bytearray" | "memoryview"
         ) {
             return None;
         }
@@ -669,6 +674,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             },
             ("bytes", _) => self.bytes_builtin(args),
             ("bytearray", _) => self.bytearray_builtin(args),
+            ("memoryview", _) => self.memoryview_builtin(args),
             ("str", []) => Ok(Value::Str("")),
             ("str", [v]) => self.stringify(*v, false),
             ("repr", [v]) => self.stringify(*v, true),
