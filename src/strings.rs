@@ -150,8 +150,28 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         Ok(Value::HStr(dst))
     }
 
+    /// The values `stack[base..]` (strings and bytes) as one new bytes of
+    /// `kind` (`b'..' % args`' pieces).
+    #[cfg(feature = "format")]
+    pub(super) fn concat_stack_bytes(
+        &mut self,
+        base: usize,
+        kind: Kind,
+    ) -> Result<Value<'a>, Error> {
+        let mut len = 0;
+        for i in base..self.sp {
+            len += self.raw_bytes(self.stack[i]).ok_or(Error::TypeError)?.len();
+        }
+        let dst = self.alloc_obj(kind, len)?;
+        let mut at = 0;
+        for i in base..self.sp {
+            at += self.copy_into(self.stack[i], 0, usize::MAX, dst, at);
+        }
+        Ok(Value::HBytes(dst))
+    }
+
     /// The bytes of a string or bytes value.
-    fn raw_bytes(&self, v: Value<'a>) -> Option<&[u8]> {
+    pub(super) fn raw_bytes(&self, v: Value<'a>) -> Option<&[u8]> {
         self.str_of(v)
             .map(str::as_bytes)
             .or_else(|| self.bytes_of(v))
@@ -742,11 +762,15 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             ("join", 1) => self.join(s, args[0]),
             ("startswith", 1) => Ok(Value::Bool(text.starts_with(self.arg_str(args, 0)?))),
             ("endswith", 1) => Ok(Value::Bool(text.ends_with(self.arg_str(args, 0)?))),
-            ("find" | "rfind", 1..=3) => {
+            ("find" | "rfind" | "index" | "rindex", 1..=3) => {
                 let needle = self.arg_str(args, 0)?;
                 // find(sub[, start[, end]]): the bounds as a slice's
-                // (rfind: the last match)
-                // (negative from the end, clamped), in characters
+                // (negative from the end, clamped), in characters; rfind:
+                // the last match; index, rindex: ValueError for none
+                let missing = || match name.ends_with("index") {
+                    true => Err(Error::ValueError),
+                    false => Ok(Value::Int(-1)),
+                };
                 let (from, to) = if args.len() > 1 {
                     let n = text.chars().count() as i64;
                     let bound = |i: usize, default: i64| match args.get(i) {
@@ -756,14 +780,14 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     };
                     // A start past the end finds nothing, not even ''
                     if matches!(args.get(1), Some(&Value::Int(v)) if v > n) {
-                        return Ok(Value::Int(-1));
+                        return missing();
                     }
                     (bound(1, 0)? as usize, bound(2, n)? as usize)
                 } else {
                     (0, usize::MAX)
                 };
                 if from > to && to != usize::MAX {
-                    return Ok(Value::Int(-1));
+                    return missing();
                 }
                 let start = char_to_byte(text, from);
                 let end = if to == usize::MAX {
@@ -771,15 +795,30 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 } else {
                     char_to_byte(text, to)
                 };
-                let found = if name == "rfind" {
+                let found = if name.starts_with('r') {
                     text[start..end].rfind(needle)
                 } else {
                     text[start..end].find(needle)
                 };
-                Ok(Value::Int(match found {
-                    Some(at) => (from + text[start..start + at].chars().count()) as i64,
-                    None => -1,
-                }))
+                match found {
+                    Some(at) => Ok(Value::Int(
+                        (from + text[start..start + at].chars().count()) as i64,
+                    )),
+                    None => missing(),
+                }
+            }
+            ("partition" | "rpartition", 1) => {
+                let sep = self.arg_str(args, 0)?;
+                if sep.is_empty() {
+                    return Err(Error::ValueError); // empty separator
+                }
+                let at = if name == "rpartition" {
+                    text.rfind(sep)
+                } else {
+                    text.find(sep)
+                };
+                let (n, sep_len) = (text.len(), sep.len());
+                self.partition_tuple(s, at, n, args[0], sep_len, name == "rpartition")
             }
             ("count", 1) => {
                 let needle = self.arg_str(args, 0)?;

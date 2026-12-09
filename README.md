@@ -131,8 +131,8 @@ flags |= 1 << 3                   # bitwise & | ^ ~ << >> and augmented assignme
 |------|-----------|
 | Values | `int` (64-bit), `float` (64-bit), `str`, `bytes`, `bool` (`True`/`False`), `None`, `list`, `tuple`, `dict`, `set`, `frozenset`, `range` |
 | Containers | `[1, 2]`, `(1, 2)`, `{'k': v}`, `x[i]`, `x[a:b]`, `x[k] = v`, `del x[k]`, `lst[a:b] = items`, `del lst[a:b]`, `+`, `*`, `in`, `==`/`<`, comprehensions `[f(x) for x in it if c]` / `{k: v for ...}` (several `for` and `if` clauses), list methods `append extend insert pop remove index count clear reverse sort copy`, dict methods `get pop setdefault update keys values items clear copy`. Sets: `{1, 2}`, `set()`, `set(iterable)`, `{x for x in it}`, `in`, `len`, iteration, `\| & - ^` and `\|= &= -= ^=` (in place), subsets with `<= < >= >`, methods `add remove discard pop clear copy update union intersection difference symmetric_difference` (and their `_update` forms), `issubset issuperset isdisjoint`; elements must be hashable, as dict keys (no lists, dicts or sets). `frozenset(iterable)`: a set that can't change, so it can be a dict key or a set's element; the methods that don't change a set; `\| & - ^` give the left operand's type (`frozenset({1}) \| {2}` is a frozenset), and `{1} == frozenset({1})`. Unpacking in displays: `[*a, *b, x]`, `(*a, x)`, `{*a, *b}`, `{**d, 'k': v}` |
-| Strings | Escapes (`'\n'`, `'\x41'`, `'\u263a'`), `+`, `*`, `len()`, `s[i]`, `s[a:b]`, `in` / `not in`, `str()`, `repr()`, `int(s, base)`, `ord()`, `chr()`, `s.encode()`, and methods `upper lower strip lstrip rstrip startswith endswith find count replace split join isdigit isalpha isalnum isspace isupper islower` |
-| Bytes | `b'...'` literals with escapes, `bytes()`, `bytes(n)`, `bytes(s, 'utf-8')`, `bytes([1, 2])` (any iterable of 0–255), `+`, `*`, `len()`, `b[i]` (an `int`), `b[a:b]`, `in`, `==`/`<`, `hex()`, `decode()`, `startswith endswith find`; `bytearray` (changes in place) and `memoryview` (a part of one, without a copy): [Bytes](#bytes) |
+| Strings | Escapes (`'\n'`, `'\x41'`, `'\u263a'`), `+`, `*`, `len()`, `s[i]`, `s[a:b]`, `in` / `not in`, `str()`, `repr()`, `int(s, base)`, `ord()`, `chr()`, `s.encode()`, and methods `upper lower strip lstrip rstrip startswith endswith find rfind index rindex partition rpartition count replace split join isdigit isalpha isalnum isspace isupper islower` |
+| Bytes | `b'...'` literals with escapes, `bytes()`, `bytes(n)`, `bytes(s, 'utf-8')`, `bytes([1, 2])` (any iterable of 0–255), `+`, `*`, `len()`, `b[i]` (an `int`), `b[a:b]`, `in`, `==`/`<`, `hex()`, `decode()`, the text methods (`split join strip replace upper find index partition count isdigit`...), `b'%s=%d' % (name, n)`; `bytearray` (changes in place) and `memoryview` (a part of one, without a copy): [Bytes](#bytes) |
 | Modules | built in: `binascii` (`hexlify`, `unhexlify`, `b2a_base64`, `a2b_base64`), `struct` (`pack`, `unpack`, `pack_into`, `unpack_from`, `iter_unpack`, `calcsize`, `Struct`), `framebuf` (`FrameBuffer`: drawing for displays), `os` (files), `sys` (`path`, `version`, `platform`, `stdin`, `exit()`, ...), `builtins`; plus the native modules of the firmware (e.g. `display`) |
 | Literals | `42`, `1_000`, `0x1F`, `0o17`, `0b1010`, `'single'`, `"double"`, `'''triple'''`, adjacent strings joined (`'ab' 'cd'`); lines join inside brackets and after `\` |
 | Operators | `+ - * / // % **`, `& \| ^ ~ << >>`, `== != < <= > >=` (chainable), `in`, `not in`, `is`, `is not`, `and or not`, `a if c else b` |
@@ -393,13 +393,18 @@ data = b'\x00\x10\xfe' + 'zażółć'.encode()
 print(data, len(data), data[2], data.hex())   # b'\x00\x10\xfeza\xc5\xbc...' 13 254 0010fe7a61...
 print(binascii.unhexlify('48656c6c6f').decode(), binascii.hexlify(b'OK'))   # Hello b'4f4b'
 print(binascii.b2a_base64(b'me:pw'), binascii.a2b_base64('bWU6cHc='))      # b'bWU6cHc=\n' b'me:pw'
+head, _, body = b'HTTP/1.0 200 OK\r\nX-T: 21\r\n\r\nhi'.partition(b'\r\n\r\n')
+print(head.split(b'\r\n')[1].split(b': '), body.upper(), b'%s=%d' % (b't', 5))  # [b'X-T', b'21'] b'HI' b't=5'
 ```
 
 `print()`, `str()` and `repr()` of bytes all give the `b'...'` literal, like Python. Bytes and strings never mix:
 `b'a' + 'a'` raises `Error::TypeError` and `b'a' == 'a'` is `False`. Invalid hex digits and undecodable UTF-8 raise
 `Error::ValueError` (CPython raises `binascii.Error` and `UnicodeDecodeError`, both subclasses of `ValueError`).
-Bytes have `find`, `rfind`, `startswith`, `endswith`, `hex`, `decode`; not supported yet: the other text methods
-(`upper`, `split`...) on bytes.
+Bytes and bytearrays have str's text methods, on bytes: `split`, `join`, `strip`/`lstrip`/`rstrip`, `replace`,
+`upper`/`lower`, `count`, `find`/`rfind`/`index`/`rindex` (with start and end), `partition`/`rpartition`,
+`startswith`, `endswith` and the `is...` tests; letters, digits and white space are ASCII's, as in CPython, and a
+bytearray's methods make bytearrays. `b'...' % args` formats as CPython's: `%s` and `%b` take bytes-like values
+only (a str is a `TypeError`), `%c` an int 0-255 or one byte, `%d`, `%x`, `%r`... as for strings.
 
 `bytearray` is bytes that change in place: the buffer that `readinto()`, `readfrom_into()` and the other `*_into`
 methods fill (files, sockets, `machine`'s I2C, SPI and UART):

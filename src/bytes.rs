@@ -381,20 +381,8 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 data.starts_with(needle.ok_or(Error::TypeError)?),
             )),
             ("endswith", 1) => Ok(Value::Bool(data.ends_with(needle.ok_or(Error::TypeError)?))),
-            ("find", 1) => {
-                let needle = needle.ok_or(Error::TypeError)?;
-                Ok(Value::Int(
-                    find_bytes(data, needle).map_or(-1, |i| i as i64),
-                ))
-            }
-            ("rfind", 1) => {
-                let needle = needle.ok_or(Error::TypeError)?;
-                let last = (0..=data.len().saturating_sub(needle.len()))
-                    .rev()
-                    .find(|&i| data[i..].starts_with(needle));
-                Ok(Value::Int(last.map_or(-1, |i| i as i64)))
-            }
-            _ => Err(Error::AttributeError),
+            // split, join, strip, replace, upper, find, ... (bytes_text.rs)
+            _ => self.bytes_text_method(v, name, args),
         }
     }
 

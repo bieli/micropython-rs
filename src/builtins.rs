@@ -308,6 +308,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             "endswith",
             "find",
             "rfind",
+            "index",
+            "rindex",
+            "partition",
+            "rpartition",
             "count",
             "replace",
             "split",
@@ -321,21 +325,37 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             "islower",
             "format",
         ];
-        const BYTES: &[&str] = &["hex", "decode", "startswith", "endswith", "find", "rfind"];
-        const BYTEARRAY: &[&str] = &[
+        // (the text methods: bytes_text.rs)
+        const BYTES: &[&str] = &[
             "hex",
             "decode",
             "startswith",
             "endswith",
             "find",
             "rfind",
-            "append",
-            "extend",
-            "insert",
-            "pop",
-            "remove",
-            "clear",
-            "copy",
+            "index",
+            "rindex",
+            "count",
+            "split",
+            "join",
+            "strip",
+            "lstrip",
+            "rstrip",
+            "replace",
+            "upper",
+            "lower",
+            "partition",
+            "rpartition",
+            "isdigit",
+            "isalpha",
+            "isspace",
+            "isalnum",
+            "isupper",
+            "islower",
+        ];
+        // (and those of bytes)
+        const BYTEARRAY: &[&str] = &[
+            "append", "extend", "insert", "pop", "remove", "clear", "copy",
         ];
         const LIST: &[&str] = &[
             "append", "extend", "insert", "pop", "remove", "index", "count", "clear", "reverse",
@@ -421,7 +441,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 _ => &[],
             },
         };
-        table.contains(&name)
+        table.contains(&name) || self.is_bytearray(obj) && BYTES.contains(&name)
     }
 
     /// `obj.name` for a method (`r = f.read`, `up = s.upper`): a bound

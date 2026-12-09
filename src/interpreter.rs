@@ -22,6 +22,8 @@
 mod builtins;
 #[path = "bytes.rs"]
 mod bytes;
+#[path = "bytes_text.rs"]
+mod bytes_text;
 // Optional parts: without their feature, a small stub with the same entry
 // points takes the place of the real code (which then isn't in the binary),
 // and its features raise `Error::NotEnabled`.
@@ -3155,7 +3157,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     #[cfg_attr(feature = "iram", link_section = ".rwtext")]
     fn apply_bin(&mut self, op: BinOp) -> Result<(), Error> {
         let (lhs, rhs) = (self.stack[self.sp - 2], self.stack[self.sp - 1]);
-        let val = if op == BinOp::Mod && Self::is_str(lhs) {
+        let val = if op == BinOp::Mod && (Self::is_str(lhs) || Self::is_bytes(lhs)) {
             self.percent_format(lhs, rhs)?
         } else if matches!(lhs, Value::Obj(_)) || matches!(rhs, Value::Obj(_)) {
             match self.instance_binop(op, lhs, rhs) {
@@ -5835,6 +5837,7 @@ print(outer(), count)
             case!("builtins_values"),
             case!("bytearrays"),
             case!("bytes", cfg!(feature = "stdlib")),
+            case!("bytes_text", medium),
             case!("classes", medium),
             case!("closures", medium),
             case!("comprehensions"),

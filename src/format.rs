@@ -409,7 +409,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         result
     }
 
-    /// `fmt % args` (`fmt` and `args` rooted).
+    /// `fmt % args` (`fmt` and `args` rooted): `fmt` a string, or bytes
+    /// (a bytearray) for bytes (a bytearray), as CPython's: `%s` and `%b`
+    /// then take bytes-like values only, `%c` an int 0-255 or one byte.
     #[inline(never)]
     pub(super) fn percent_format(
         &mut self,
@@ -419,11 +421,57 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         let base = self.sp;
         let result = self.percent_pieces(fmt, args, base);
         match result {
-            Ok(()) => self.join_pieces(base),
+            Ok(()) if Self::is_str(fmt) => self.join_pieces(base),
+            Ok(()) => {
+                let joined = self.concat_stack_bytes(base, self.bytes_kind(fmt));
+                self.sp = base;
+                joined
+            }
             Err(e) => {
                 self.sp = base;
                 Err(e)
             }
+        }
+    }
+
+    /// `%s`/`%b` (`%c`) of `value` in a bytes format: its bytes, cut to the
+    /// precision, padded to the width with spaces (`-`: on the right).
+    fn percent_bytes(&mut self, value: Value<'a>, conv: char, spec: &Spec) -> Result<(), Error> {
+        let piece = if conv == 'c' {
+            match value {
+                Value::Int(b @ 0..=255) => {
+                    let r = self.alloc_obj(Kind::Bytes, 1)?;
+                    self.heap.bytes_mut(r)[0] = b as u8;
+                    Value::HBytes(r)
+                }
+                Value::Int(_) => return Err(Error::Overflow), // not in range(256)
+                v if self.bytes_of(v).is_some_and(|b| b.len() == 1) => v,
+                _ => return Err(Error::TypeError),
+            }
+        } else {
+            // (a str: TypeError, "%b requires a bytes-like object")
+            let len = self.bytes_of(value).ok_or(Error::TypeError)?.len();
+            let cut = spec.precision.map_or(len, |p| p.min(len));
+            if cut == len && !self.is_memoryview(value) {
+                value
+            } else {
+                self.byte_slice(value, 0, cut)?
+            }
+        };
+        let len = self.bytes_of(piece).map_or(0, <[u8]>::len);
+        let pad = spec.width.saturating_sub(len);
+        if pad == 0 {
+            return self.push(piece);
+        }
+        self.push(piece)?;
+        let spaces = self.alloc_obj(Kind::Bytes, pad)?;
+        self.heap.bytes_mut(spaces).fill(b' ');
+        if spec.align == Some('<') {
+            self.push(Value::HBytes(spaces))
+        } else {
+            let piece = self.stack[self.sp - 1];
+            self.stack[self.sp - 1] = Value::HBytes(spaces);
+            self.push(piece)
         }
     }
 
@@ -446,26 +494,31 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         let mut next_arg = 0;
         let mut pos = 0;
         let mut used_dict = false;
+        let bytes_mode = !Self::is_str(fmt);
         loop {
             // Positions are re-read each time: an allocation may move `fmt`
-            let text = self.str_of(fmt).unwrap_or("");
-            let Some(k) = text[pos..].find('%') else {
-                let rest = self.substring(fmt, pos, text.len())?;
+            let text = self.raw_bytes(fmt).unwrap_or(b"");
+            let len = text.len();
+            let Some(k) = text[pos..].iter().position(|&b| b == b'%') else {
+                let rest = self.byte_slice(fmt, pos, len)?;
                 self.push(rest)?;
                 break;
             };
             let start = pos + k;
             if start > pos {
-                let lit = self.substring(fmt, pos, start)?;
+                let lit = self.byte_slice(fmt, pos, start)?;
                 self.push(lit)?;
             }
-            let text = self.str_of(fmt).unwrap_or("");
-            let bytes = text.as_bytes();
+            let bytes = self.raw_bytes(fmt).unwrap_or(b"");
             let mut i = start + 1;
             // `%(name)s`
             let mut key: Option<(usize, usize)> = None;
             if bytes.get(i) == Some(&b'(') {
-                let close = text[i..].find(')').ok_or(Error::ValueError)? + i;
+                let close = bytes[i..]
+                    .iter()
+                    .position(|&b| b == b')')
+                    .ok_or(Error::ValueError)?
+                    + i;
                 key = Some((i + 1, close));
                 i = close + 1;
             }
@@ -514,7 +567,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                         return Err(Error::TypeError); // format requires a mapping
                     }
                     used_dict = true;
-                    let name = self.substring(fmt, a, b)?;
+                    let name = self.byte_slice(fmt, a, b)?;
                     self.push(name)?;
                     let v = self.index_value(args, name)?;
                     self.sp -= 1;
@@ -531,6 +584,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     }
                 }
             };
+            if bytes_mode && matches!(conv, 's' | 'b' | 'c') {
+                if spec.align == Some('=') {
+                    spec.align = Some('>'); // (`%05s`: spaces, as CPython)
+                }
+                self.percent_bytes(value, conv, &spec)?;
+                continue;
+            }
             let (convert, ty, digits_for_int) = match conv {
                 's' => ('s', '\0', 0),
                 'r' | 'a' => ('r', '\0', 0),
