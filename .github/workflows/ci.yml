@@ -224,6 +224,13 @@ jobs:
             features: tft,espnow
             level: full
             min_stack: 80
+          # Bluetooth LE scanning (the `bluetooth` module): the controller
+          # keeps 64 KB of data RAM (86 KB of stack measured)
+          - board: TTGO T-Display + BLE
+            id: ttgo-ble
+            features: tft,ble
+            level: full
+            min_stack: 80
           # ESP32-S3 (Seeed XIAO ESP32-S3): console on the chip's USB port
           - board: XIAO ESP32-S3
             id: s3-full

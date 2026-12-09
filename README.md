@@ -2951,6 +2951,7 @@ terminal against it on a PC without a board.
 | [`scripts/wifi_ap.py`](micropython-esp32/scripts/wifi_ap.py) | `network.WLAN(network.AP_IF)`: the board's own Wi-Fi network, showing devices as they join and leave (`FEATURES=wifi`) |
 | [`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py) | VIBE RADAR: how far away is the other board? ESP-NOW distance from the signal both ways, a radar, an RSSI scope, link stats, hot & cold, boops; TTGO with `L`/`R` buttons, headless (LED, serial) on other boards (`FEATURES=tft,espnow`). For batteries: 30 s without a friend heard or a button pressed, deep sleep (screen off, counted down for 5 s); RESET starts it again |
 | [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) | `espnow`: boards broadcasting to each other and sending direct messages, with no access point; the same script on each (`FEATURES=espnow`) |
+| [`scripts/ble_scanner.py`](micropython-esp32/scripts/ble_scanner.py) | A Bluetooth LE scanner app: the devices around, strongest first, with name, signal, maker and address (`FEATURES=tft,ble`) |
 | [`scripts/wifi_connect.py`](micropython-esp32/scripts/wifi_connect.py) | `network.WLAN`: scan, connect with error handling, `ifconfig()` (`FEATURES=wifi`) |
 | [`scripts/machine_demo.py`](micropython-esp32/scripts/machine_demo.py) | `from machine import Pin, ADC, PWM, I2C, UART, SPI, WDT`: the `machine` module, checked with two jumper wires |
 | [`scripts/stack_budget.py`](micropython-esp32/scripts/stack_budget.py) | How much native stack calls, blocks and recursion take (`stack_peak()`) |
@@ -3579,6 +3580,62 @@ TTGOs side by side on a desk: 0.78 m, SAME DESK, before any calibration.
 What it shows on the way: RSSI is noisy and differs between the two directions (antennas, how the boards are held),
 the MAC-level ACK is the link's real quality, and beyond 1 m the exponent `n` decides the distance, so treat it as a
 vibe, not a tape measure.
+
+#### The `bluetooth` module (BLE scanning), EXPERIMENTAL
+
+With `FEATURES=ble` (`make flash FEATURES=tft,ble THONNY=1` on the TTGO; not together with `wifi` or `espnow` yet),
+MicroPython's `bluetooth` module scans for Bluetooth LE devices with the calls of MicroPython's ESP32 port:
+
+```python
+import bluetooth, time
+
+ble = bluetooth.BLE()
+ble.active(True)
+
+def irq(event, data):
+    if event == 5:                                  # _IRQ_SCAN_RESULT
+        addr_type, addr, adv_type, rssi, adv_data = data
+        print(bytes(addr).hex(), rssi, adv_data)
+    elif event == 6:                                # _IRQ_SCAN_DONE
+        print('scan done')
+
+ble.irq(irq)
+ble.gap_scan(4000, 30000, 30000, True)              # 4 s, always listening, asking for scan responses
+time.sleep_ms(4500)                                 # the handler runs meanwhile
+print(ble.config('mac'))                            # (0, b'\xf8\xb3\xb7\xa1\x7f\x8e')
+```
+
+* `gap_scan(duration_ms, interval_us=1280000, window_us=11250, active=False)` as on MicroPython: 0 scans until
+  `gap_scan(None)`. Each device is reported once per scan (the controller filters duplicates, so a busy room can't
+  fill the queue): scan again for fresh RSSI values. A scan response (names often come in those) is reported as
+  `adv_type` 4. `addr` and `adv_data` are bytes (MicroPython gives memoryviews; `bytes(x)` works on both).
+* The handler runs between the script's statements and while it sleeps, like a `Pin.irq` callback;
+  `machine.disable_irq()` holds the callbacks back (while drawing, say) until `machine.enable_irq(state)`.
+* Not yet: advertising, connections, GATT, `bluetooth.UUID`.
+* Memory: the ESP32's Bluetooth controller keeps 64 KB of data RAM, and its driver a 22 KB heap (15.9 KB used after a
+  scan, `lscpu()`'s BLE heap), so the stack is 86 KB: about 6 nested Python calls. Keep handlers flat.
+
+How it works (`micropython-esp32/src/ble.rs`): esp-radio gives the controller's HCI, and the firmware speaks the few
+commands a scan needs (Reset, Set Event Mask, LE Set Scan Parameters, LE Set Scan Enable) and parses the LE
+Advertising Reports into a queue of 32; the frozen `bluetooth.py` wraps the flat `ble_*` functions, and
+`machine._event` hands the reports to the handler (event 200). Found on the way: once the controller has started, the
+ESP32's UART0 RX interrupt stops coming (typed input and Ctrl-C were lost while output went on), so the firmware sets
+it up again right after.
+
+**BLE scanner** ([`scripts/ble_scanner.py`](micropython-esp32/scripts/ble_scanner.py)): a TTGO app in the Wi-Fi
+scanner's style. It scans 4 s at a time, again and again, and lists the devices strongest first with their name (from
+the advertisement or the scan response), signal bars, RSSI and maker (the manufacturer data's company: Apple,
+Microsoft, Samsung, Google, Xiaomi...); a device not heard for 30 s leaves the list.
+
+| TTGO | Does |
+|------|------|
+| `L` | Next device (hold: previous) |
+| `R` | Details: name, RSSI, bars, address and its type, maker, advertising type (again: back to the list) |
+| hold `R` | Forget all and start over |
+
+Checked on FERAL KOI (TTGO, 240 MHz): 12-15 devices in a flat (Xiaomi and ATC thermometers, a MetaWear sensor, a
+Govee light, Apple and Google devices), 45 scans in 3.5 minutes without an error; after them 192 heap objects and 23.7
+KB free.
 
 #### Modules
 

@@ -44,15 +44,41 @@ def freq(hz=None):
 
 
 # The callbacks of Pin.irq() and Timer, by event number (a pin's GPIO
-# number, or 100 + a timer's slot): (callback, its argument)
+# number, or 100 + a timer's slot): (callback, its argument); 200 is
+# Bluetooth's (bluetooth.BLE.irq): (handler, None)
 _callbacks = {}
 
 
 def _event(n):
     # Called by the interpreter for each event (see _irq_handler)
     entry = _callbacks.get(n)
-    if entry is not None and entry[0] is not None:
-        entry[0](entry[1])
+    if entry is None or entry[0] is None:
+        return
+    if n == 200:
+        # Bluetooth: each scan event waiting, to handler(event, data) (here,
+        # not in a function of its own: one call level less for handlers)
+        e = ble_event()
+        while e is not None:
+            if e[0] == 5:
+                entry[0](5, e[1:])
+            else:
+                entry[0](e[0], ())
+            e = ble_event()
+        return
+    entry[0](entry[1])
+
+
+def disable_irq():
+    # Holds the callbacks of Pin.irq, Timer and Bluetooth back (they run at
+    # enable_irq): for code that mustn't be interrupted by them, or that
+    # calls deep and would leave a callback too little stack
+    _irq_handler(None)
+    return 1
+
+
+def enable_irq(state=1):
+    if state:
+        _irq_handler(_event)
 
 
 def _pin(pin):

@@ -14,6 +14,12 @@ pub mod storage;
 pub mod wifi;
 #[cfg(feature = "espnow")]
 pub mod espnow;
+#[cfg(any(feature = "wifi", feature = "ble"))]
+pub mod radio;
+#[cfg(feature = "ble")]
+pub mod ble;
+#[cfg(all(feature = "ble", feature = "wifi"))]
+compile_error!("`ble` and `wifi` (or `espnow`) can't be in one build yet: the radio's coexistence isn't set up");
 
 /// Set by Ctrl-C on the serial port; stops the running script (the REPL's,
 /// in `micropython-port`).
@@ -50,6 +56,7 @@ pub fn build_options(out: &mut dyn core::fmt::Write) -> core::fmt::Result {
         (cfg!(feature = "vga"), "vga"),
         (cfg!(feature = "wifi"), "wifi"),
         (cfg!(feature = "espnow"), "espnow"),
+        (cfg!(feature = "ble"), "ble"),
         (cfg!(feature = "psram"), "psram"),
         (cfg!(feature = "thonny"), "thonny"),
     ] {

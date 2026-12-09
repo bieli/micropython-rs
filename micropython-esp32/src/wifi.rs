@@ -21,8 +21,7 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use critical_section::Mutex;
-use esp_hal::peripherals::{TIMG1, WIFI};
-use esp_hal::timer::timg::TimerGroup;
+use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::event::{self, EventExt};
 use esp_radio::wifi::{
     AccessPointConfig, AuthMethod, ClientConfig, InternalWifiError, ModeConfig, ScanConfig,
@@ -62,13 +61,10 @@ static LAST_REASON: AtomicU8 = AtomicU8::new(0);
 static AP_STATIONS: Mutex<RefCell<[Option<[u8; 6]>; MAX_AP_CLIENTS]>> =
     Mutex::new(RefCell::new([None; MAX_AP_CLIENTS]));
 
-/// The peripherals Wi-Fi needs, kept until a script activates it.
+/// The peripheral Wi-Fi needs, kept until a script activates it (the
+/// scheduler's timer: `radio::RadioParts`).
 pub struct WifiParts {
     pub wifi: WIFI<'static>,
-    pub timg1: TIMG1<'static>,
-    /// RISC-V (ESP32-C3): the scheduler switches tasks with software interrupt 0
-    #[cfg(any(feature = "esp32c3", feature = "esp32c6"))]
-    pub sw_int0: esp_hal::interrupt::software::SoftwareInterrupt<'static, 0>,
 }
 
 /// One network interface: the radio's side and smoltcp's.
@@ -143,19 +139,13 @@ fn io<T>(_: T) -> Error {
 }
 
 impl Wifi {
-    /// Starts the scheduler, the radio driver and both interfaces (the radio
-    /// itself starts with the first `set_active` / `set_ap_active`).
-    pub fn start(parts: WifiParts) -> Result<Self, Error> {
-        // The radio driver's tasks run on esp-rtos (TIMG0 is esp-hal's clock)
-        let timg1 = TimerGroup::new(parts.timg1);
-        esp_rtos::start(
-            timg1.timer0,
-            #[cfg(any(feature = "esp32c3", feature = "esp32c6"))]
-            parts.sw_int0,
-        );
-        let radio = esp_radio::init().map_err(io)?;
-        // The driver borrows its controller for as long as Wi-Fi runs
-        let radio: &'static _ = Box::leak(Box::new(radio));
+    /// Starts the radio driver and both interfaces on the radio controller
+    /// (`radio::start`; the radio itself starts with the first `set_active`
+    /// / `set_ap_active`).
+    pub fn start(
+        parts: WifiParts,
+        radio: &'static esp_radio::Controller<'static>,
+    ) -> Result<Self, Error> {
         // Fewer receive/transmit buffers than the driver's defaults (10 + 32 /
         // 32, about 1.6 KB each), sized for a microcontroller with a few
         // clients: with both interfaces busy, the default ones took the heap

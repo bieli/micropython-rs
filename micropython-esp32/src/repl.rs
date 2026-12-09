@@ -40,7 +40,10 @@ static mut BUFFERS: MaybeUninit<Buffers> = MaybeUninit::uninit();
 /// Parsed statements kept for loops and functions (`Interpreter::with_stmt_cache`):
 /// about 0.5 KB each. The ESP32 with Wi-Fi has the least RAM to spare (its
 /// `dram2` holds the driver's heap): 8 there, 16 elsewhere.
-const STMT_CACHE_SLOTS: usize = if cfg!(all(feature = "esp32", feature = "wifi")) {
+const STMT_CACHE_SLOTS: usize = if cfg!(all(
+    feature = "esp32",
+    any(feature = "wifi", feature = "ble")
+)) {
     8
 } else {
     16
@@ -48,7 +51,7 @@ const STMT_CACHE_SLOTS: usize = if cfg!(all(feature = "esp32", feature = "wifi")
 
 /// The ESP32 without Wi-Fi keeps it in `dram2` (16 KB are left there).
 #[cfg_attr(
-    all(feature = "esp32", not(feature = "wifi")),
+    all(feature = "esp32", not(any(feature = "wifi", feature = "ble"))),
     link_section = ".dram2_uninit"
 )]
 static mut STMT_CACHE: MaybeUninit<[StmtCache<'static>; STMT_CACHE_SLOTS]> = MaybeUninit::uninit();
@@ -201,4 +204,8 @@ static FROZEN_MODULES: &[(&str, &str)] = &[
     ("ntptime", include_str!("../modules/ntptime.py")),
     #[cfg(feature = "espnow")]
     ("espnow", include_str!("../modules/espnow.py")),
+    #[cfg(all(feature = "ble", feature = "machine"))]
+    ("bluetooth", include_str!("../modules/bluetooth.py")),
+    #[cfg(all(feature = "ble", feature = "machine"))]
+    ("ubluetooth", include_str!("../modules/bluetooth.py")),
 ];

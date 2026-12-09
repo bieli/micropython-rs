@@ -91,6 +91,12 @@ wifi = ["dep:esp-radio", "dep:esp-rtos", "dep:esp-alloc", "dep:smoltcp"]
 # ESP-NOW and MicroPython's `espnow` module (espnow.ESPNow): messages between
 # boards without an access point (`make flash FEATURES=espnow`; turns Wi-Fi on)
 espnow = ["wifi", "esp-radio/esp-now"]
+# Bluetooth LE and MicroPython's `bluetooth` module (bluetooth.BLE): scanning
+# for advertising devices (`make flash FEATURES=tft,ble`). On the ESP32 the
+# controller keeps 64 KB of data RAM, so the stack is that much smaller;
+# not with `wifi` in the same build (no coexistence yet)
+# (smoltcp: esp-radio builds its Wi-Fi interface with it, which needs a protocol)
+ble = ["dep:esp-radio", "dep:esp-rtos", "dep:esp-alloc", "dep:smoltcp", "esp-radio/ble"]
 # Single precision floats (`make flash FLOAT=32`): the ESP32's FPU computes
 # them in hardware; double precision (the default) runs in software
 float32 = ["micropython-rs/float32"]

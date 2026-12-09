@@ -37,9 +37,14 @@ macro_rules! board_peripherals {
             io_mux: $p.IO_MUX,
             #[cfg(feature = "wifi")]
             wifi: $p.WIFI,
-            #[cfg(feature = "wifi")]
+            #[cfg(feature = "ble")]
+            bt: $p.BT,
+            #[cfg(any(feature = "wifi", feature = "ble"))]
             timg1: $p.TIMG1,
-            #[cfg(all(feature = "wifi", any(feature = "esp32c3", feature = "esp32c6")))]
+            #[cfg(all(
+                any(feature = "wifi", feature = "ble"),
+                any(feature = "esp32c3", feature = "esp32c6")
+            ))]
             sw_int0: esp_hal::interrupt::software::SoftwareInterruptControl::new($p.SW_INTERRUPT)
                 .software_interrupt0,
             adc1: $p.ADC1,
@@ -284,7 +289,7 @@ impl HardwareBridge for GenericHardware<'_> {
 fn main() -> ! {
     let config = esp_hal::Config::default().with_cpu_clock(micropython_esp32::board::CPU_CLOCK);
     let peripherals = esp_hal::init(config);
-    #[cfg(feature = "wifi")]
+    #[cfg(any(feature = "wifi", feature = "ble"))]
     wifi_heap();
     // Set up serial input first: it resets UART0, which drops unsent output
     #[cfg(feature = "esp32")]
@@ -530,7 +535,7 @@ impl HardwareBridge for TtgoHardware<'_, '_> {
 fn main() -> ! {
     let config = esp_hal::Config::default().with_cpu_clock(micropython_esp32::board::CPU_CLOCK);
     let peripherals = esp_hal::init(config);
-    #[cfg(feature = "wifi")]
+    #[cfg(any(feature = "wifi", feature = "ble"))]
     wifi_heap();
     // Set up serial input first: it resets UART0, which drops unsent output
     serial_input::init(peripherals.UART0, peripherals.GPIO3);
@@ -604,6 +609,19 @@ const BOOT_SCRIPT: BootScript = BootScript {
     source: SCRIPT,
     name: env!("MPY_SCRIPT_NAME"),
 };
+
+/// The heap the Bluetooth driver allocates from (`ble` without `wifi`;
+/// ESP32): 16 KB in the second data RAM region, as for Wi-Fi, and 6 KB of
+/// the main data RAM. On the TTGO, the driver and the scheduler took 15.7
+/// KB once on and 15.9 KB after a scan of 19 devices (`lscpu()`'s BLE
+/// heap). The controller's own memory is the 64 KB esp-hal keeps at the
+/// start of the data RAM for it (`RESERVE_DRAM`), which the stack gives up:
+/// every KB of this heap is one less for Python's nested calls.
+#[cfg(all(feature = "ble", not(feature = "wifi"), feature = "esp32"))]
+fn wifi_heap() {
+    esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 16 * 1024);
+    esp_alloc::heap_allocator!(size: 6 * 1024);
+}
 
 /// The heap the Wi-Fi driver allocates from (`wifi` feature): 16 KB in the
 /// second data RAM region (what the REPL's buffers leave of it) and 56 KB of

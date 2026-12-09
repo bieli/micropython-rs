@@ -232,6 +232,20 @@ macro_rules! board_functions {
             micropython_rs::HwFn::new("espnow_rate", "rate", "The transmit rate: ESP-IDF's wifi_phy_rate_t number (0: 1 Mbps, 11: 6 Mbps, 41: LR 250 kbps)"),
             #[cfg(feature = "espnow")]
             micropython_rs::HwFn::new("espnow_stats", "", "(tx_pkts, tx_responses, tx_failures, rx_packets, rx_dropped)").returning_values(),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::with_args("ble_active", 0, 1, "[on]", "Bluetooth LE on/off; returns whether it's on (use bluetooth.BLE)"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_scan", "duration_ms, interval_us, window_us, active", "Scan for advertising devices (duration -1: stop, 0: until stopped)"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_event", "", "The next scan event: (5, addr_type, addr, adv_type, rssi, adv_data), (6,) or None").returning_values(),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_irq", "on", "Whether scan events go to the event loop (event 200)"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_scanning", "", "Whether a scan is running"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_dropped", "", "Reports dropped in this scan (the queue of 32 was full)"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_mac", "", "The Bluetooth MAC address (6 bytes)").returning_bytes(),
             $($extra),*
         ]
     };
@@ -267,12 +281,18 @@ macro_rules! board_constants {
 pub struct BoardPeripherals<'d> {
     /// For the GPIO interrupt handler (`Pin.irq()`)
     pub io_mux: esp_hal::peripherals::IO_MUX<'d>,
-    /// The Wi-Fi radio and the timer its scheduler runs on (`wifi` feature)
+    /// The Wi-Fi radio (`wifi` feature), Bluetooth (`ble`), and the timer
+    /// their scheduler runs on
     #[cfg(feature = "wifi")]
     pub wifi: esp_hal::peripherals::WIFI<'static>,
-    #[cfg(feature = "wifi")]
+    #[cfg(feature = "ble")]
+    pub bt: esp_hal::peripherals::BT<'static>,
+    #[cfg(any(feature = "wifi", feature = "ble"))]
     pub timg1: esp_hal::peripherals::TIMG1<'static>,
-    #[cfg(all(feature = "wifi", any(feature = "esp32c3", feature = "esp32c6")))]
+    #[cfg(all(
+        any(feature = "wifi", feature = "ble"),
+        any(feature = "esp32c3", feature = "esp32c6")
+    ))]
     pub sw_int0: esp_hal::interrupt::software::SoftwareInterrupt<'static, 0>,
     pub adc1: ADC1<'d>,
     /// The ADC inputs, `ADC_PINS` (ESP32: GPIO34/36/39, ESP32-S3: GPIO1-3)
@@ -352,6 +372,19 @@ pub struct Board<'d> {
     wifi_parts: Option<crate::wifi::WifiParts>,
     #[cfg(feature = "wifi")]
     station: Option<crate::wifi::Wifi>,
+    /// The radio controller: its scheduler's parts until Wi-Fi or BLE starts
+    #[cfg(any(feature = "wifi", feature = "ble"))]
+    radio_parts: Option<crate::radio::RadioParts>,
+    #[cfg(any(feature = "wifi", feature = "ble"))]
+    radio: Option<&'static esp_radio::Controller<'static>>,
+    /// Bluetooth: the peripheral until a script turns it on, then the
+    /// controller; whether its events go to the event loop
+    #[cfg(feature = "ble")]
+    bt: Option<esp_hal::peripherals::BT<'static>>,
+    #[cfg(feature = "ble")]
+    ble: Option<crate::ble::Ble>,
+    #[cfg(feature = "ble")]
+    ble_irq: bool,
     rtc: Rtc<'d>,
     /// `Pin.irq()` and `machine.Timer` events
     events: crate::events::Events,
@@ -388,14 +421,23 @@ impl<'d> Board<'d> {
             uart: None,
             spi: None,
             #[cfg(feature = "wifi")]
-            wifi_parts: Some(crate::wifi::WifiParts {
-                wifi: p.wifi,
+            wifi_parts: Some(crate::wifi::WifiParts { wifi: p.wifi }),
+            #[cfg(feature = "wifi")]
+            station: None,
+            #[cfg(any(feature = "wifi", feature = "ble"))]
+            radio_parts: Some(crate::radio::RadioParts {
                 timg1: p.timg1,
                 #[cfg(any(feature = "esp32c3", feature = "esp32c6"))]
                 sw_int0: p.sw_int0,
             }),
-            #[cfg(feature = "wifi")]
-            station: None,
+            #[cfg(any(feature = "wifi", feature = "ble"))]
+            radio: None,
+            #[cfg(feature = "ble")]
+            bt: Some(p.bt),
+            #[cfg(feature = "ble")]
+            ble: None,
+            #[cfg(feature = "ble")]
+            ble_irq: false,
             rtc: Rtc::new(p.lpwr),
             events: crate::events::Events::new(),
             clock_offset_us: CLOCK_AT_BOOT_US,
@@ -518,6 +560,35 @@ impl<'d> Board<'d> {
                 self.events.stop_timer(timer_slot(int(0)?)?);
                 Ok(None)
             }
+            #[cfg(feature = "ble")]
+            "ble_active" => {
+                if let Some(on) = args.first() {
+                    let on = on.int()? != 0;
+                    if on || self.ble.is_some() {
+                        self.ble_started()?.set_active(on)?;
+                    }
+                }
+                Ok(Some(self.ble.as_ref().is_some_and(|b| b.is_active()) as i64))
+            }
+            #[cfg(feature = "ble")]
+            "ble_scan" => {
+                let (duration, interval, window) = (int(0)?, int(1)?, int(2)?);
+                let active = int(3)? != 0;
+                self.ble()?
+                    .scan(duration, interval, window, active)
+                    .map(|()| None)
+            }
+            #[cfg(feature = "ble")]
+            "ble_irq" => {
+                self.ble_irq = int(0)? != 0;
+                Ok(None)
+            }
+            #[cfg(feature = "ble")]
+            "ble_scanning" => Ok(Some(
+                self.ble.as_ref().is_some_and(|b| b.scanning()) as i64,
+            )),
+            #[cfg(feature = "ble")]
+            "ble_dropped" => Ok(Some(self.ble.as_ref().map_or(0, |b| b.dropped()) as i64)),
             #[cfg(feature = "wifi")]
             "wifi_active" => {
                 if let Some(on) = args.first() {
@@ -779,6 +850,11 @@ impl<'d> Board<'d> {
             }
             #[cfg(feature = "espnow")]
             (None, "espnow_recv") => self.wifi()?.espnow().recv(out),
+            #[cfg(feature = "ble")]
+            (None, "ble_event") => match self.ble.as_mut() {
+                Some(ble) => ble.next_event(out),
+                None => out.none(),
+            },
             #[cfg(feature = "espnow")]
             (None, "espnow_get_peer") => {
                 let mac = args.first().ok_or(Error::TypeError)?.bytes()?;
@@ -833,6 +909,11 @@ impl<'d> Board<'d> {
             #[cfg(feature = "wifi")]
             "wifi_ap_mac" => {
                 out[..6].copy_from_slice(&crate::wifi::ap_mac());
+                Ok(6)
+            }
+            #[cfg(feature = "ble")]
+            "ble_mac" => {
+                out[..6].copy_from_slice(&crate::ble::mac());
                 Ok(6)
             }
             #[cfg(feature = "wifi")]
@@ -1086,7 +1167,7 @@ impl<'d> Board<'d> {
             if now >= deadline {
                 return Ok(());
             }
-            if self.events.on && self.events.waiting(now) {
+            if self.events.on && (self.events.waiting(now) || self.ble_waiting()) {
                 let left_ms = (deadline - now).div_ceil(1000);
                 return Err(Error::Pending(left_ms.min(u32::MAX as u64) as u32));
             }
@@ -1112,9 +1193,29 @@ impl<'d> Board<'d> {
         }
     }
 
-    /// The next event for the interpreter (`HardwareBridge::poll_event`).
+    /// The next event for the interpreter (`HardwareBridge::poll_event`):
+    /// a pin, a timer, or BLE's (`ble::BLE_EVENT`: reports or a scan's end
+    /// waiting, once a script set an `irq` handler).
     pub fn poll_event(&mut self) -> Option<i64> {
-        self.events.poll(since_boot().as_micros())
+        if let Some(event) = self.events.poll(since_boot().as_micros()) {
+            return Some(event);
+        }
+        #[cfg(feature = "ble")]
+        if self.ble_waiting() {
+            return Some(crate::ble::BLE_EVENT);
+        }
+        None
+    }
+
+    /// BLE has something for the script's `irq` handler.
+    #[cfg(feature = "ble")]
+    fn ble_waiting(&mut self) -> bool {
+        self.ble_irq && self.ble.as_mut().is_some_and(|b| b.pending())
+    }
+
+    #[cfg(not(feature = "ble"))]
+    fn ble_waiting(&mut self) -> bool {
+        false
     }
 
     /// Whether sleeps stop for events (`HardwareBridge::set_events`).
@@ -1145,6 +1246,14 @@ impl<'d> Board<'d> {
             let _ = wifi.espnow_set_active(false);
             wifi.reset_protocol();
         }
+        // BLE: off, as MicroPython's soft reset turns it off
+        #[cfg(feature = "ble")]
+        {
+            self.ble_irq = false;
+            if let Some(ble) = self.ble.as_mut() {
+                let _ = ble.set_active(false);
+            }
+        }
     }
 
     /// Wi-Fi, once a script has activated it.
@@ -1157,10 +1266,42 @@ impl<'d> Board<'d> {
     #[cfg(feature = "wifi")]
     fn wifi_started(&mut self) -> Result<&mut crate::wifi::Wifi, Error> {
         if self.station.is_none() {
+            let radio = self.radio()?;
             let parts = self.wifi_parts.take().ok_or(Error::IoError)?;
-            self.station = Some(crate::wifi::Wifi::start(parts)?);
+            self.station = Some(crate::wifi::Wifi::start(parts, radio)?);
         }
         self.wifi()
+    }
+
+    /// The radio controller, started now if it isn't yet (the scheduler).
+    #[cfg(any(feature = "wifi", feature = "ble"))]
+    fn radio(&mut self) -> Result<&'static esp_radio::Controller<'static>, Error> {
+        if let Some(radio) = self.radio {
+            return Ok(radio);
+        }
+        let parts = self.radio_parts.take().ok_or(Error::IoError)?;
+        let radio = crate::radio::start(parts)?;
+        self.radio = Some(radio);
+        Ok(radio)
+    }
+
+    /// BLE, once a script has turned it on.
+    #[cfg(feature = "ble")]
+    fn ble(&mut self) -> Result<&mut crate::ble::Ble, Error> {
+        self.ble.as_mut().ok_or(Error::IoError)
+    }
+
+    /// BLE, started now if it isn't yet (the controller).
+    #[cfg(feature = "ble")]
+    fn ble_started(&mut self) -> Result<&mut crate::ble::Ble, Error> {
+        if self.ble.is_none() {
+            let radio = self.radio()?;
+            let bt = self.bt.take().ok_or(Error::IoError)?;
+            self.ble = Some(crate::ble::Ble::start(radio, bt)?);
+            #[cfg(feature = "esp32")]
+            crate::serial_input::rearm();
+        }
+        self.ble()
     }
 
     /// The REPL is waiting for input: network work goes on (the access
@@ -1169,6 +1310,11 @@ impl<'d> Board<'d> {
         #[cfg(feature = "wifi")]
         if let Some(wifi) = self.station.as_mut() {
             wifi.poll();
+        }
+        // (the driver's queue of reports doesn't grow meanwhile)
+        #[cfg(feature = "ble")]
+        if let Some(ble) = self.ble.as_mut() {
+            ble.pump();
         }
     }
 
@@ -1546,13 +1692,25 @@ fn cpu_info(out: &mut Returns<'_>) -> Result<(), Error> {
         out.str(key)?;
         out.none()?;
     }
-    #[cfg(feature = "wifi")]
+    // The radio driver's heap (the BLE build's is Bluetooth's)
+    #[cfg(any(feature = "wifi", feature = "ble"))]
     for (key, value) in [
         (
-            "Wi-Fi heap size",
+            if cfg!(feature = "ble") {
+                "BLE heap size"
+            } else {
+                "Wi-Fi heap size"
+            },
             (esp_alloc::HEAP.used() + esp_alloc::HEAP.free()) as i64,
         ),
-        ("Wi-Fi heap free", esp_alloc::HEAP.free() as i64),
+        (
+            if cfg!(feature = "ble") {
+                "BLE heap free"
+            } else {
+                "Wi-Fi heap free"
+            },
+            esp_alloc::HEAP.free() as i64,
+        ),
     ] {
         out.str(key)?;
         out.int(value)?;

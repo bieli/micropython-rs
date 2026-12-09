@@ -147,6 +147,20 @@ pub fn read_byte() -> Option<u8> {
     critical_section::with(|cs| RING.borrow_ref_mut(cs).pop())
 }
 
+/// Sets the UART0 RX interrupt up again: once the Bluetooth controller has
+/// started (the `ble` feature), the ESP32's UART0 interrupt no longer came
+/// (typed input and Ctrl-C were lost; output went on), so `Board` calls
+/// this right after starting it.
+#[cfg(all(feature = "esp32", feature = "ble"))]
+pub fn rearm() {
+    critical_section::with(|cs| {
+        if let Some(uart) = UART.borrow_ref_mut(cs).as_mut() {
+            uart.set_interrupt_handler(on_uart_rx);
+            uart.listen(UartInterrupt::RxFifoFull | UartInterrupt::RxTimeout);
+        }
+    });
+}
+
 /// Drops queued input up to and including the first `byte`.
 pub fn discard_through(byte: u8) {
     critical_section::with(|cs| {
@@ -171,6 +185,11 @@ pub fn wait_byte() -> u8 {
 #[cfg(feature = "esp32")]
 #[handler]
 fn on_uart_rx() {
+    drain_uart();
+}
+
+#[cfg(feature = "esp32")]
+fn drain_uart() {
     critical_section::with(|cs| {
         let mut uart = UART.borrow_ref_mut(cs);
         let Some(uart) = uart.as_mut() else {
