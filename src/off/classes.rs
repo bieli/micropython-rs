@@ -18,6 +18,14 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         None
     }
 
+    pub(super) fn as_class(&self, _v: Value<'a>) -> Option<ObjRef> {
+        None
+    }
+
+    pub(super) fn class_order(&mut self, _bases: ObjRef) -> Result<Value<'a>, Error> {
+        Err(Error::NotEnabled)
+    }
+
     pub(super) fn exception_root(&self, _class: ObjRef) -> Option<u8> {
         None
     }

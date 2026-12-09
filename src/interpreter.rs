@@ -1431,23 +1431,59 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Some(expr) => self.eval_expr(code, expr)?,
             None => Value::None,
         };
+        let is_object =
+            |v: Value<'a>| matches!(v, Value::Builtin(b) if builtins::builtin_name(b) == "object");
         let base_value = match base_value {
             // `class C(object)` is `class C`
-            Value::Builtin(b) if builtins::builtin_name(b) == "object" => Value::None,
+            v if is_object(v) => Value::None,
             v @ (Value::None | Value::ExcClass(_)) => v,
             Value::Obj(r) if self.heap.kind(r) == Kind::Class => base_value,
+            // `class C(A, B)`: classes, exception classes, `object`
+            Value::Obj(r)
+                if self.heap.kind(r) == Kind::Tuple
+                    && (0..self.count(r)).all(|i| {
+                        let b = self.slot(r, i);
+                        is_object(b)
+                            || matches!(b, Value::ExcClass(_))
+                            || self.as_class(b).is_some()
+                    }) =>
+            {
+                base_value
+            }
             _ => return Err(Error::TypeError), // other bases aren't supported
         };
         if self.call_depth >= MAX_CALL_DEPTH {
             return Err(Error::RecursionLimit);
         }
         let stack_base = self.sp;
-        let dict = self.new_container(Kind::Dict, 0)?;
-        self.push(Value::Obj(dict))?;
-        for v in [Value::Str(name), base_value, Value::Obj(dict)] {
-            self.push(v)?;
-        }
-        self.build(Kind::Tuple, 3)?;
+        self.push(base_value)?; // (a tuple of bases is new: rooted)
+        let order = match base_value {
+            Value::Obj(r) if self.heap.kind(r) == Kind::Tuple => match self.class_order(r) {
+                Ok(order) => order,
+                Err(e) => {
+                    self.sp = stack_base;
+                    return Err(e);
+                }
+            },
+            _ => Value::None,
+        };
+        let made = (|| {
+            self.push(order)?;
+            let dict = self.new_container(Kind::Dict, 0)?;
+            self.push(Value::Obj(dict))?;
+            for v in [Value::Str(name), base_value, Value::Obj(dict), order] {
+                self.push(v)?;
+            }
+            self.build(Kind::Tuple, 4)?;
+            Ok(dict)
+        })();
+        let dict = match made {
+            Ok(dict) => dict,
+            Err(e) => {
+                self.sp = stack_base;
+                return Err(e);
+            }
+        };
         let class = self.stack[self.sp - 1];
         if let Value::Obj(r) = class {
             self.heap.set_kind(r, Kind::Class);
@@ -5819,6 +5855,7 @@ print(outer(), count)
             ),
             case!("formatting", medium),
             case!("functions"),
+            case!("inheritance", medium),
             case!("memoryviews"),
             case!("modules", cfg!(all(feature = "files", feature = "modules"))),
             // (36 methods: more than the medium level's 32 function slots)

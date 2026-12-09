@@ -1,0 +1,12 @@
+['Base', 'Right', 'Left', 'Diamond'] Left ['Diamond', 'Left', 'Right', 'Base'] right only
+True True True False
+Right ['Right', 'Left', 'Base'] ['Base', 'Left', 'Right']
+<Point {'x': 1, 'y': 2}> json <Point {'x': 1, 'y': 2}> <Point {'x': 1, 'y': 2}>
+<Point3 {'x': 1, 'y': 2, 'z': 3}> True
+box 3 ? 5
+['B', 'C', 'A', 'D'] ['B', 'C', 'A', 'D']
+caught SensorError ('no reading',) True
+212.0 probe
+TypeError: no consistent order
+TypeError: duplicate base
+Left

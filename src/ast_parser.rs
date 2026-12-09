@@ -428,7 +428,8 @@ pub enum Stmt<'a> {
     DelNames(Targets<'a>),
     /// `del x[key]`: `target` leaves the container and the key.
     DelItem(Expr),
-    /// Header `class Name:` or `class Name(Base):`
+    /// Header `class Name:`, `class Name(Base):` or `class Name(A, B):`
+    /// (`base` then makes a tuple)
     Class {
         name: &'a str,
         base: Option<Expr>,
@@ -901,8 +902,25 @@ impl<'a> Parser<'a> {
                 let mut base = None;
                 if self.current == Token::LParen {
                     self.advance()?;
-                    if self.current != Token::RParen {
-                        base = Some(self.parse_expr(code)?);
+                    // `class C(A, B):`: several bases make a tuple
+                    let start = code.len;
+                    let mut n = 0u8;
+                    while self.current != Token::RParen {
+                        self.parse_test(code)?;
+                        n = n.checked_add(1).ok_or(Error::TooManyArguments)?;
+                        if self.current != Token::Comma {
+                            break;
+                        }
+                        self.advance()?;
+                    }
+                    if n > 1 {
+                        code.push(Item::BuildTuple(n))?;
+                    }
+                    if n > 0 {
+                        base = Some(Expr {
+                            start: start as u8,
+                            len: (code.len - start) as u8,
+                        });
                     }
                     self.expect(Token::RParen)?;
                 }

@@ -3,14 +3,23 @@
 // `@staticmethod`, `super()` and your own exception classes
 // ============================================================================
 //
-// A class is a heap object laid out like a tuple `(name, base, dict)`; an
-// instance is `(class, dict)`. The dicts are ordinary dict objects. The body
-// of a `class` statement runs like a function call: its local variables
-// (assignments, `def` methods, `import`s) become the class dict.
+// A class is a heap object laid out like a tuple `(name, base, dict, mro)`;
+// an instance is `(class, dict)`. The dicts are ordinary dict objects. The
+// body of a `class` statement runs like a function call: its local
+// variables (assignments, `def` methods, `import`s) become the class dict.
 //
-// Attribute lookup: the instance dict, then the class and its bases. A
-// function found in a class becomes a method: called on an instance, the
-// instance is passed as `self`; a `classmethod` gets the class instead.
+// `base` is the one base (a class, an exception class or `None`), or a
+// tuple of them (`class C(A, B)`); then `mro` is the tuple of the classes
+// after `C` in Python's method resolution order (C3, as CPython: `C`, `A`
+// and its bases, `B`... with a class shared by both after both), worked out
+// when the class is made. With one base `mro` is `None`: the order is the
+// chain of bases (until a class with several).
+//
+// Attribute lookup: the instance dict, then the class and the classes in
+// its order. A function found in a class becomes a method: called on an
+// instance, the instance is passed as `self`; a `classmethod` gets the class
+// instead. `super()` in a method of class `K` looks after `K` in the order
+// of `self`'s class, so each class of a diamond runs once.
 //
 // A `property` in a class (`@property`, `@x.setter`, `property(get, set)`)
 // is read and set through its functions on an instance, before the
@@ -40,6 +49,7 @@ use crate::{Error, HardwareBridge, Output};
 const C_NAME: usize = 0;
 const C_BASE: usize = 1;
 const C_DICT: usize = 2;
+const C_MRO: usize = 3;
 const I_CLASS: usize = 0;
 const I_DICT: usize = 1;
 /// The methods of `op`: its own, the right operand's (`b.__radd__(a)` for
@@ -74,8 +84,11 @@ fn cmp_methods(op: CmpOp) -> Option<[&'static str; 2]> {
     })
 }
 
-/// Longest inheritance chain followed (guards against loops).
+/// Longest inheritance chain followed (guards against loops), and most
+/// classes in a method resolution order.
 const MAX_BASES: usize = 16;
+/// Most bases of one class (`class C(A, B, ...)`).
+const MAX_CLASS_BASES: usize = 8;
 
 impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     pub(super) fn as_class(&self, v: Value<'a>) -> Option<ObjRef> {
@@ -103,46 +116,162 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         }
     }
 
-    /// The built-in exception class a user class derives from, if any.
-    pub(super) fn exception_root(&self, class: ObjRef) -> Option<u8> {
+    /// Calls `f` on `class`, then on the classes after it in its method
+    /// resolution order, until `f` gives something.
+    fn in_mro<T>(&self, class: ObjRef, mut f: impl FnMut(ObjRef) -> Option<T>) -> Option<T> {
         let mut c = class;
         for _ in 0..MAX_BASES {
-            match self.slot(c, C_BASE) {
-                Value::ExcClass(e) => return Some(e),
-                base => c = self.as_class(base)?,
+            if let Some(found) = f(c) {
+                return Some(found);
+            }
+            match self.slot(c, C_MRO) {
+                // Several bases: the rest of the order, made with the class
+                Value::Obj(order) => {
+                    return (0..self.count(order))
+                        .filter_map(|i| self.as_class(self.slot(order, i)))
+                        .find_map(&mut f);
+                }
+                _ => c = self.as_class(self.slot(c, C_BASE))?,
             }
         }
         None
+    }
+
+    /// The built-in exception class a user class derives from, if any.
+    pub(super) fn exception_root(&self, class: ObjRef) -> Option<u8> {
+        self.in_mro(class, |c| match self.slot(c, C_BASE) {
+            Value::ExcClass(e) => Some(e),
+            Value::Obj(bases) if self.heap.kind(bases) == Kind::Tuple => (0..self.count(bases))
+                .find_map(|i| match self.slot(bases, i) {
+                    Value::ExcClass(e) => Some(e),
+                    _ => None,
+                }),
+            _ => None,
+        })
     }
 
     /// True if `class` is `of` or derives from it.
     pub(super) fn derives_from(&self, class: ObjRef, of: ObjRef) -> bool {
-        let mut c = class;
-        for _ in 0..MAX_BASES {
-            if c == of {
-                return true;
-            }
-            match self.as_class(self.slot(c, C_BASE)) {
-                Some(base) => c = base,
-                None => return false,
-            }
-        }
-        false
+        self.in_mro(class, |c| (c == of).then_some(())).is_some()
     }
 
-    /// `name` in a class or its bases.
-    fn class_lookup(&self, class: ObjRef, name: &str) -> Option<Value<'a>> {
-        let mut c = class;
-        for _ in 0..MAX_BASES {
-            let Value::Obj(dict) = self.slot(c, C_DICT) else {
-                return None;
-            };
-            if let Some(v) = self.dict_get_str(dict, name) {
-                return Some(v);
-            }
-            c = self.as_class(self.slot(c, C_BASE))?;
+    /// `name` in a class's own dict.
+    fn own_attr(&self, class: ObjRef, name: &str) -> Option<Value<'a>> {
+        match self.slot(class, C_DICT) {
+            Value::Obj(dict) => self.dict_get_str(dict, name),
+            _ => None,
         }
-        None
+    }
+
+    /// `name` in a class or the classes of its order.
+    fn class_lookup(&self, class: ObjRef, name: &str) -> Option<Value<'a>> {
+        self.in_mro(class, |c| self.own_attr(c, name))
+    }
+
+    /// `name` for `super()` in a method of `owner` called on `this`: in the
+    /// order of `this`'s class, after `owner`.
+    fn super_lookup(&self, owner: ObjRef, this: Value<'a>, name: &str) -> Option<Value<'a>> {
+        let start = self.as_class(this).or_else(|| self.class_of(this));
+        let mut passed = false;
+        let found = self.in_mro(start.unwrap_or(owner), |c| {
+            if passed {
+                return self.own_attr(c, name);
+            }
+            passed = c == owner;
+            None
+        });
+        if passed {
+            return found;
+        }
+        // (`owner` isn't in that order: its own bases)
+        let mut first = true;
+        self.in_mro(owner, |c| {
+            if core::mem::take(&mut first) {
+                None
+            } else {
+                self.own_attr(c, name)
+            }
+        })
+    }
+
+    /// The method resolution order of a class with the bases `bases` (a
+    /// tuple), after the class itself: CPython's C3 merge of each base's
+    /// order and the bases. A tuple, or TypeError for bases that can't be
+    /// ordered (`class C(A, B)` with `B` deriving from `A`) or repeated.
+    #[inline(never)]
+    pub(super) fn class_order(&mut self, bases: ObjRef) -> Result<Value<'a>, Error> {
+        const SEQS: usize = MAX_CLASS_BASES + 1;
+        let mut direct = [0u16; MAX_CLASS_BASES];
+        let mut nd = 0;
+        for i in 0..self.count(bases) {
+            if let Some(c) = self.as_class(self.slot(bases, i)) {
+                let c = c.index() as u16;
+                if nd == MAX_CLASS_BASES || direct[..nd].contains(&c) {
+                    return Err(Error::TypeError); // too many, or a duplicate base
+                }
+                direct[nd] = c;
+                nd += 1;
+            }
+        }
+        // The sequences to merge: each base's order (itself first), then
+        // the bases
+        let mut seqs = [[0u16; MAX_BASES]; SEQS];
+        let mut lens = [0usize; SEQS];
+        for d in 0..nd {
+            let (seq, len) = (&mut seqs[d], &mut lens[d]);
+            let full = self.in_mro(ObjRef::from_index(direct[d] as usize), |c| {
+                if *len == MAX_BASES {
+                    return Some(());
+                }
+                seq[*len] = c.index() as u16;
+                *len += 1;
+                None
+            });
+            if full.is_some() {
+                return Err(Error::TypeError);
+            }
+        }
+        seqs[nd][..nd].copy_from_slice(&direct[..nd]);
+        lens[nd] = nd;
+        let mut heads = [0usize; SEQS];
+        let mut order = [0u16; MAX_BASES];
+        let mut n = 0;
+        loop {
+            let live = |s: usize, heads: &[usize; SEQS]| heads[s] < lens[s];
+            if !(0..=nd).any(|s| live(s, &heads)) {
+                break;
+            }
+            // The first head that is in no sequence's tail
+            let next = (0..=nd)
+                .filter(|&s| live(s, &heads))
+                .map(|s| seqs[s][heads[s]])
+                .find(|c| {
+                    !(0..=nd).any(|t| live(t, &heads) && seqs[t][heads[t] + 1..lens[t]].contains(c))
+                });
+            let Some(c) = next else {
+                return Err(Error::TypeError); // no consistent order
+            };
+            if n == MAX_BASES {
+                return Err(Error::TypeError);
+            }
+            order[n] = c;
+            n += 1;
+            for s in 0..=nd {
+                if live(s, &heads) && seqs[s][heads[s]] == c {
+                    heads[s] += 1;
+                }
+            }
+        }
+        let base = self.sp;
+        let result = (|| {
+            for &c in &order[..n] {
+                self.push(Value::Obj(ObjRef::from_index(c as usize)))?;
+            }
+            self.build(Kind::Tuple, n)?;
+            Ok(self.stack[self.sp - 1])
+        })();
+        self.sp = base;
+        result
     }
 
     fn wrapper_kind(&self, v: Value<'a>) -> Option<(Kind, Value<'a>)> {
@@ -158,15 +287,15 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
 
     /// True if `obj.name` is a method to bind (see `bound_method`).
     pub(super) fn has_class_method(&self, obj: Value<'a>, name: &str) -> bool {
-        let class = match (
-            self.as_class(obj),
-            self.class_of(obj),
-            self.super_parts(obj),
-        ) {
-            (Some(c), _, _) => c,
-            (_, Some(c), _) => c,
-            (_, _, Some((c, _))) => c,
-            _ => return false,
+        if let Some((owner, this)) = self.super_parts(obj) {
+            return match self.super_lookup(owner, this, name) {
+                Some(Value::Func(_)) => true,
+                Some(v) => matches!(self.wrapper_kind(v), Some((Kind::ClassMethod, _))),
+                None => false,
+            };
+        }
+        let Some(class) = self.as_class(obj).or_else(|| self.class_of(obj)) else {
+            return false;
         };
         if let Some(inst) = self.as_instance(obj) {
             if let Value::Obj(dict) = self.slot(inst, I_DICT) {
@@ -349,9 +478,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         args: &[Value<'a>],
         kwargs: Kwargs<'_, 'a>,
     ) -> Option<Result<Value<'a>, Error>> {
-        // `super().name(...)`: look up from the base, bind the original object
-        let (class, receiver, is_class) = if let Some((base, this)) = self.super_parts(obj) {
-            (base, this, self.as_class(this).is_some())
+        // `super().name(...)`: looked up after the method's class, bound to
+        // the original object
+        let sup = self.super_parts(obj);
+        let (class, receiver, is_class) = if let Some((owner, this)) = sup {
+            (owner, this, self.as_class(this).is_some())
         } else if let Some(class) = self.as_class(obj) {
             (class, obj, true)
         } else {
@@ -377,7 +508,16 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 }
             }
         }
-        let Some(v) = self.class_lookup(class, name) else {
+        let found = match sup {
+            Some((owner, this)) => self.super_lookup(owner, this, name),
+            None => self.class_lookup(class, name),
+        };
+        let Some(v) = found else {
+            // `super().__init__()` past the last class: `object`'s, which
+            // does nothing (the end of a chain of cooperating classes)
+            if sup.is_some() && name == "__init__" && args.is_empty() && kwargs.is_empty() {
+                return Some(Ok(Value::None));
+            }
             return Some(Err(Error::AttributeError));
         };
         Some(match (v, self.wrapper_kind(v)) {
@@ -461,20 +601,17 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         result
     }
 
-    /// `super()` inside a method: the base of the method's class, bound to
-    /// its `self` (or `cls`).
+    /// `super()` inside a method: `(the method's class, its self or cls)`,
+    /// looked up after that class in the order of `self`'s class.
     #[inline(never)]
     pub(super) fn make_super(&mut self) -> Result<Value<'a>, Error> {
         let (Some(class), this) = (self.as_class(self.method_class), self.method_self) else {
             let class = super::exceptions::class_by_name("RuntimeError").unwrap_or(0);
             return Err(self.raise_new(class, Some(Value::Str("super(): no arguments"))));
         };
-        let Some(base) = self.as_class(self.slot(class, C_BASE)) else {
-            return Err(Error::AttributeError); // no user-defined base to call
-        };
         let b = self.sp;
         let result = (|| {
-            self.push(Value::Obj(base))?;
+            self.push(Value::Obj(class))?;
             self.push(this)?;
             self.build(Kind::Tuple, 2)?;
             let s = self.stack[self.sp - 1];
@@ -487,7 +624,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         result
     }
 
-    /// `(base class, bound object)` of a `super()` object.
+    /// `(the method's class, bound object)` of a `super()` object.
     fn super_parts(&self, v: Value<'a>) -> Option<(ObjRef, Value<'a>)> {
         match v {
             Value::Obj(r) if self.heap.kind(r) == Kind::Super => {
@@ -500,26 +637,21 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
     /// The class a function was found in, for `super()`: searched in the
     /// class of `this` and its bases.
     pub(super) fn owner_class(&self, this: Value<'a>, f: Value<'a>) -> Value<'a> {
-        let start = self.as_class(this).or_else(|| self.class_of(this));
-        let Some(mut c) = start else {
+        let Some(start) = self.as_class(this).or_else(|| self.class_of(this)) else {
             return Value::None;
         };
-        for _ in 0..MAX_BASES {
-            if let Value::Obj(dict) = self.slot(c, C_DICT) {
-                let n = self.count(dict);
-                if (0..n).any(|i| {
+        let owner = self.in_mro(start, |c| {
+            let Value::Obj(dict) = self.slot(c, C_DICT) else {
+                return None;
+            };
+            (0..self.count(dict))
+                .any(|i| {
                     let v = self.slot(dict, 2 * i + 1);
                     v == f || self.wrapper_kind(v).is_some_and(|(_, w)| w == f)
-                }) {
-                    return Value::Obj(c);
-                }
-            }
-            match self.as_class(self.slot(c, C_BASE)) {
-                Some(base) => c = base,
-                None => break,
-            }
-        }
-        Value::None
+                })
+                .then_some(c)
+        });
+        owner.map_or(Value::None, Value::Obj)
     }
 
     /// Calls `obj.__name__(args)` if the class of the instance `obj` defines it.

@@ -147,7 +147,7 @@ flags |= 1 << 3                   # bitwise & | ^ ~ << >> and augmented assignme
 | Modules | `import m`, `import m as x, n`, `from m import f, C as K`; `m.f(...)`, `m.CONST`, for native modules written in Rust and for your own `m.py` files ([Your own modules](#your-own-modules-py-files)) |
 
 Not supported yet: complex numbers, generators (`yield`), `nonlocal`, starred assignment (`a, *rest = x`),
-multiple inheritance, packages (`import a.b`).
+packages (`import a.b`).
 See [ROADMAP.md](ROADMAP.md) for what's planned.
 
 ### Arithmetic operators
@@ -522,12 +522,28 @@ class Battery(Sensor):
 class SensorError(OSError):                     # your own exceptions
     pass
 
+class Logged:                                   # a mixin
+    @property
+    def label(self):                            # read as bat.label
+        return '[%s]' % self.name
+
+class LoggedBattery(Logged, Battery):           # several bases
+    pass
+
 bat = Battery()
 print(bat, bat.read(), Sensor.made(), isinstance(bat, Sensor))   # battery on pin 35 4120 1 True
+print(LoggedBattery().label)                    # [battery]
 ```
 
-* A class is a heap object with a dict of its attributes; an instance has a dict of its own. Single inheritance:
-  attributes are looked up in the instance, then the class and its bases. `super()` works in methods.
+* A class is a heap object with a dict of its attributes; an instance has a dict of its own. Attributes are looked
+  up in the instance, then the class and its bases. With several bases (`class C(A, B)`, up to 8) the bases are
+  searched in Python's method resolution order (C3, as CPython: a base shared by two comes after both), worked out
+  when the class is made (bases that can't be ordered, or one given twice: `TypeError`). `super()` works in methods
+  and follows the same order from the method's class, so in a diamond each class's `__init__` runs once, and a last
+  `super().__init__()` calls `object`'s, which does nothing. An exception class can take a mixin
+  (`class SensorError(Coded, ValueError)`).
+* `@property` (with `@x.setter`, or `property(get, set)`) makes an attribute read and set through methods; it goes
+  before the instance's own attributes, as in Python, and one without a setter is read-only (`AttributeError`).
 * `__init__`, `__str__`, `__repr__` (also inside lists: `print([p1, p2])`), `__enter__`/`__exit__` (`with obj as x:`),
   `__getitem__`, `__setitem__`, `__delitem__` (`obj[k]`, `obj[k] = v`, `del obj[k]`) and `__len__` are called by
   the interpreter (an instance without them: `TypeError`, as in CPython).
