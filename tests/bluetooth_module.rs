@@ -288,3 +288,43 @@ fn events_wait_for_enable_irq() {
          print('after', got)\n");
     assert_eq!(out, "held []\nafter [5, 5, 6]\n");
 }
+
+/// The thermometer app's decoders (scripts/ble_thermometers.py, from its
+/// entry layout to `rebuild`) in this interpreter: a real ATC1441
+/// advertisement (captured from an ATC_E97699), a stock Xiaomi one, and
+/// pvvx, BTHome v2, MiBeacon and Govee packets.
+#[test]
+fn thermometer_decoders() {
+    let app = include_str!("../micropython-esp32/scripts/ble_thermometers.py");
+    let start = app.find("S_NAME = 0").unwrap();
+    let end = app.find("def rebuild").unwrap();
+    let script = format!(
+        "{}\n\
+         import binascii\n\
+         def run(hexdata):\n\
+         \x20   s = ['', '', None, None, None, None, 0, 0, None, None]\n\
+         \x20   decode(s, binascii.unhexlify(hexdata))\n\
+         \x20   print(s[:6])\n\
+         run('10161a18a4c138e9769900d92c530b8ae2')\n\
+         run('020106111695fe30585b05013764a238c1a4280100')\n\
+         run('0b094c5957534430334d4d43')\n\
+         run('12161a18000000000000bb08a011ab0b570500')\n\
+         run('0e16d2fc400007015d02f3fd030618')\n\
+         run('151695fe5050aa01070000000000000d1004ea000002')\n\
+         run('09ff88ec000349a04d00')\n\
+         run('09ff88ec0080cc793c00')\n",
+        &app[start..end]
+    );
+    let (out, _) = run(&script);
+    assert_eq!(
+        out,
+        "['', 'ATC', 21.7, 44, 83, 2954]\n\
+         ['', 'Xiaomi, encrypted', None, None, None, None]\n\
+         ['LYWSD03MMC', '', None, None, None, None]\n\
+         ['', 'pvvx', 22.35, 45.12, 87, 2987]\n\
+         ['', 'BTHome', -5.25, 61.5, 93, None]\n\
+         ['', 'Xiaomi', 23.4, 51.2, None, None]\n\
+         ['', 'Govee', 21.5, 45.6, 77, None]\n\
+         ['', 'Govee', -5.2, 34.5, 60, None]\n"
+    );
+}

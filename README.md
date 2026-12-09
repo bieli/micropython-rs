@@ -2952,6 +2952,7 @@ terminal against it on a PC without a board.
 | [`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py) | VIBE RADAR: how far away is the other board? ESP-NOW distance from the signal both ways, a radar, an RSSI scope, link stats, hot & cold, boops; TTGO with `L`/`R` buttons, headless (LED, serial) on other boards (`FEATURES=tft,espnow`). For batteries: 30 s without a friend heard or a button pressed, deep sleep (screen off, counted down for 5 s); RESET starts it again |
 | [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) | `espnow`: boards broadcasting to each other and sending direct messages, with no access point; the same script on each (`FEATURES=espnow`) |
 | [`scripts/ble_scanner.py`](micropython-esp32/scripts/ble_scanner.py) | A Bluetooth LE scanner app: the devices around, strongest first, with name, signal, maker and address (`FEATURES=tft,ble`) |
+| [`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py) | BLE thermometers: temperature, humidity and battery of the sensors around (ATC, pvvx, BTHome, Xiaomi, Govee advertisements), 3 to a page (`FEATURES=tft,ble`) |
 | [`scripts/wifi_connect.py`](micropython-esp32/scripts/wifi_connect.py) | `network.WLAN`: scan, connect with error handling, `ifconfig()` (`FEATURES=wifi`) |
 | [`scripts/machine_demo.py`](micropython-esp32/scripts/machine_demo.py) | `from machine import Pin, ADC, PWM, I2C, UART, SPI, WDT`: the `machine` module, checked with two jumper wires |
 | [`scripts/stack_budget.py`](micropython-esp32/scripts/stack_budget.py) | How much native stack calls, blocks and recursion take (`stack_peak()`) |
@@ -3636,6 +3637,25 @@ Microsoft, Samsung, Google, Xiaomi...); a device not heard for 30 s leaves the l
 Checked on FERAL KOI (TTGO, 240 MHz): 12-15 devices in a flat (Xiaomi and ATC thermometers, a MetaWear sensor, a
 Govee light, Apple and Google devices), 45 scans in 3.5 minutes without an error; after them 192 heap objects and 23.7
 KB free.
+
+**BLE thermometers** ([`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py)): the
+temperature, humidity and battery of the sensors around, 3 to a page, read from their advertisements (nothing to pair,
+and the sensors keep their batteries). It reads the formats most cheap sensors send:
+
+| Format | Where it comes from | Sent as |
+|--------|---------------------|---------|
+| ATC1441 | Xiaomi LYWSD03MMC and others with the ATC firmware | service data 0x181A, 13 bytes |
+| pvvx | the same sensors with pvvx's firmware (custom format) | service data 0x181A, 15 bytes |
+| BTHome v2 | pvvx's firmware, Shelly, ESPHome... (unencrypted) | service data 0xFCD2 |
+| Xiaomi MiBeacon | older Xiaomi sensors (LYWSDCGQ, unencrypted) | service data 0xFE95 |
+| Govee | H5072, H5075, H5101... | manufacturer data 0xEC88 |
+
+A sensor with Xiaomi's stock firmware (a LYWSD03MMC as it's sold) sends its values encrypted with a key of its own,
+so it shows as "Xiaomi, encrypted" (flashing it with the ATC/pvvx firmware, from a browser, makes it readable).
+`L` turns the page (hold: back), `R` switches Celsius / Fahrenheit, hold `R` shows or hides the sensors without
+readable values. Checked on FERAL KOI: ATC_E97699 at 21.7-21.8 °C, 44 %, 83 % (2.95 V) and four stock LYWSD03MMC,
+33 scans in 3 minutes without an error; the decoders also against pvvx, BTHome, MiBeacon and Govee packets
+(`tests/bluetooth_module.rs`, the app's own code).
 
 #### Modules
 
