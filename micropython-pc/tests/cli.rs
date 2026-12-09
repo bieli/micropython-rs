@@ -881,8 +881,9 @@ print(uselect.POLLIN, uselect.POLLOUT, uselect.POLLERR, uselect.POLLHUP)
 
 /// Answers HTTP/1.0 requests on `stream` (TLS or plain): `/json` with the
 /// request as JSON, `/slow` 300 ms late, `/abrupt` without TLS's goodbye
-/// (`abrupt` is set: the caller drops the connection as it is), anything
-/// else with its request line.
+/// (`abrupt` is set: the caller drops the connection as it is), `/chunked`
+/// in chunks, redirects (`/r301`, `/r303`, `/r307`, `/elsewhere`, `/loop`),
+/// anything else with its request line.
 fn answer(stream: &mut (impl Read + Write), abrupt: &mut bool) {
     let mut req = Vec::new();
     let mut byte = [0u8; 1];
@@ -903,6 +904,7 @@ fn answer(stream: &mut (impl Read + Write), abrupt: &mut bool) {
     };
     let mut body = vec![0u8; header("Content-Length").parse().unwrap_or(0)];
     let _ = stream.read_exact(&mut body);
+    let (mut status, mut extra) = ("200 OK", String::new());
     let content = match path {
         "/slow" => {
             std::thread::sleep(Duration::from_millis(300));
@@ -912,16 +914,44 @@ fn answer(stream: &mut (impl Read + Write), abrupt: &mut bool) {
             *abrupt = true;
             "no close_notify".to_string()
         }
+        "/chunked" => {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                 7\r\nHello, \r\nA;x=y\r\nin chunks!\r\n0\r\n\r\n"
+            );
+            let _ = stream.flush();
+            return;
+        }
+        // redirects: to an absolute path, a relative one, another port
+        // (the plain server's, in `X-Port`), and for ever
+        "/r301" | "/r303" | "/r307" | "/elsewhere" | "/loop" => {
+            let (s, to) = match path {
+                "/r301" => ("301 Moved Permanently", "/json?from=301".to_string()),
+                "/r303" => ("303 See Other", "/json?from=303".to_string()),
+                "/r307" => ("307 Temporary Redirect", "json?from=307".to_string()),
+                "/elsewhere" => (
+                    "302 Found",
+                    format!("http://127.0.0.1:{}/json?from=302", header("X-Port")),
+                ),
+                _ => ("302 Found", "/loop".to_string()),
+            };
+            status = s;
+            extra = format!("Location: {to}\r\n");
+            "moved".to_string()
+        }
         p if p.starts_with("/json") => format!(
-            r#"{{"method": "{method}", "path": "{p}", "body": "{}", "x": "{}"}}"#,
+            r#"{{"method": "{method}", "path": "{p}", "body": "{}", "x": "{}", "auth": "{}", "type": "{}"}}"#,
             String::from_utf8_lossy(&body).replace('"', "'"),
-            header("X-A")
+            header("X-A"),
+            header("Authorization"),
+            header("Content-Type")
         ),
         _ => head.lines().next().unwrap_or("").to_string(),
     };
     let _ = write!(
         stream,
-        "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nX-Test: yes\r\n\r\n{content}"
+        "HTTP/1.0 {status}\r\nContent-Type: text/plain\r\nX-Test: yes\r\n{extra}\r\n{content}"
     );
     let _ = stream.flush();
 }
@@ -1042,6 +1072,27 @@ r = urequests.post('https://127.0.0.1:%d/json' % port, json={'a': 1})
 print(r.json())
 r = urequests.get('http://127.0.0.1:%d/json?q=1' % plain, headers={'X-A': 'b'})
 print(r.status_code, r.reason, r.json())
+r = urequests.get('https://localhost:%d/r301' % port)
+print(r.status_code, r.url == 'https://localhost:%d/json?from=301' % port, r.json()['path'])
+r = urequests.post('http://127.0.0.1:%d/r303' % plain, data='x=1', headers={'Content-Type': 'text/plain'})
+print(r.json()['method'], r.json()['body'], r.json()['type'])
+r = urequests.put('http://127.0.0.1:%d/r307' % plain, json=[1], auth=('me', 'pw'))
+print(r.json())
+r = urequests.get('https://localhost:%d/elsewhere' % port, headers={'X-Port': str(plain)}, auth=('me', 'pw'))
+print(r.url == 'http://127.0.0.1:%d/json?from=302' % plain, repr(r.json()['auth']))
+r = urequests.get('http://127.0.0.1:%d/r301' % plain, allow_redirects=False)
+print(r.status_code, r.reason, r.headers['Location'], r.text, r.ok)
+try:
+    urequests.get('http://127.0.0.1:%d/loop' % plain)
+except OSError as e:
+    print(e)
+r = urequests.get('https://localhost:%d/chunked' % port)
+print(r.text, r.headers['Transfer-Encoding'], r.raw)
+r = urequests.get('http://127.0.0.1:%d/json' % plain, stream=True)
+print(r.raw.read(9), r.content[-8:], r.raw)
+h = {'X-A': 'kept'}
+r = urequests.post('http://127.0.0.1:%d/json' % plain, json={}, headers=h)
+print(h, r.json()['x'], r.ok)
 try:
     ssl.wrap_socket(socket.socket())
 except OSError as e:
@@ -1069,8 +1120,17 @@ except ValueError:
          timeout 110\n\
          True\n\
          200 yes no close_notify\n\
-         {'method': 'POST', 'path': '/json', 'body': \"{'a': 1}\", 'x': ''}\n\
-         200 OK {'method': 'GET', 'path': '/json?q=1', 'body': '', 'x': 'b'}\n\
+         {'method': 'POST', 'path': '/json', 'body': \"{'a': 1}\", 'x': '', 'auth': '', 'type': 'application/json'}\n\
+         200 OK {'method': 'GET', 'path': '/json?q=1', 'body': '', 'x': 'b', 'auth': '', 'type': ''}\n\
+         200 True /json?from=301\n\
+         GET  \n\
+         {'method': 'PUT', 'path': '/json?from=307', 'body': '[1]', 'x': '', 'auth': 'Basic bWU6cHc=', 'type': 'application/json'}\n\
+         True ''\n\
+         301 Moved Permanently /json?from=301 moved True\n\
+         too many redirects\n\
+         Hello, in chunks! chunked None\n\
+         b'{\"method\"' b'pe\": \"\"}' None\n\
+         {'X-A': 'kept'} kept True\n\
          unconnected 107\n\
          no servers\n",
         "stderr: {}",

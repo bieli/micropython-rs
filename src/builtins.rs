@@ -31,6 +31,7 @@ const NAMES: &[&str] = &[
     "frozenset",
     "bytearray",
     "memoryview",
+    "property",
     "NoneType",
     "function",
     "builtin_function_or_method",
@@ -79,9 +80,9 @@ const NAMES: &[&str] = &[
     // (a value, not a function: what an operator method returns to pass)
     "NotImplemented",
 ];
-const FIRST_FUNCTION: u8 = 19;
+const FIRST_FUNCTION: u8 = 20;
 /// Types that can't be called (`NoneType()`, `function()`, `module()`).
-const FIRST_UNCALLABLE_TYPE: u8 = 13;
+const FIRST_UNCALLABLE_TYPE: u8 = 14;
 
 /// `import builtins`: its attributes are the built-in functions, types and
 /// exception classes (see `Interpreter::builtins_attr`).
@@ -194,6 +195,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Kind::File => "TextIOWrapper",
                 Kind::BoundMethod => "builtin_function_or_method",
                 Kind::Class => "type",
+                Kind::Property => "property",
                 Kind::PyModule => "module",
                 _ if false => "object",
                 _ => "range",
@@ -243,6 +245,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         obj: Value<'a>,
         name: &str,
     ) -> Result<Option<Value<'a>>, Error> {
+        if let Some(found) = self.property_get(obj, name) {
+            return found.map(Some);
+        }
         if let Some(found) = self.object_attr(obj, name) {
             return Ok(found);
         }
@@ -272,6 +277,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             Value::Module(m) => Ok(self.module_attr(m, name).ok()),
             Value::Obj(_) if self.file_attr(obj, name).is_some() => Ok(self.file_attr(obj, name)),
             Value::Obj(r) if self.heap.kind(r) == Kind::MemoryView => Ok(self.view_attr(r, name)),
+            Value::Obj(r) if self.heap.kind(r) == Kind::Property => Ok(match name {
+                "fget" => Some(self.slot(r, 0)),
+                "fset" => Some(self.slot(r, 1)),
+                _ => None,
+            }),
             #[cfg(feature = "stdlib")]
             Value::Obj(r) if self.heap.kind(r) == Kind::Struct => self.struct_attr(r, name),
             Value::Obj(_) if self.exc_class(obj).is_some() => match self.exc_attr(obj, name) {
@@ -297,6 +307,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             "startswith",
             "endswith",
             "find",
+            "rfind",
             "count",
             "replace",
             "split",
@@ -310,13 +321,14 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             "islower",
             "format",
         ];
-        const BYTES: &[&str] = &["hex", "decode", "startswith", "endswith", "find"];
+        const BYTES: &[&str] = &["hex", "decode", "startswith", "endswith", "find", "rfind"];
         const BYTEARRAY: &[&str] = &[
             "hex",
             "decode",
             "startswith",
             "endswith",
             "find",
+            "rfind",
             "append",
             "extend",
             "insert",
@@ -349,6 +361,7 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 Some(Kind::List) => LIST,
                 Some(Kind::Tuple) => &["index", "count"],
                 Some(Kind::MemoryView) => &["hex", "tobytes", "tolist", "release"],
+                Some(Kind::Property) => &["getter", "setter"],
                 Some(Kind::Struct) => {
                     &["pack", "pack_into", "unpack", "unpack_from", "iter_unpack"]
                 }
@@ -561,6 +574,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             )),
             ("classmethod", [f]) => self.method_wrapper(Kind::ClassMethod, *f),
             ("staticmethod", [f]) => self.method_wrapper(Kind::StaticMethod, *f),
+            ("property", [] | [_] | [_, _]) => self.make_property(
+                args.first().copied().unwrap_or(Value::None),
+                args.get(1).copied().unwrap_or(Value::None),
+            ),
             ("super", []) => self.make_super(),
             ("hasattr", [obj, attr]) => {
                 let Some(attr) = self.str_of(*attr) else {

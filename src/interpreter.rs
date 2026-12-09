@@ -3212,6 +3212,9 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             #[cfg(feature = "stdlib")]
             Value::Obj(r) if self.heap.kind(r) == Kind::Struct => self.struct_method(r, attr, args),
+            Value::Obj(r) if self.heap.kind(r) == Kind::Property => {
+                self.property_method(r, attr, args)
+            }
             #[cfg(feature = "framebuf")]
             Value::Obj(r) if self.heap.kind(r) == Kind::FrameBuffer => {
                 self.framebuf_method(r, attr, args)
@@ -5792,6 +5795,7 @@ print(outer(), count)
         }
         let medium = cfg!(all(feature = "classes", feature = "format"));
         for (name, src, expected, enabled) in [
+            case!("base64", cfg!(feature = "stdlib")),
             case!("builtins_values"),
             case!("bytearrays"),
             case!("bytes", cfg!(feature = "stdlib")),
@@ -5819,6 +5823,7 @@ print(outer(), count)
             case!("modules", cfg!(all(feature = "files", feature = "modules"))),
             // (36 methods: more than the medium level's 32 function slots)
             case!("operators", cfg!(feature = "stdlib")),
+            case!("properties", medium),
             case!("readme_examples", medium),
             case!("sets"),
             case!("structs", cfg!(feature = "stdlib")),

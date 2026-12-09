@@ -14,17 +14,28 @@ use crate::{Error, HardwareBridge, Output};
 use crate::{HwFn, Module};
 
 /// `import binascii`: hex conversion, used by tools such as Thonny to move
-/// file contents over the serial port.
+/// file contents over the serial port, and base64 (HTTP's Basic auth, keys
+/// and certificates in text).
 #[cfg(feature = "stdlib")]
 pub(crate) const BINASCII: Module = Module {
     name: "binascii",
-    doc: "Hex conversion of bytes",
+    doc: "Hex and base64 conversion of bytes",
     functions: &[
         HwFn::new("hexlify", "data", "bytes -> lowercase hex digits (bytes)"),
         HwFn::new(
             "unhexlify",
             "hexdigits",
             "hex digits (bytes or str) -> bytes",
+        ),
+        HwFn::new(
+            "b2a_base64",
+            "data",
+            "bytes -> base64 text and '\\n' (bytes)",
+        ),
+        HwFn::new(
+            "a2b_base64",
+            "text",
+            "base64 (bytes or str; other characters skipped) -> bytes",
         ),
     ],
     constants: &[],
@@ -376,6 +387,13 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                     find_bytes(data, needle).map_or(-1, |i| i as i64),
                 ))
             }
+            ("rfind", 1) => {
+                let needle = needle.ok_or(Error::TypeError)?;
+                let last = (0..=data.len().saturating_sub(needle.len()))
+                    .rev()
+                    .find(|&i| data[i..].starts_with(needle));
+                Ok(Value::Int(last.map_or(-1, |i| i as i64)))
+            }
             _ => Err(Error::AttributeError),
         }
     }
@@ -514,7 +532,122 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 }
                 Ok(Value::HBytes(r))
             }
+            ("binascii", "b2a_base64", [v]) => {
+                let n = self.bytes_of(*v).ok_or(Error::TypeError)?.len();
+                self.base64_convert(*v, n.div_ceil(3) * 4 + 1, base64_encode)
+            }
+            ("binascii", "a2b_base64", [v]) => {
+                let text = match self.bytes_of(*v) {
+                    Some(b) => b,
+                    None => self.str_of(*v).ok_or(Error::TypeError)?.as_bytes(),
+                };
+                // binascii.Error in Python (a ValueError)
+                let n = base64_decoded_len(text).ok_or(Error::ValueError)?;
+                self.base64_convert(*v, n, base64_decode)
+            }
             _ => Err(Error::UnknownIdentifier),
+        }
+    }
+
+    /// `convert(v's bytes or text, out)` into new bytes of `len` (`v` read
+    /// after the allocation: the heap may move).
+    fn base64_convert(
+        &mut self,
+        v: Value<'a>,
+        len: usize,
+        convert: fn(&[u8], &mut [u8]),
+    ) -> Result<Value<'a>, Error> {
+        let base = self.sp;
+        let result = (|| {
+            // A memoryview: its bytes copied first
+            let v = if self.is_memoryview(v) {
+                let copy = self.copy_bytes(Kind::Bytes, v)?;
+                self.push(copy)?;
+                copy
+            } else {
+                v
+            };
+            let r = self.alloc_obj(Kind::Bytes, len)?;
+            match v {
+                Value::Bytes(d) => convert(d, self.heap.bytes_mut(r)),
+                Value::Str(t) => convert(t.as_bytes(), self.heap.bytes_mut(r)),
+                Value::HBytes(src) | Value::HStr(src) => {
+                    let (d, out) = self.heap.src_dst(src, r);
+                    convert(d, out);
+                }
+                _ => return Err(Error::TypeError),
+            }
+            Ok(Value::HBytes(r))
+        })();
+        self.sp = base;
+        result
+    }
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// `data` as base64 with `=` padding and a `\n`, into `out` (its length).
+fn base64_encode(data: &[u8], out: &mut [u8]) {
+    for (i, chunk) in data.chunks(3).enumerate() {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        for j in 0..4 {
+            out[4 * i + j] = if j <= chunk.len() {
+                BASE64[(n >> (18 - 6 * j) & 63) as usize]
+            } else {
+                b'='
+            };
+        }
+    }
+    if let Some(last) = out.last_mut() {
+        *last = b'\n';
+    }
+}
+
+fn base64_value(c: u8) -> Option<u8> {
+    BASE64.iter().position(|&x| x == c).map(|i| i as u8)
+}
+
+/// The bytes base64 `text` holds, or `None` if its padding is wrong (as
+/// CPython, characters outside the alphabet are skipped; the data ends at
+/// the first `=`).
+fn base64_decoded_len(text: &[u8]) -> Option<usize> {
+    let mut digits = 0;
+    let mut pads = 0;
+    for &c in text {
+        if c == b'=' {
+            pads += 1;
+        } else if pads == 0 && base64_value(c).is_some() {
+            digits += 1;
+        }
+    }
+    match digits % 4 {
+        0 => Some(digits / 4 * 3),
+        1 => None,
+        rem if pads >= 4 - rem => Some(digits / 4 * 3 + rem - 1),
+        _ => None, // Incorrect padding
+    }
+}
+
+fn base64_decode(text: &[u8], out: &mut [u8]) {
+    let (mut acc, mut bits, mut at) = (0u32, 0, 0);
+    for &c in text {
+        if c == b'=' {
+            break;
+        }
+        let Some(v) = base64_value(c) else { continue };
+        acc = acc << 6 | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            if at < out.len() {
+                out[at] = (acc >> bits) as u8;
+                at += 1;
+            }
         }
     }
 }

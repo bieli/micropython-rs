@@ -1,0 +1,17 @@
+b'\n' True True
+b'Zg==\n' True True
+b'Zm8=\n' True True
+b'Zm9v\n' True True
+b'Zm9vYg==\n' True True
+b'Zm9vYmE=\n' True True
+b'Zm9vYmFy\n' True True
+b'AAECAwQFBgcICQoLDA0ODxAR' True True
+b'bWU6cHc=\n' True True
+b'eXp3\n' True True
+b'foobar' b'f' b'fo' b'f'
+error Zg
+error Zm8
+error Z
+error Zg=
+3 7 9 1 3 3 1
+3 -1 5 2 -1

@@ -1,0 +1,10 @@
+42 1
+50 100 2
+110
+mV sensor 5
+read-only
+property True None
+True mV
+sub 2
+unreadable
+True

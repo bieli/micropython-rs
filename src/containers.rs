@@ -285,10 +285,14 @@ pub(crate) fn render(
                 sink(" object>");
                 return;
             }
-            if matches!(kind, Kind::ClassMethod | Kind::StaticMethod | Kind::Super) {
+            if matches!(
+                kind,
+                Kind::ClassMethod | Kind::StaticMethod | Kind::Property | Kind::Super
+            ) {
                 sink(match kind {
                     Kind::ClassMethod => "<classmethod object>",
                     Kind::StaticMethod => "<staticmethod object>",
+                    Kind::Property => "<property object>",
                     _ => "<super object>",
                 });
                 return;

@@ -87,6 +87,8 @@ pub enum Kind {
     Instance,
     ClassMethod,
     StaticMethod,
+    /// `property(fget, fset)`: `(fget, fset)`, `None` for one not given.
+    Property,
     Super,
     /// A function made inside a function: `(function, dict of the values
     /// of the enclosing function's variables when it was made)`.
@@ -112,6 +114,7 @@ impl Kind {
                 | Kind::Instance
                 | Kind::ClassMethod
                 | Kind::StaticMethod
+                | Kind::Property
                 | Kind::Super
                 | Kind::Closure
                 | Kind::PyModule

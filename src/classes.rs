@@ -12,6 +12,10 @@
 // function found in a class becomes a method: called on an instance, the
 // instance is passed as `self`; a `classmethod` gets the class instead.
 //
+// A `property` in a class (`@property`, `@x.setter`, `property(get, set)`)
+// is read and set through its functions on an instance, before the
+// instance's own attributes (as in Python: it's a data descriptor).
+//
 // A class derived from an exception class (`class MyError(ValueError)`)
 // makes exception objects (see `exceptions.rs`) that remember the class, so
 // `raise MyError('x')` / `except MyError` work. Such classes can't have
@@ -219,6 +223,71 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         None
     }
 
+    /// The `property` `name` of `obj`'s class, if `obj` is an instance:
+    /// its `(fget, fset)`.
+    fn instance_property(&self, obj: Value<'a>, name: &str) -> Option<(Value<'a>, Value<'a>)> {
+        let inst = self.as_instance(obj)?;
+        let class = self.as_class(self.slot(inst, I_CLASS))?;
+        match self.class_lookup(class, name)? {
+            Value::Obj(p) if self.heap.kind(p) == Kind::Property => {
+                Some((self.slot(p, 0), self.slot(p, 1)))
+            }
+            _ => None,
+        }
+    }
+
+    /// `obj.name` through a `property` (its getter's result), or `None` if
+    /// `name` isn't one.
+    pub(super) fn property_get(
+        &mut self,
+        obj: Value<'a>,
+        name: &str,
+    ) -> Option<Result<Value<'a>, Error>> {
+        let (get, _) = self.instance_property(obj, name)?;
+        Some(match get {
+            Value::None => Err(Error::AttributeError), // unreadable
+            f => self.call_with_first(f, obj, &[], &[]),
+        })
+    }
+
+    /// `property(fget, fset)`.
+    pub(super) fn make_property(
+        &mut self,
+        get: Value<'a>,
+        set: Value<'a>,
+    ) -> Result<Value<'a>, Error> {
+        let base = self.sp;
+        let result = (|| {
+            self.push(get)?;
+            self.push(set)?;
+            self.build(Kind::Tuple, 2)?;
+            let p = self.stack[self.sp - 1];
+            if let Value::Obj(r) = p {
+                self.heap.set_kind(r, Kind::Property);
+            }
+            Ok(p)
+        })();
+        self.sp = base;
+        result
+    }
+
+    /// `prop.setter(f)` / `prop.getter(f)`: a new property with `f` in
+    /// place of that function (`@temperature.setter`).
+    pub(super) fn property_method(
+        &mut self,
+        p: ObjRef,
+        name: &str,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>, Error> {
+        let (get, set) = (self.slot(p, 0), self.slot(p, 1));
+        match (name, args) {
+            ("getter", [f]) => self.make_property(*f, set),
+            ("setter", [f]) => self.make_property(get, *f),
+            ("getter" | "setter", _) => Err(Error::TypeError),
+            _ => Err(Error::AttributeError),
+        }
+    }
+
     /// `obj.name = v` for instances and classes.
     pub(super) fn set_attr(
         &mut self,
@@ -226,6 +295,12 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         name: &'a str,
         v: Value<'a>,
     ) -> Result<(), Error> {
+        if let Some((_, set)) = self.instance_property(obj, name) {
+            if set == Value::None {
+                return Err(Error::AttributeError); // can't set attribute
+            }
+            return self.call_with_first(set, obj, &[v], &[]).map(|_| ());
+        }
         let dict = if let Some(inst) = self.as_instance(obj) {
             self.slot(inst, I_DICT)
         } else if let Some(class) = self.as_class(obj) {
@@ -285,6 +360,15 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 .filter(|_| self.as_instance(obj).is_some())?;
             (class, obj, false)
         };
+        if let Some(found) = self.property_get(obj, name) {
+            // `obj.prop(args)`: what the getter gives, called
+            return Some(found.and_then(|f| {
+                let base = self.sp;
+                let result = self.push(f).and_then(|()| self.call_value(f, args, kwargs));
+                self.sp = base;
+                result
+            }));
+        }
         if let Some(inst) = self.as_instance(obj) {
             // A function stored on the instance itself isn't a method
             if let Value::Obj(dict) = self.slot(inst, I_DICT) {

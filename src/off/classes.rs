@@ -71,6 +71,32 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         Err(Error::NotEnabled)
     }
 
+    /// `property(fget, fset)`.
+    pub(super) fn make_property(
+        &mut self,
+        _get: Value<'a>,
+        _set: Value<'a>,
+    ) -> Result<Value<'a>, Error> {
+        Err(Error::NotEnabled)
+    }
+
+    pub(super) fn property_get(
+        &mut self,
+        _obj: Value<'a>,
+        _name: &str,
+    ) -> Option<Result<Value<'a>, Error>> {
+        None
+    }
+
+    pub(super) fn property_method(
+        &mut self,
+        _p: ObjRef,
+        _name: &str,
+        _args: &[Value<'a>],
+    ) -> Result<Value<'a>, Error> {
+        Err(Error::NotEnabled)
+    }
+
     /// `super()`.
     pub(super) fn make_super(&mut self) -> Result<Value<'a>, Error> {
         Err(Error::NotEnabled)

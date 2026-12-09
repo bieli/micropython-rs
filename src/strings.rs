@@ -742,9 +742,10 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             ("join", 1) => self.join(s, args[0]),
             ("startswith", 1) => Ok(Value::Bool(text.starts_with(self.arg_str(args, 0)?))),
             ("endswith", 1) => Ok(Value::Bool(text.ends_with(self.arg_str(args, 0)?))),
-            ("find", 1..=3) => {
+            ("find" | "rfind", 1..=3) => {
                 let needle = self.arg_str(args, 0)?;
                 // find(sub[, start[, end]]): the bounds as a slice's
+                // (rfind: the last match)
                 // (negative from the end, clamped), in characters
                 let (from, to) = if args.len() > 1 {
                     let n = text.chars().count() as i64;
@@ -770,7 +771,12 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
                 } else {
                     char_to_byte(text, to)
                 };
-                Ok(Value::Int(match text[start..end].find(needle) {
+                let found = if name == "rfind" {
+                    text[start..end].rfind(needle)
+                } else {
+                    text[start..end].find(needle)
+                };
+                Ok(Value::Int(match found {
                     Some(at) => (from + text[start..start + at].chars().count()) as i64,
                     None => -1,
                 }))
