@@ -12,11 +12,12 @@
 # Thermometers (Xiaomi LYWSD03MMC and MHO-C401) show their temperature and
 # humidity in the list once read. Stock firmware sends them only over GATT
 # (its advertisements are encrypted); ATC and pvvx custom firmware put them
-# in the advertisements (service data 0x181A), read with every scan. The
-# thermometers view (hold RIGHT in one's details) shows the 5 strongest,
-# with temperature, humidity and battery, and reads the stock ones one
-# after another (connect, read characteristic ebe0ccc1, disconnect), again
-# every 30 s (LEFT: now, RIGHT: back). Their battery % is worked out from
+# in the advertisements (service data 0x181A, or BTHome v2 0xFCD2), read
+# with every scan. The thermometers view (hold RIGHT in one's details)
+# shows them strongest first, 5 to a page, with temperature, humidity and
+# battery, and reads the page's stock ones one after another (connect,
+# read characteristic ebe0ccc1, disconnect), again every 30 s (LEFT: next
+# page, or with one page read now; hold LEFT: read now; RIGHT: back). Their battery % is worked out from
 # the voltage (2.2 to 3.1 V, as ATC does): stock firmware says 99-100 %.
 #
 # Connected, it shows what the device tells about itself over GATT: its
@@ -187,6 +188,42 @@ def decode(addr, adv):
                     c -= 65536
                 readings[addr] = (c, (d[8] | d[9] << 8) // 100, d[12], d[10] | d[11] << 8, time.ticks_ms(), 0)
                 kind = 2
+            elif u == 0xFCD2 and not d[0] & 1:
+                # BTHome v2, unencrypted (pvvx's firmware sends it too):
+                # objects, an id and a value each; a packet with only some
+                # of them updates those
+                r = readings.get(addr)
+                v = list(r) if r else [None, 0, 0, 0, 0, 0]
+                j = 1
+                while j + 1 < len(d):
+                    o = d[j]
+                    if o in (0x00, 0x01, 0x09, 0x2E, 0x3A):
+                        # 1 byte: packet id, battery %, count, humidity %,
+                        # button
+                        if o == 0x01:
+                            v[2] = d[j + 1]
+                        elif o == 0x2E:
+                            v[1] = d[j + 1]
+                        j += 2
+                    elif o in (0x02, 0x03, 0x0C, 0x45) and j + 2 < len(d):
+                        # 2 bytes: temperature (0.01 C; 0x45: 0.1 C),
+                        # humidity (0.01 %), battery mV
+                        c = d[j + 1] | d[j + 2] << 8
+                        if o == 0x03:
+                            v[1] = c // 100
+                        elif o == 0x0C:
+                            v[3] = c
+                        else:
+                            if c > 32767:
+                                c -= 65536
+                            v[0] = c if o == 0x02 else c * 10
+                        j += 3
+                    else:
+                        break   # an object not known here: its size neither
+                if v[0] is not None:
+                    v[4] = time.ticks_ms()
+                    readings[addr] = tuple(v)
+                    kind = 2
             elif u == 0xFE95 and kind == 0 and (d[2] | d[3] << 8) in (0x055B, 0x0387):
                 kind = 1
         i += 1 + n
@@ -816,32 +853,47 @@ def read_thermo(addr):
 
 
 def thermo_table():
-    # The thermometers found (the 5 strongest): temperature, humidity and
-    # battery. Stock Xiaomi ones are read over GATT one after another
-    # (connect, read, disconnect), again every 30 s; the ones with custom
-    # firmware tell theirs in their advertisements, scanned for between the
-    # rounds. LEFT: read now, RIGHT: back. (The rows are drawn here, not by
-    # a function of their own: the function slots are all but used up)
+    # The thermometers found, strongest first, 5 to a page: temperature,
+    # humidity and battery. The page's stock Xiaomi ones are read over GATT
+    # one after another (connect, read, disconnect), again every 30 s; the
+    # ones with custom firmware tell theirs in their advertisements,
+    # scanned for between the rounds. LEFT: next page (one page: read now),
+    # hold LEFT: read now, RIGHT: back. (The rows are drawn here, not by a
+    # function of their own: the function slots are all but used up)
     th = []
     for a in devices:
-        if heard[a][E_KIND] and len(th) < 5:
+        if heard[a][E_KIND]:
             th.append(a)
     status = [''] * len(th)
     dirty = [True] * len(th)
-    title('thermometers  L: read  R: back', display.GREEN)
-    display.fill_rect(0, TOP, WIDTH, HEIGHT - TOP, display.BLACK)
+    pages = (len(th) + 4) // 5
+    page = 0
+    drawn = -1      # the page on screen
     k = -1          # the row a round is at (-1: between rounds)
     due = time.ticks_ms()
     shown = time.ticks_ms()
     b = buttons.NONE
     while b != buttons.RIGHT and b != buttons.RIGHT_LONG:
-        if (b == buttons.LEFT or b == buttons.LEFT_LONG) and k < 0:
+        if b == buttons.LEFT and pages > 1:
+            # (a round on the old page stops; the new page's starts)
+            page = (page + 1) % pages
+            k = -1
             due = time.ticks_ms()
+        elif (b == buttons.LEFT or b == buttons.LEFT_LONG) and k < 0:
+            due = time.ticks_ms()
+        if page != drawn:
+            drawn = page
+            if pages > 1:
+                title('thermometers %d/%d L: page R: back' % (page + 1, pages), display.GREEN)
+            else:
+                title('thermometers  L: read  R: back', display.GREEN)
+            display.fill_rect(0, TOP, WIDTH, HEIGHT - TOP, display.BLACK)
+            dirty = [True] * len(th)
         if k < 0 and time.ticks_diff(time.ticks_ms(), due) >= 0:
             # a round: no scanning while connecting
             ble.gap_scan(None)
-            k = 0
-        elif k >= len(th):
+            k = page * 5
+        elif k >= min(len(th), page * 5 + 5):
             k = -1
             due = time.ticks_add(time.ticks_ms(), 30000)
             ble.gap_scan(0, 30000, 30000, False)
@@ -869,13 +921,13 @@ def thermo_table():
         if time.ticks_diff(time.ticks_ms(), shown) >= 5000:
             shown = time.ticks_ms()
             dirty = [True] * len(th)
-        for i in range(len(th)):
+        for i in range(page * 5, min(len(th), page * 5 + 5)):
             if not dirty[i]:
                 continue
             # row i: the address' end, how old the values are (or what
             # went wrong), temperature, humidity, battery
             dirty[i] = False
-            y = TOP + i * 22
+            y = TOP + (i - page * 5) * 22
             display.fill_rect(0, y, WIDTH, 21, ROW_BG)
             r = readings.get(th[i])
             display.font(1)

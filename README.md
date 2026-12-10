@@ -350,7 +350,10 @@ A `while` loop keeps a copy of the parser (96 bytes) from its header and jumps b
 A `def` stores where its body starts (a `ParserMark`: the source, the offset, line and indentation of its first
 token, 28 bytes on a 32-bit chip) and rebuilds the parser there for each call; its parameters' names are offsets into
 the same text. A function takes 116 bytes of the function table on a 32-bit chip (200 with a parser copy and `&str`
-names: 96 slots are 8 KB smaller). A block that doesn't run is still parsed, so syntax errors are always reported.
+names: 96 slots are 8 KB smaller). A top-level `def` function is found by its name in that table, not in a variable,
+so it costs no variable slot; a new `def` of the same name takes a new slot (the old function stays callable through
+`g = f` taken before, as in Python, and is collected once nothing refers to it; `del f` the same). A block that
+doesn't run is still parsed, so syntax errors are always reported.
 The trade-off is speed: loop bodies are parsed again on every pass. The planned bytecode compiler will remove that cost.
 
 Limits (in `src/interpreter.rs`), for the `full` [feature level](#feature-levels) (`minimal` / `medium` in brackets):
@@ -2749,8 +2752,8 @@ tools/mpy.py watch scripts/blink.py --save   # ... and keep each version as main
 tools/mpy.py run scripts/blink.py        # run a file and print its output (no reflashing)
 tools/mpy.py exec "print(6 * 7)"
 tools/mpy.py save scripts/blink.py       # store as main.py in flash: it runs at every boot
-                                         # (a .py over 32704 bytes goes without its comment lines,
-                                         # left empty: tracebacks keep the source's line numbers)
+                                         # (a .py over 32704 bytes goes without its comments, their
+                                         # lines left empty: tracebacks keep the source's line numbers)
 tools/mpy.py cat                         # print the saved main.py
 tools/mpy.py erase                       # remove it (the built-in script runs again)
 tools/mpy.py reset                       # soft reset, as Ctrl-D: runs main.py again
@@ -3705,17 +3708,20 @@ overview redrawn ~33 times and each bar page ~25 times in 20 s, 4 runs in a row 
 
 Thermometers in the scanner: Xiaomi LYWSD03MMC and MHO-C401 sensors show their temperature and humidity in the list
 (instead of the maker) and in their details once read. With ATC or pvvx custom firmware they come with every scan
-(service data 0x181A); stock firmware encrypts its advertisements, so those are read over GATT: connect, read
+(service data 0x181A, or BTHome v2: pvvx's firmware can send either); stock firmware encrypts its advertisements, so those are read over GATT: connect, read
 characteristic `ebe0ccc1` (service `ebe0ccb0`: 5 bytes, temperature in 0.01 C, humidity in %, battery in mV),
-disconnect. In a thermometer's details, hold `R` for the thermometers view: the 5 strongest, one row each with the
-address' end, how old the reading is, temperature, humidity, a battery gauge with % and volts. It reads the stock ones
-one after another, again every 30 s (`L`: now, `R`: back), and between the rounds scans for the custom-firmware ones'
+disconnect. In a thermometer's details, hold `R` for the thermometers view: all of them, strongest first, 5 to a page,
+one row each with the address' end, how old the reading is, temperature, humidity, a battery gauge with % and volts.
+It reads the page's stock ones one after another, again every 30 s (`L`: next page, which is read at once, or with one
+page read now; hold `L`: read now; `R`: back), and between the rounds scans for the custom-firmware ones'
 advertisements. The battery % is worked out from the voltage (2.2 to 3.1 V, as ATC's firmware does): the stock
 firmware's battery level says 99-100 % whatever the voltage. A link far away often drops right after connecting, so
 each sensor gets a second try. Checked on FERAL KOI with 5 LYWSD03MMC around (4 stock, 1 ATC; -61 to -89 dBm): all 5
 read in each round, a round 7-12 s (the first looks up the characteristic's handle), 24.2 / 20.3 / 20.6 / 22.4 C, 45-51
-%, 2.79-2.95 V; stack peak 75 of 92 KB. The app is now 39 KB: `tools/mpy.py save` stores it without its comment lines
-(31 KB; the board keeps 32704 bytes a file). It also has to stay within 20 functions: a sort's `lambda` key and a
+%, 2.79-2.95 V; stack peak 75 of 92 KB. Pages checked with 2 rows a page (3 pages: each `L` read the new page, then back
+to the first), BTHome against pvvx-style packets (25.06 C, 50 %, 100 %; a packet with only the voltage adds it). The
+app is now 42 KB: `tools/mpy.py save` stores it without its comments (31 KB; the board keeps 32704 bytes a file, and
+`save` soft-resets first: the stopped script's memory left no room to write one this big). It also has to stay within 20 functions: a sort's `lambda` key and a
 function for the rows were 2 too many with the test's simulated buttons (MemoryError), so the list is sorted by
 insertion and the rows are drawn in the view's loop.
 
@@ -3732,7 +3738,10 @@ and the sensors keep their batteries). It reads the formats most cheap sensors s
 | Govee | H5072, H5075, H5101... | manufacturer data 0xEC88 |
 
 A sensor with Xiaomi's stock firmware (a LYWSD03MMC as it's sold) sends its values encrypted with a key of its own,
-so it shows as "Xiaomi, encrypted" (flashing it with the ATC/pvvx firmware, from a browser, makes it readable).
+so it shows as "Xiaomi, encrypted" (flashing it with the ATC/pvvx firmware, from a browser, makes it readable:
+pvvx's [TelinkMiFlasher](https://pvvx.github.io/ATC_MiThermometer/TelinkMiFlasher.html) page in Chrome or Edge, which
+talks to the sensor over Web Bluetooth: Connect, Do Activation, then the custom firmware's OTA; the stock firmware can
+be flashed back the same way).
 `L` turns the page (hold: back), `R` switches Celsius / Fahrenheit, hold `R` shows or hides the sensors without
 readable values. Checked on FERAL KOI: ATC_E97699 at 21.7-21.8 °C, 44 %, 83 % (2.95 V) and four stock LYWSD03MMC,
 33 scans in 3 minutes without an error; the decoders also against pvvx, BTHome, MiBeacon and Govee packets
