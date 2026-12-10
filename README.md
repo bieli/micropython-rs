@@ -2749,6 +2749,8 @@ tools/mpy.py watch scripts/blink.py --save   # ... and keep each version as main
 tools/mpy.py run scripts/blink.py        # run a file and print its output (no reflashing)
 tools/mpy.py exec "print(6 * 7)"
 tools/mpy.py save scripts/blink.py       # store as main.py in flash: it runs at every boot
+                                         # (a .py over 32704 bytes goes without its comment lines,
+                                         # left empty: tracebacks keep the source's line numbers)
 tools/mpy.py cat                         # print the saved main.py
 tools/mpy.py erase                       # remove it (the built-in script runs again)
 tools/mpy.py reset                       # soft reset, as Ctrl-D: runs main.py again
@@ -3688,7 +3690,7 @@ now the stack peaks at 71 of 92 KB).
 |------|------|
 | `L` | Next device (hold: previous) |
 | `R` | Details: name, RSSI, bars, address and its type, maker, advertising type (again: back to the list) |
-| hold `R` | Scan again (5 s): a new list; in the details of a connectable device: connect (any button: back) |
+| hold `R` | Scan again (5 s): a new list; in the details of a connectable device: connect (any button: back); of a thermometer: the thermometers view |
 
 Checked on FERAL KOI (TTGO, 240 MHz): 12-15 devices in a flat (Xiaomi and ATC thermometers, a MetaWear sensor, a
 Govee light, Apple and Google devices), 45 scans in 3.5 minutes without an error; after them 192 heap objects and 23.7
@@ -3700,6 +3702,22 @@ the accelerometer 155 updates in 15.5 s; stack peak 79 of 92 KB), a Xiaomi LYWSD
 with the buttons simulated): pressure 990.8 hPa, light 18 lx, chip 20.0 C, board 21.6 C, battery 96 % 3.89 V,
 acceleration 0.07 / -0.07 / -1.00 g lying still, rotation about 0.2 deg/s, field 76 / -24 / 10 uT (uncalibrated); the
 overview redrawn ~33 times and each bar page ~25 times in 20 s, 4 runs in a row without an error (stack peak 84 KB).
+
+Thermometers in the scanner: Xiaomi LYWSD03MMC and MHO-C401 sensors show their temperature and humidity in the list
+(instead of the maker) and in their details once read. With ATC or pvvx custom firmware they come with every scan
+(service data 0x181A); stock firmware encrypts its advertisements, so those are read over GATT: connect, read
+characteristic `ebe0ccc1` (service `ebe0ccb0`: 5 bytes, temperature in 0.01 C, humidity in %, battery in mV),
+disconnect. In a thermometer's details, hold `R` for the thermometers view: the 5 strongest, one row each with the
+address' end, how old the reading is, temperature, humidity, a battery gauge with % and volts. It reads the stock ones
+one after another, again every 30 s (`L`: now, `R`: back), and between the rounds scans for the custom-firmware ones'
+advertisements. The battery % is worked out from the voltage (2.2 to 3.1 V, as ATC's firmware does): the stock
+firmware's battery level says 99-100 % whatever the voltage. A link far away often drops right after connecting, so
+each sensor gets a second try. Checked on FERAL KOI with 5 LYWSD03MMC around (4 stock, 1 ATC; -61 to -89 dBm): all 5
+read in each round, a round 7-12 s (the first looks up the characteristic's handle), 24.2 / 20.3 / 20.6 / 22.4 C, 45-51
+%, 2.79-2.95 V; stack peak 75 of 92 KB. The app is now 39 KB: `tools/mpy.py save` stores it without its comment lines
+(31 KB; the board keeps 32704 bytes a file). It also has to stay within 20 functions: a sort's `lambda` key and a
+function for the rows were 2 too many with the test's simulated buttons (MemoryError), so the list is sorted by
+insertion and the rows are drawn in the view's loop.
 
 **BLE thermometers** ([`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py)): the
 temperature, humidity and battery of the sensors around, 3 to a page, read from their advertisements (nothing to pair,

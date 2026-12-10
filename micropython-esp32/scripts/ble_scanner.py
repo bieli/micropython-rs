@@ -6,7 +6,18 @@
 #
 #   LEFT  button (GPIO0):  next device           (hold: previous device)
 #   RIGHT button (GPIO35): show / close details  (hold: scan again;
-#                          in the details: connect)
+#                          in the details: connect; a thermometer's:
+#                          the thermometers)
+#
+# Thermometers (Xiaomi LYWSD03MMC and MHO-C401) show their temperature and
+# humidity in the list once read. Stock firmware sends them only over GATT
+# (its advertisements are encrypted); ATC and pvvx custom firmware put them
+# in the advertisements (service data 0x181A), read with every scan. The
+# thermometers view (hold RIGHT in one's details) shows the 5 strongest,
+# with temperature, humidity and battery, and reads the stock ones one
+# after another (connect, read characteristic ebe0ccc1, disconnect), again
+# every 30 s (LEFT: now, RIGHT: back). Their battery % is worked out from
+# the voltage (2.2 to 3.1 V, as ATC does): stock firmware says 99-100 %.
 #
 # Connected, it shows what the device tells about itself over GATT: its
 # name, maker, model, serial and firmware (Device Information), battery
@@ -31,7 +42,8 @@
 #   running: connected to a MetaWear, connect_view's and mw_live's (~116).
 #   So the GATT reading has a function of its own (its locals go away),
 #   and the drawing is inline.
-# - Functions: room for 20 next to `machine` and `bluetooth`; 14 here.
+# - Functions: room for 20 next to `machine` and `bluetooth` (a lambda and
+#   a method take one too; more: MemoryError); 17 here.
 # - Stack: about 7 nested Python calls. So the irq handler only stores
 #   what came (no calls of its own); the list is worked out after each
 #   scan; the screen is drawn with the callbacks held back
@@ -43,6 +55,8 @@
 # No print() while the UI is up: on the TTGO, printed text is drawn on the
 # screen too.
 # Make it start at every boot:  tools/mpy.py save scripts/ble_scanner.py
+# (the file is over the board's 32704 bytes a file: mpy.py saves it
+# without its comment lines, line numbers kept)
 import display
 import buttons
 import machine
@@ -96,6 +110,7 @@ E_RESP = 5
 E_NAME = 6
 E_MAKER = 7
 E_LABEL = 8
+E_KIND = 9      # a thermometer: 1 read over GATT, 2 readings advertised
 heard = {}
 scan_done = False
 scanning = False
@@ -117,7 +132,7 @@ def irq(event, data):
         if e is None:
             if len(heard) >= MAX_DEVICES:
                 return
-            e = [0, 0, 0, 0, None, None, '', '', '']
+            e = [0, 0, 0, 0, None, None, '', '', '', 0]
             heard[addr] = e
         e[E_RSSI] = data[3]
         if data[2] == 4:
@@ -128,6 +143,54 @@ def irq(event, data):
             e[E_RAW] = data[4]
     elif event == 6:
         scan_done = True
+
+
+# --- Thermometers (Xiaomi LYWSD03MMC and alike) ---
+# Readings per address, kept across scans: (temperature in 0.01 C,
+# humidity %, battery %, battery mV, when read (ticks_ms), the GATT handle
+# it was read from or 0)
+readings = {}
+# Stock Xiaomi firmware: its readings only over GATT (the advertisements
+# are encrypted), in characteristic ebe0ccc1 of service ebe0ccb0: 5 bytes,
+# temperature (0.01 C) and battery (mV) little-endian, humidity (%)
+XI_SERVICE = bluetooth.UUID('ebe0ccb0-7a0a-4b0c-8a1a-6ff2997da3a6')._b
+XI_DATA = bluetooth.UUID('ebe0ccc1-7a0a-4b0c-8a1a-6ff2997da3a6')._b
+
+
+def decode(addr, adv):
+    # A thermometer's advertisement: 2 when it has the readings in it (ATC
+    # or pvvx custom firmware: service data 0x181A; stored in readings), 1
+    # a stock Xiaomi thermometer (Mi service data 0xFE95 from a LYWSD03MMC
+    # or MHO-C401: read over GATT), else 0
+    kind = 0
+    i = 0
+    while adv is not None and i + 1 < len(adv):
+        n = adv[i]
+        if n == 0 or i + 1 + n > len(adv):
+            break
+        if adv[i + 1] == 0x16 and n >= 7:
+            u = adv[i + 2] | adv[i + 3] << 8
+            d = adv[i + 4:i + 1 + n]
+            if u == 0x181A and len(d) == 13:
+                # ATC1441: MAC, temperature (0.1 C), humidity, battery %,
+                # battery mV, big-endian
+                c = d[6] << 8 | d[7]
+                if c > 32767:
+                    c -= 65536
+                readings[addr] = (c * 10, d[8], d[9], d[10] << 8 | d[11], time.ticks_ms(), 0)
+                kind = 2
+            elif u == 0x181A and len(d) >= 15:
+                # pvvx: MAC, temperature (0.01 C), humidity (0.01 %),
+                # battery mV, battery %, little-endian
+                c = d[6] | d[7] << 8
+                if c > 32767:
+                    c -= 65536
+                readings[addr] = (c, (d[8] | d[9] << 8) // 100, d[12], d[10] | d[11] << 8, time.ticks_ms(), 0)
+                kind = 2
+            elif u == 0xFE95 and kind == 0 and (d[2] | d[3] << 8) in (0x055B, 0x0387):
+                kind = 1
+        i += 1 + n
+    return kind
 
 
 def rebuild():
@@ -167,6 +230,8 @@ def rebuild():
                         elif uuid == 0xFD6F:
                             e[E_MAKER] = 'exposure'
                     i += 1 + n
+            if not e[E_KIND]:
+                e[E_KIND] = decode(addr, e[E_RAW])
             e[E_RAW] = None
             e[E_RESP] = None
             label = e[E_NAME]
@@ -175,8 +240,12 @@ def rebuild():
             while len(label) > 1 and display.text_width(label) > 132:
                 label = label[:-1]
             e[E_LABEL] = label
-        devices.append(addr)
-    devices.sort(key=lambda a: -heard[a][E_RSSI])
+        # (in its place by signal: a sort with a key would take a lambda,
+        # and the function slots are all but used up)
+        k = 0
+        while k < len(devices) and heard[devices[k]][E_RSSI] >= e[E_RSSI]:
+            k += 1
+        devices.insert(k, addr)
     sel = 0
     first = 0
 
@@ -209,8 +278,11 @@ def draw_row(i):
     text = '%d dBm' % rssi
     display.text(WIDTH - 6 - display.text_width(text), y + 3, text, display.WHITE, bg)
     info = e[E_MAKER] if e[E_MAKER] else ADV.split()[e[E_ADV]]
+    r = readings.get(devices[i])
+    if r:
+        info = '%.1f C  %d %%' % (r[0] / 100, r[1])
     display.text(WIDTH - 6 - display.text_width(info), y + 14, info,
-                 display.WHITE if i == sel else DIM, bg)
+                 display.YELLOW if r else (display.WHITE if i == sel else DIM), bg)
 
 
 def draw_list():
@@ -255,11 +327,15 @@ def draw_details():
         display.fill_rect(WIDTH - 36 + b * 6, TOP + 50 - h, 4, h, COLORS[n] if b < n else OFF)
     mac = ':'.join(['%02x' % b for b in addr])
     display.text(8, TOP + 60, mac + ('  random' if e[E_ATYPE] else '  public'), display.WHITE, ROW_BG)
-    display.text(8, TOP + 74, 'maker ' + (e[E_MAKER] if e[E_MAKER] else '-'), display.WHITE, ROW_BG)
+    r = readings.get(addr)
+    if r:
+        display.text(8, TOP + 74, '%.1f C   humidity %d %%   battery %d %%' % (r[0] / 100, r[1], r[2]),
+                     display.YELLOW, ROW_BG)
+    else:
+        display.text(8, TOP + 74, 'maker ' + (e[E_MAKER] if e[E_MAKER] else '-'), display.WHITE, ROW_BG)
     display.text(8, TOP + 88, 'adv   ' + ADV.split()[e[E_ADV]], display.WHITE, ROW_BG)
-    if e[E_ADV] <= 1:
-        display.text(WIDTH - 8 - display.text_width('hold R: connect'), TOP + 88,
-                     'hold R: connect', display.YELLOW, ROW_BG)
+    hint = 'hold R: thermometers' if e[E_KIND] else ('hold R: connect' if e[E_ADV] <= 1 else '')
+    display.text(WIDTH - 8 - display.text_width(hint), TOP + 88, hint, display.YELLOW, ROW_BG)
     title('%d of %d' % (sel + 1, len(devices)), display.YELLOW)
 
 
@@ -682,6 +758,158 @@ def connect_view():
     del gev[:]
 
 
+def read_thermo(addr):
+    # A stock Xiaomi thermometer's reading over GATT: connect, read
+    # ebe0ccc1 (its handle looked up the first time), disconnect. '' when
+    # read (it is in readings), else what went wrong (9 characters at most)
+    old = readings.get(addr)
+    h = old[5] if old else 0
+    del gev[:]
+    ble.gap_connect(heard[addr][E_ATYPE], addr, 3000)
+    g = wait(7, 4000)
+    if g is None or g[0] != 7:
+        del gev[:]
+        return 'no answer'
+    conn = g[1][0]
+    status = 'no value'
+    try:
+        if not h:
+            del gev[:]
+            ble.gattc_discover_services(conn)
+            wait(10, 4000)
+            sv = None
+            for g in gev:
+                if g[0] == 9 and g[1][3] == XI_SERVICE:
+                    sv = g[1]
+            if sv:
+                del gev[:]
+                ble.gattc_discover_characteristics(conn, sv[1], sv[2])
+                wait(12, 4000)
+                for g in gev:
+                    if g[0] == 11 and g[1][4] == XI_DATA:
+                        h = g[1][2]
+        if h:
+            del gev[:]
+            ble.gattc_read(conn, h)
+            wait(16, 4000)
+            for g in gev:
+                if g[0] == 15 and len(g[1][2]) >= 5:
+                    d = g[1][2]
+                    c = d[0] | d[1] << 8
+                    if c > 32767:
+                        c -= 65536
+                    mv = d[3] | d[4] << 8
+                    # (the battery % its firmware gives is always 99-100:
+                    # worked out from the voltage, as ATC's: 2.2 V to 3.1 V)
+                    readings[addr] = (c, d[2], max(0, min(100, (mv - 2200) // 9)), mv, time.ticks_ms(), h)
+                    status = ''
+    except OSError:
+        status = 'dropped'
+    del gev[:]
+    try:
+        ble.gap_disconnect(conn)
+    except OSError:
+        pass
+    wait(8, 2000)
+    del gev[:]
+    return status
+
+
+def thermo_table():
+    # The thermometers found (the 5 strongest): temperature, humidity and
+    # battery. Stock Xiaomi ones are read over GATT one after another
+    # (connect, read, disconnect), again every 30 s; the ones with custom
+    # firmware tell theirs in their advertisements, scanned for between the
+    # rounds. LEFT: read now, RIGHT: back. (The rows are drawn here, not by
+    # a function of their own: the function slots are all but used up)
+    th = []
+    for a in devices:
+        if heard[a][E_KIND] and len(th) < 5:
+            th.append(a)
+    status = [''] * len(th)
+    dirty = [True] * len(th)
+    title('thermometers  L: read  R: back', display.GREEN)
+    display.fill_rect(0, TOP, WIDTH, HEIGHT - TOP, display.BLACK)
+    k = -1          # the row a round is at (-1: between rounds)
+    due = time.ticks_ms()
+    shown = time.ticks_ms()
+    b = buttons.NONE
+    while b != buttons.RIGHT and b != buttons.RIGHT_LONG:
+        if (b == buttons.LEFT or b == buttons.LEFT_LONG) and k < 0:
+            due = time.ticks_ms()
+        if k < 0 and time.ticks_diff(time.ticks_ms(), due) >= 0:
+            # a round: no scanning while connecting
+            ble.gap_scan(None)
+            k = 0
+        elif k >= len(th):
+            k = -1
+            due = time.ticks_add(time.ticks_ms(), 30000)
+            ble.gap_scan(0, 30000, 30000, False)
+        elif k >= 0 and heard[th[k]][E_KIND] != 1:
+            k += 1
+        elif k >= 0 and status[k] != 'reading..':
+            # shown first, read the next time round
+            status[k] = 'reading..'
+            dirty[k] = True
+        elif k >= 0:
+            # (a second try: far away, a link often drops right after
+            # connecting)
+            status[k] = read_thermo(th[k])
+            if status[k]:
+                status[k] = read_thermo(th[k])
+            dirty[k] = True
+            k += 1
+        # the advertisements heard (custom firmware: new readings); the
+        # ages redrawn every 5 s
+        e = ble_event()
+        while e is not None:
+            if e[0] == 5 and e[2] in th and decode(e[2], e[5]) == 2:
+                dirty[th.index(e[2])] = True
+            e = ble_event()
+        if time.ticks_diff(time.ticks_ms(), shown) >= 5000:
+            shown = time.ticks_ms()
+            dirty = [True] * len(th)
+        for i in range(len(th)):
+            if not dirty[i]:
+                continue
+            # row i: the address' end, how old the values are (or what
+            # went wrong), temperature, humidity, battery
+            dirty[i] = False
+            y = TOP + i * 22
+            display.fill_rect(0, y, WIDTH, 21, ROW_BG)
+            r = readings.get(th[i])
+            display.font(1)
+            display.text(4, y + 1, '%02x:%02x' % (th[i][4], th[i][5]), display.WHITE, ROW_BG)
+            text = status[i]
+            if not text:
+                text = '-' if r is None else '%d s ago' % (time.ticks_diff(time.ticks_ms(), r[4]) // 1000)
+            display.text(4, y + 11, text, display.YELLOW if text == 'reading..' else (display.RED if status[i] else DIM), ROW_BG)
+            if r is None:
+                continue
+            display.font(3)
+            text = '%.1f' % (r[0] / 100)
+            display.text(116 - display.text_width(text), y + 1, text, display.WHITE, ROW_BG)
+            text = '%d' % r[1]
+            display.text(158 - display.text_width(text), y + 1, text, display.CYAN, ROW_BG)
+            display.font(1)
+            display.text(118, y + 2, 'C', display.WHITE, ROW_BG)
+            display.text(160, y + 2, '%', display.CYAN, ROW_BG)
+            # the battery: an outline filled to its level, %, volts
+            color = display.GREEN if r[2] >= 30 else (display.ORANGE if r[2] >= 15 else display.RED)
+            display.fill_rect(176, y + 3, 18, 8, display.WHITE)
+            display.fill_rect(194, y + 5, 2, 4, display.WHITE)
+            display.fill_rect(177, y + 4, 16, 6, ROW_BG)
+            display.fill_rect(177, y + 4, (r[2] * 16 + 50) // 100, 6, color)
+            display.text(200, y + 2, '%d%%' % r[2], color, ROW_BG)
+            display.text(176, y + 12, '%.2f V' % (r[3] / 1000), DIM, ROW_BG)
+        time.sleep_ms(30)
+        b = buttons.get()
+    ble.gap_scan(None)
+    e = ble_event()
+    while e is not None:
+        e = ble_event()
+
+
 # The banner first: display.fill() then clears it from the screen
 print('ble scanner: LEFT = next (hold: previous), RIGHT = details (hold: scan again)')
 display.fill(display.BLACK)
@@ -715,9 +943,12 @@ while True:
         elif event == buttons.RIGHT and len(devices) > 0:
             details = not details
             redraw()
-        elif event == buttons.RIGHT_LONG and details and heard[devices[sel]][E_ADV] <= 1:
+        elif event == buttons.RIGHT_LONG and details and heard[devices[sel]][E_KIND]:
             # (the callbacks stay off: connected, the app reads the events
             # itself, ble_event())
+            thermo_table()
+            redraw()
+        elif event == buttons.RIGHT_LONG and details and heard[devices[sel]][E_ADV] <= 1:
             connect_view()
             redraw()
         elif event == buttons.RIGHT_LONG and not scanning:
