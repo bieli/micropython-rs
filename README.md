@@ -3459,8 +3459,8 @@ What Wi-Fi costs (the reason it's a feature, not in every build):
 |-|---------------:|------------:|
 | App image (TTGO) | 486 KB | 945 KB |
 | IRAM | 51 KB | 103 KB (the driver's interrupt code) |
-| Static RAM (main data RAM) | 23 KB | 101 KB (52 KB of the driver's 68 KB heap, the other 16 KB in `dram2`: 37 KB used with the station, 49 KB with the station and the access point, 55 KB at most with a device joined, pings and scans) |
-| Main stack | 169 KB | 91 KB: 7 nested calls at the top level; the deepest case of `scripts/stack_budget.py` (methods, `with`, `try`, `**kwargs`, f-strings) used 82 KB before `RecursionError`, the same with the station and the access point on |
+| Static RAM (main data RAM) | 23 KB | 93 KB (44 KB of the driver's 68 KB heap, the other 24 KB in `dram2`: 37 KB used with the station, 49 KB with the station and the access point, 55 KB at most with a device joined, pings and scans) |
+| Main stack | 169 KB | 98 KB: 8 nested calls at the top level (the interpreter's most); 91 KB and 7 calls before the module memory went from 16 to 8 KB on radio builds (its `dram2` space holds 8 KB of the driver's heap now); the deepest case of `scripts/stack_budget.py` (methods, `with`, `try`, `**kwargs`, f-strings) used 82 KB before `RecursionError`, the same with the station and the access point on |
 | Speed with Wi-Fi off / connected | | the same / 2 % slower (the scheduler's ticks) |
 
 (Sizes: `make report` at 16cafdb, `FEATURES=tft` and `FEATURES=tft,wifi`; the heap's use was measured on the board
@@ -3625,7 +3625,8 @@ ble.gap_advertise(None)                             # stop
   TTGO whose Wi-Fi MAC is `f8:b3:b7:a1:7f:8c`), before that ESP-IDF's guess (the base MAC + 2).
 * Not yet: connections, GATT, `bluetooth.UUID`.
 * Memory: the ESP32's Bluetooth controller keeps 64 KB of data RAM, and its driver a 22 KB heap (15.9 KB used after a
-  scan, `lscpu()`'s BLE heap), so the stack is 86 KB: about 6 nested Python calls. Keep handlers flat.
+  scan, `lscpu()`'s BLE heap; all of it in `dram2`), so the stack is 92 KB: 7 nested Python calls (a call takes 5.7 KB
+  of stack). Keep handlers flat. Radio builds keep 8 KB (not 16) for imported `.py` modules' source.
 
 How it works (`micropython-esp32/src/ble.rs`): esp-radio gives the controller's HCI, and the firmware speaks the few
 commands a scan needs (Reset, Set Event Mask, LE Set Scan Parameters, LE Set Scan Enable) and parses the LE

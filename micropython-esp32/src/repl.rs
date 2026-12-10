@@ -20,10 +20,20 @@ pub const ARENA_SIZE: usize = 32 * 1024;
 pub const HEAP_SIZE: usize = 32 * 1024;
 
 /// Source text of the `.py` modules scripts import (`import sensors` reads
-/// `sensors.py` from flash into it); emptied by every soft reset.
-pub const MODULE_MEMORY_SIZE: usize = 16 * 1024;
+/// `sensors.py` from flash into it); emptied by every soft reset. The ESP32
+/// with a radio (`wifi`, `ble`) keeps 8 KB: the other 8 KB of `dram2` take
+/// the radio driver's heap out of the main data RAM, which is the stack's
+/// (6-8 KB more stack: a nested Python call costs 5.7 KB).
+pub const MODULE_MEMORY_SIZE: usize = if cfg!(all(
+    feature = "esp32",
+    any(feature = "wifi", feature = "ble")
+)) {
+    8 * 1024
+} else {
+    16 * 1024
+};
 
-/// The REPL's big buffers (80 KB). On the ESP32 they live in the second data
+/// The REPL's big buffers (80 KB; 72 KB on the ESP32 with a radio). On the ESP32 they live in the second data
 /// RAM region (`dram2`, 96 KB the bootloader leaves free), not in the main
 /// data RAM: there, they would come out of the stack, which takes all the
 /// main data RAM that statics leave. The ESP32-S3's `dram2` is smaller (74 KB),

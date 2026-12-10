@@ -611,16 +611,15 @@ const BOOT_SCRIPT: BootScript = BootScript {
 };
 
 /// The heap the Bluetooth driver allocates from (`ble` without `wifi`;
-/// ESP32): 16 KB in the second data RAM region, as for Wi-Fi, and 6 KB of
-/// the main data RAM. On the TTGO, the driver and the scheduler took 15.7
-/// KB once on and 15.9 KB after a scan of 19 devices (`lscpu()`'s BLE
-/// heap). The controller's own memory is the 64 KB esp-hal keeps at the
-/// start of the data RAM for it (`RESERVE_DRAM`), which the stack gives up:
-/// every KB of this heap is one less for Python's nested calls.
+/// ESP32): 22 KB, all in the second data RAM region (where the module
+/// memory left 8 KB more, `repl::MODULE_MEMORY_SIZE`). On the TTGO, the
+/// driver and the scheduler took 15.7 KB once on and 15.9 KB after a scan
+/// of 19 devices (`lscpu()`'s BLE heap). The controller's own memory is the
+/// 64 KB esp-hal keeps at the start of the data RAM for it (`RESERVE_DRAM`),
+/// which the stack gives up.
 #[cfg(all(feature = "ble", not(feature = "wifi"), feature = "esp32"))]
 fn wifi_heap() {
-    esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 16 * 1024);
-    esp_alloc::heap_allocator!(size: 6 * 1024);
+    esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 22 * 1024);
 }
 
 /// The heap the Wi-Fi driver allocates from (`wifi` feature): 16 KB in the
@@ -634,10 +633,14 @@ fn wifi_heap() {
 /// as a session starts with 15-27 KB less since 61c9afe (the interpreter is
 /// no longer copied onto the stack). On the TTGO (225fa42): 7 nested calls,
 /// scripts/stack_budget.py's deepest case 82 KB, the hardware suite 75/0/7.
+/// Now 24 KB in `dram2` and 44 KB of main RAM: the module memory gave
+/// `dram2` 8 KB (`repl::MODULE_MEMORY_SIZE`), the stack got them.
 #[cfg(all(feature = "wifi", feature = "esp32"))]
 fn wifi_heap() {
-    esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 16 * 1024);
-    esp_alloc::heap_allocator!(size: 52 * 1024);
+    // (24 KB in dram2 since the module memory left it 8 KB: the same 68 KB,
+    // 8 KB more stack)
+    esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 24 * 1024);
+    esp_alloc::heap_allocator!(size: 44 * 1024);
 }
 
 /// ESP32-C3: 64 KB in `dram2` (66 KB there) and 8 KB of the main data RAM.
