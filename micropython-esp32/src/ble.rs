@@ -40,7 +40,7 @@ use micropython_rs::{Error, Returns};
 
 #[path = "ble_gatt.rs"]
 mod gatt;
-use gatt::{Conn, Connecting, Event};
+use gatt::{AclFlow, Conn, Connecting, Event};
 
 /// The event number `poll_event` gives for BLE (pins are 0-39, timers 100-107).
 pub const BLE_EVENT: i64 = 200;
@@ -109,6 +109,8 @@ pub struct Ble {
     connecting: Option<Connecting>,
     link: Option<Conn>,
     events: VecDeque<Event>,
+    /// The controller's ACL buffers and the packets waiting for them
+    acl: AclFlow,
 }
 
 fn now_us() -> u64 {
@@ -146,6 +148,7 @@ impl Ble {
             connecting: None,
             link: None,
             events: VecDeque::new(),
+            acl: AclFlow::new(),
         };
         ble.command(OP_RESET, &[])?;
         // The defaults (bits 0-44) and LE Meta (bit 61)
@@ -161,6 +164,7 @@ impl Ble {
                 ble.addr[i] = *b;
             }
         }
+        ble.read_acl_slots();
         Ok(ble)
     }
 

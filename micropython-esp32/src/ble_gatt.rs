@@ -21,8 +21,16 @@
 //! `gattc_discover_*` filters what is reported. A characteristic's end
 //! handle is the next one's declaration minus one (the range's end for the
 //! last), so each is reported once the next has come.
+//!
+//! Outgoing ACL data follows the controller's flow control: it has a few
+//! buffers (LE Read Buffer Size, read at the start), each packet takes one
+//! until a Number Of Completed Packets event gives it back. Packets beyond
+//! them wait here (up to `ACL_QUEUE`; a GATT call finding the queue full
+//! waits for room, 1 s at most, then is EIO): sent straight on, a burst of
+//! write commands lost all but the first few (the controller drops what it
+//! has no buffer for).
 
-use super::{now_us, Ble, Error, HCI_COMMAND, HCI_EVENT, EVT_LE_META, OP_LE_SET_SCAN_ENABLE};
+use super::{now_us, Ble, Error, VecDeque, HCI_COMMAND, HCI_EVENT, EVT_LE_META, OP_LE_SET_SCAN_ENABLE};
 use micropython_rs::Returns;
 
 pub const IRQ_PERIPHERAL_CONNECT: i64 = 7;
@@ -39,6 +47,9 @@ pub const IRQ_GATTC_INDICATE: i64 = 19;
 
 const HCI_ACL: u8 = 0x02;
 const EVT_DISCONNECTION_COMPLETE: u8 = 0x05;
+const EVT_NUM_COMPLETED_PACKETS: u8 = 0x13;
+const OP_READ_BUFFER_SIZE: u16 = 0x1005;
+const OP_LE_READ_BUFFER_SIZE: u16 = 0x2002;
 const LE_CONNECTION_COMPLETE: u8 = 0x01;
 const LE_LTK_REQUEST: u8 = 0x05;
 const OP_DISCONNECT: u16 = 0x0406;
@@ -52,10 +63,34 @@ const CID_SMP: u16 = 0x0006;
 const ATT_MTU: usize = 23;
 /// GATT and connection events kept for the script.
 const EVENTS: usize = 32;
+/// Outgoing ACL packets waiting for a controller buffer (32 bytes each).
+const ACL_QUEUE: usize = 8;
 /// The handle MicroPython reports for a connection that didn't happen.
 const NO_HANDLE: i32 = 0xFFFF;
 /// ATT's "Attribute Not Found": the end of a discovery.
 const ATT_NOT_FOUND: u8 = 0x0A;
+
+/// The controller's ACL buffers: how many, how many free, and the packets
+/// waiting for one.
+pub(super) struct AclFlow {
+    slots: u8,
+    free: u8,
+    queue: VecDeque<([u8; 9 + ATT_MTU], u8)>,
+}
+
+impl AclFlow {
+    /// One buffer until the controller tells (the safe guess).
+    pub(super) fn new() -> Self {
+        AclFlow { slots: 1, free: 1, queue: VecDeque::new() }
+    }
+
+    /// No connection: every buffer free again (the controller flushes a
+    /// closed link's packets), nothing waiting.
+    fn reset(&mut self) {
+        self.free = self.slots;
+        self.queue.clear();
+    }
+}
 
 /// A `gap_connect` waiting for its connection.
 pub(super) struct Connecting {
@@ -234,12 +269,25 @@ impl Ble {
     /// the value (3, 4).
     pub fn gattc(&mut self, op: i64, handle: i64, a: i64, b: i64, data: &[u8]) -> Result<(), Error> {
         self.require_active()?;
+        // The queue full: wait for the controller to send some (a
+        // connection interval or two), 1 s at most
+        let deadline = now_us() + 1_000_000;
+        let mut buf = [0u8; 260];
+        while self.acl.queue.len() >= ACL_QUEUE && self.link.is_some() && now_us() < deadline {
+            let n = self.conn.next(&mut buf).unwrap_or(0);
+            if n > 0 {
+                self.packet(&buf[..n]);
+            }
+        }
         let link = self.link.as_ref().filter(|l| l.handle as i64 == handle);
         let Some(link) = link else {
             return Err(Error::IoError); // not connected
         };
         if !matches!(link.op, Op::Idle) {
             return Err(Error::IoError); // busy: one operation at a time
+        }
+        if self.acl.queue.len() >= ACL_QUEUE {
+            return Err(Error::IoError); // the controller's buffers stayed full
         }
         let attr = |v: i64| u16::try_from(v).ok().filter(|&h| h > 0).ok_or(Error::ValueError);
         let (new_op, filter) = match op {
@@ -305,6 +353,7 @@ impl Ble {
                 }
             }
             self.link = None;
+            self.acl.reset();
         }
     }
 
@@ -358,7 +407,42 @@ impl Ble {
         pkt[5..7].copy_from_slice(&(n as u16).to_le_bytes());
         pkt[7..9].copy_from_slice(&cid.to_le_bytes());
         pkt[9..9 + n].copy_from_slice(&payload[..n]);
-        let _ = self.conn.write(&pkt[..9 + n]);
+        if self.acl.free > 0 && self.acl.queue.is_empty() {
+            self.acl.free -= 1;
+            let _ = self.conn.write(&pkt[..9 + n]);
+        } else if self.acl.queue.len() < ACL_QUEUE {
+            self.acl.queue.push_back((pkt, (9 + n) as u8));
+        }
+    }
+
+    /// Packets waiting, while the controller has buffers for them.
+    fn acl_flush(&mut self) {
+        while self.acl.free > 0 {
+            let Some((pkt, len)) = self.acl.queue.pop_front() else {
+                break;
+            };
+            self.acl.free -= 1;
+            let _ = self.conn.write(&pkt[..len as usize]);
+        }
+    }
+
+    /// At the start: the controller's ACL buffers for LE (or, when it has
+    /// none of its own, the shared ones).
+    pub(super) fn read_acl_slots(&mut self) {
+        let mut le = [0u8; 3];
+        let mut slots = match self.command_reply(OP_LE_READ_BUFFER_SIZE, &[], &mut le) {
+            Ok(3) => le[2],
+            _ => 0,
+        };
+        if slots == 0 {
+            // [ACL length (2), SCO length, ACL packets (2), SCO packets (2)]
+            let mut shared = [0u8; 7];
+            if let Ok(7) = self.command_reply(OP_READ_BUFFER_SIZE, &[], &mut shared) {
+                slots = u16::from_le_bytes([shared[3], shared[4]]).min(255) as u8;
+            }
+        }
+        self.acl.slots = slots.max(1);
+        self.acl.reset();
     }
 
     fn send_att(&mut self, pdu: &[u8]) {
@@ -390,6 +474,7 @@ impl Ble {
                 }
                 match self.connecting.take() {
                     Some(_) if *status == 0 => {
+                        self.acl.reset();
                         self.link = Some(Conn {
                             handle,
                             addr_type: *peer_type,
@@ -418,12 +503,24 @@ impl Ble {
                 let handle = u16::from_le_bytes([*h0, *h1]) & 0x0FFF;
                 if self.link.as_ref().is_some_and(|l| l.handle == handle) {
                     if let Some(link) = self.link.take() {
+                        self.acl.reset();
                         self.push(
                             Event::new(IRQ_PERIPHERAL_DISCONNECT, &[handle as i32, link.addr_type as i32])
                                 .data(&link.addr),
                         );
                     }
                 }
+                true
+            }
+            // Buffers given back: [n, (handle, count) * n]
+            [HCI_EVENT, EVT_NUM_COMPLETED_PACKETS, _, n, rest @ ..] => {
+                for i in 0..*n as usize {
+                    if let Some(c) = rest.get(i * 4..i * 4 + 4) {
+                        let done = u16_at(c, 2);
+                        self.acl.free = (self.acl.free as u16 + done).min(self.acl.slots as u16) as u8;
+                    }
+                }
+                self.acl_flush();
                 true
             }
             // The peer starts encryption: no keys here (no pairing)
