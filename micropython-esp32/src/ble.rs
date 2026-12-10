@@ -11,10 +11,16 @@
 //! board's event loop (`Board::poll_event`, event `BLE_EVENT`), between
 //! statements and while the script sleeps.
 //!
+//! Advertising (`gap_advertise`): LE Set Advertising Parameters, Data, Scan
+//! Response Data and Enable. Always non-connectable (there are no
+//! connections yet): ADV_SCAN_IND with scan response data, else
+//! ADV_NONCONN_IND, at least every 100 ms (the shortest interval those
+//! allow).
+//!
 //! The controller starts the first time a script turns BLE on and stays on
 //! (esp-radio deinitializes it when its connector is dropped, which would
-//! also give up the peripheral); `active(False)` stops a scan and ignores
-//! the radio's reports. No connections, advertising or GATT yet.
+//! also give up the peripheral); `active(False)` stops a scan and
+//! advertising and ignores the radio's reports. No connections or GATT yet.
 //!
 //! A scan filters duplicates (the controller reports each device once per
 //! scan, so the queue can't fill up with one chatty device): a script that
@@ -51,8 +57,17 @@ const LE_ADVERTISING_REPORT: u8 = 0x02;
 /// Command opcodes (OGF << 10 | OCF).
 const OP_RESET: u16 = 0x0C03;
 const OP_SET_EVENT_MASK: u16 = 0x0C01;
+const OP_READ_BD_ADDR: u16 = 0x1009;
 const OP_LE_SET_SCAN_PARAMETERS: u16 = 0x200B;
 const OP_LE_SET_SCAN_ENABLE: u16 = 0x200C;
+const OP_LE_SET_ADV_PARAMETERS: u16 = 0x2006;
+const OP_LE_SET_ADV_DATA: u16 = 0x2008;
+const OP_LE_SET_SCAN_RESPONSE_DATA: u16 = 0x2009;
+const OP_LE_SET_ADV_ENABLE: u16 = 0x200A;
+/// Advertising and scan response data: 31 bytes at most (legacy PDUs).
+pub const ADV_DATA_MAX: usize = 31;
+/// ADV_SCAN_IND / ADV_NONCONN_IND: every 100 ms at the most often.
+const MIN_ADV_SLOTS: u16 = 0x00A0;
 
 /// One LE Advertising Report.
 struct Report {
@@ -76,6 +91,13 @@ pub struct Ble {
     done: bool,
     /// Reports dropped since the scan started: the queue was full.
     dropped: u32,
+    /// Advertising: on or off, and the data of the last `gap_advertise`
+    /// (a call without data reuses it, as on MicroPython)
+    advertising: bool,
+    adv: ([u8; ADV_DATA_MAX], usize),
+    resp: ([u8; ADV_DATA_MAX], usize),
+    /// The controller's address (Read BD_ADDR), most significant byte first
+    addr: [u8; 6],
 }
 
 fn now_us() -> u64 {
@@ -106,6 +128,10 @@ impl Ble {
             reports: VecDeque::new(),
             done: false,
             dropped: 0,
+            advertising: false,
+            adv: ([0; ADV_DATA_MAX], 0),
+            resp: ([0; ADV_DATA_MAX], 0),
+            addr: [0; 6],
         };
         ble.command(OP_RESET, &[])?;
         // The defaults (bits 0-44) and LE Meta (bit 61)
@@ -113,6 +139,14 @@ impl Ble {
             OP_SET_EVENT_MASK,
             &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x1F, 0x00, 0x20],
         )?;
+        // The address it advertises with (esp-radio's, not the eFuse MAC's
+        // ESP-IDF rule: on the TTGO fa:b3:b7:a1:7f:8d for f8:b3:..:7f:8c)
+        let mut reply = [0u8; 6];
+        if ble.command_reply(OP_READ_BD_ADDR, &[], &mut reply)? == 6 {
+            for (i, b) in reply.iter().rev().enumerate() {
+                ble.addr[i] = *b;
+            }
+        }
         Ok(ble)
     }
 
@@ -126,6 +160,10 @@ impl Ble {
             if self.scan_until.is_some() {
                 self.scan_enable(false)?;
                 self.scan_until = None;
+            }
+            if self.advertising {
+                self.command(OP_LE_SET_ADV_ENABLE, &[0])?;
+                self.advertising = false;
             }
             self.reports.clear();
             self.done = false;
@@ -181,6 +219,60 @@ impl Ble {
         Ok(())
     }
 
+    /// `gap_advertise(interval_us, adv_data, resp_data)`: a negative
+    /// interval stops advertising; `None` data (`adv` / `resp` here) keeps
+    /// the last call's.
+    pub fn advertise(
+        &mut self,
+        interval_us: i64,
+        adv: Option<&[u8]>,
+        resp: Option<&[u8]>,
+    ) -> Result<(), Error> {
+        self.require_active()?;
+        if self.advertising {
+            self.command(OP_LE_SET_ADV_ENABLE, &[0])?;
+            self.advertising = false;
+        }
+        if interval_us < 0 {
+            return Ok(());
+        }
+        for (new, kept) in [(adv, &mut self.adv), (resp, &mut self.resp)] {
+            if let Some(data) = new {
+                if data.len() > ADV_DATA_MAX {
+                    return Err(Error::ValueError);
+                }
+                kept.0[..data.len()].copy_from_slice(data);
+                kept.1 = data.len();
+            }
+        }
+        let interval = slots(interval_us).map_or(MIN_ADV_SLOTS, |n| n.max(MIN_ADV_SLOTS));
+        let mut params = [0u8; 15];
+        params[0..2].copy_from_slice(&interval.to_le_bytes());
+        params[2..4].copy_from_slice(&interval.to_le_bytes());
+        // ADV_SCAN_IND (2) answers scan requests, ADV_NONCONN_IND (3) doesn't
+        params[4] = if self.resp.1 > 0 { 2 } else { 3 };
+        // params[5..14]: our public address, no peer; all 3 channels; no filter
+        params[13] = 0x07;
+        self.command(OP_LE_SET_ADV_PARAMETERS, &params)?;
+        for (opcode, (data, len)) in [
+            (OP_LE_SET_ADV_DATA, self.adv),
+            (OP_LE_SET_SCAN_RESPONSE_DATA, self.resp),
+        ] {
+            let mut buf = [0u8; 1 + ADV_DATA_MAX];
+            buf[0] = len as u8;
+            buf[1..].copy_from_slice(&data);
+            self.command(opcode, &buf)?;
+        }
+        self.command(OP_LE_SET_ADV_ENABLE, &[1])?;
+        self.advertising = true;
+        Ok(())
+    }
+
+    /// Whether it's advertising.
+    pub fn advertising(&self) -> bool {
+        self.advertising
+    }
+
     fn scan_enable(&mut self, on: bool) -> Result<(), Error> {
         // (filtering duplicates: each device once per scan)
         self.command(OP_LE_SET_SCAN_ENABLE, &[on as u8, 1])
@@ -190,6 +282,12 @@ impl Ble {
     /// IoError if it failed or took too long. Reports that come meanwhile
     /// are kept.
     fn command(&mut self, opcode: u16, params: &[u8]) -> Result<(), Error> {
+        self.command_reply(opcode, params, &mut []).map(|_| ())
+    }
+
+    /// `command`, with the Command Complete's return parameters after the
+    /// status copied to `reply`: how many.
+    fn command_reply(&mut self, opcode: u16, params: &[u8], reply: &mut [u8]) -> Result<usize, Error> {
         let mut packet = [0u8; 4 + 32];
         packet[0] = HCI_COMMAND;
         packet[1..3].copy_from_slice(&opcode.to_le_bytes());
@@ -208,16 +306,21 @@ impl Ble {
             let p = &buf[..n];
             match p {
                 // Command Complete: [04 0E len ncmd op_lo op_hi status ...]
-                [HCI_EVENT, EVT_COMMAND_COMPLETE, _, _, lo, hi, status, ..]
+                [HCI_EVENT, EVT_COMMAND_COMPLETE, _, _, lo, hi, status, rest @ ..]
                     if u16::from_le_bytes([*lo, *hi]) == opcode =>
                 {
-                    return if *status == 0 { Ok(()) } else { Err(Error::IoError) };
+                    if *status != 0 {
+                        return Err(Error::IoError);
+                    }
+                    let n = rest.len().min(reply.len());
+                    reply[..n].copy_from_slice(&rest[..n]);
+                    return Ok(n);
                 }
                 // Command Status: [04 0F len status ncmd op_lo op_hi]
                 [HCI_EVENT, EVT_COMMAND_STATUS, _, status, _, lo, hi, ..]
                     if u16::from_le_bytes([*lo, *hi]) == opcode =>
                 {
-                    return if *status == 0 { Ok(()) } else { Err(Error::IoError) };
+                    return if *status == 0 { Ok(0) } else { Err(Error::IoError) };
                 }
                 _ => self.packet(p),
             }
@@ -329,10 +432,17 @@ impl Ble {
     pub fn dropped(&self) -> u32 {
         self.dropped
     }
+
+    /// The controller's address, as it advertises (most significant byte
+    /// first).
+    pub fn address(&self) -> [u8; 6] {
+        self.addr
+    }
 }
 
-/// The Bluetooth MAC address: the chip's base address + 2 (ESP-IDF's rule
-/// for the ESP32: station, access point, Bluetooth).
+/// The Bluetooth MAC address before the controller has started (and tells
+/// its own): the chip's base address + 2, ESP-IDF's rule for the ESP32
+/// (station, access point, Bluetooth).
 pub fn mac() -> [u8; 6] {
     let mut mac = esp_hal::efuse::Efuse::mac_address();
     let last = u16::from(mac[5]) + 2;

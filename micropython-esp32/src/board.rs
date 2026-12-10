@@ -246,6 +246,10 @@ macro_rules! board_functions {
             micropython_rs::HwFn::new("ble_dropped", "", "Reports dropped in this scan (the queue of 32 was full)"),
             #[cfg(feature = "ble")]
             micropython_rs::HwFn::new("ble_mac", "", "The Bluetooth MAC address (6 bytes)").returning_bytes(),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_advertise", "interval_us, adv, set_adv, resp, set_resp", "Advertise (interval -1: stop); set_*: 0 keeps the last data (use bluetooth.BLE)"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_advertising", "", "Whether it's advertising"),
             $($extra),*
         ]
     };
@@ -578,6 +582,17 @@ impl<'d> Board<'d> {
                     .scan(duration, interval, window, active)
                     .map(|()| None)
             }
+            #[cfg(feature = "ble")]
+            "ble_advertise" => {
+                let interval = int(0)?;
+                let adv = if int(2)? != 0 { Some(args[1].bytes()?) } else { None };
+                let resp = if int(4)? != 0 { Some(args[3].bytes()?) } else { None };
+                self.ble()?.advertise(interval, adv, resp).map(|()| None)
+            }
+            #[cfg(feature = "ble")]
+            "ble_advertising" => Ok(Some(
+                self.ble.as_ref().is_some_and(|b| b.advertising()) as i64,
+            )),
             #[cfg(feature = "ble")]
             "ble_irq" => {
                 self.ble_irq = int(0)? != 0;
@@ -913,7 +928,11 @@ impl<'d> Board<'d> {
             }
             #[cfg(feature = "ble")]
             "ble_mac" => {
-                out[..6].copy_from_slice(&crate::ble::mac());
+                let mac = match self.ble.as_ref() {
+                    Some(ble) => ble.address(),
+                    None => crate::ble::mac(),
+                };
+                out[..6].copy_from_slice(&mac);
                 Ok(6)
             }
             #[cfg(feature = "wifi")]

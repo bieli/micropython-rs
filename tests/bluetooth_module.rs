@@ -38,6 +38,12 @@ const FUNCTIONS: &[HwFn] = &[
     HwFn::new("ble_scanning", "", ""),
     HwFn::new("ble_dropped", "", ""),
     HwFn::new("ble_mac", "", "").returning_bytes(),
+    HwFn::new(
+        "ble_advertise",
+        "interval_us, adv, set_adv, resp, set_resp",
+        "",
+    ),
+    HwFn::new("ble_advertising", "", ""),
 ];
 
 /// One advertising report: (address type, address, advertising type, RSSI,
@@ -118,6 +124,12 @@ impl HardwareBridge for MockRadio {
                 Ok(None)
             }
             "ble_scanning" => Ok(Some(self.scanning as i64)),
+            "ble_advertise" => {
+                if !self.active {
+                    return Err(Error::IoError);
+                }
+                Ok(None)
+            }
             "ble_dropped" => Ok(Some(0)),
             _ => Err(Error::UnknownIdentifier),
         }
@@ -312,7 +324,9 @@ fn thermometer_decoders() {
          run('0e16d2fc400007015d02f3fd030618')\n\
          run('151695fe5050aa01070000000000000d1004ea000002')\n\
          run('09ff88ec000349a04d00')\n\
-         run('09ff88ec0080cc793c00')\n",
+         run('09ff88ec0080cc793c00')\n\
+         run('0d16d2fc400004016409020c5211')\n\
+         run('0f16d2fc400005016409030cf60f3a01')\n",
         &app[start..end]
     );
     let (out, _) = run(&script);
@@ -325,6 +339,40 @@ fn thermometer_decoders() {
          ['', 'BTHome', -5.25, 61.5, 93, None]\n\
          ['', 'Xiaomi', 23.4, 51.2, None, None]\n\
          ['', 'Govee', 21.5, 45.6, 77, None]\n\
-         ['', 'Govee', -5.2, 34.5, 60, None]\n"
+         ['', 'Govee', -5.2, 34.5, 60, None]\n\
+         ['', 'BTHome', None, None, 100, 4434]\n\
+         ['', 'BTHome', None, None, 100, 4086]\n"
+    );
+}
+
+/// `gap_advertise` as on MicroPython: data kept when `None` is given, `None`
+/// for the interval stops, bytes-like data, and EPERM while inactive.
+#[test]
+fn advertising() {
+    let (out, log) = run("import bluetooth\n\
+         ble = bluetooth.BLE()\n\
+         try:\n\
+         \x20   ble.gap_advertise(100000, b'x')\n\
+         except OSError as e:\n\
+         \x20   print('inactive:', e.args[0])\n\
+         ble.active(True)\n\
+         ble.gap_advertise(500000, b'\\x02\\x01\\x06', resp_data=bytearray(b'\\x03\\x09hi'))\n\
+         ble.gap_advertise(250000)\n\
+         ble.gap_advertise(None)\n\
+         ble.active(False)\n\
+         ble.gap_advertise(None)\n");
+    assert_eq!(out, "inactive: 1\n");
+    assert!(
+        log.contains(
+            "ble_advertise(500000,b[2, 1, 6],1,b[3, 9, 104, 105],1)\n\
+             ble_active()\n\
+             ble_advertise(250000,b[],0,b[],0)\n\
+             ble_active()\n\
+             ble_advertise(-1,b[],0,b[],0)\n\
+             ble_active(0)\n\
+             ble_active()\n"
+        ),
+        "{}",
+        log
     );
 }

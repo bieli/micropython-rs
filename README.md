@@ -2953,6 +2953,7 @@ terminal against it on a PC without a board.
 | [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) | `espnow`: boards broadcasting to each other and sending direct messages, with no access point; the same script on each (`FEATURES=espnow`) |
 | [`scripts/ble_scanner.py`](micropython-esp32/scripts/ble_scanner.py) | A Bluetooth LE scanner app: the devices around, strongest first, with name, signal, maker and address (`FEATURES=tft,ble`) |
 | [`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py) | BLE thermometers: temperature, humidity and battery of the sensors around (ATC, pvvx, BTHome, Xiaomi, Govee advertisements), 3 to a page (`FEATURES=tft,ble`) |
+| [`scripts/ble_beacon.py`](micropython-esp32/scripts/ble_beacon.py) | `gap_advertise`: the TTGO as a BTHome v2 sensor (battery voltage, button presses) that phones, Home Assistant and the thermometers app read (`FEATURES=tft,ble`) |
 | [`scripts/wifi_connect.py`](micropython-esp32/scripts/wifi_connect.py) | `network.WLAN`: scan, connect with error handling, `ifconfig()` (`FEATURES=wifi`) |
 | [`scripts/machine_demo.py`](micropython-esp32/scripts/machine_demo.py) | `from machine import Pin, ADC, PWM, I2C, UART, SPI, WDT`: the `machine` module, checked with two jumper wires |
 | [`scripts/stack_budget.py`](micropython-esp32/scripts/stack_budget.py) | How much native stack calls, blocks and recursion take (`stack_peak()`) |
@@ -3585,7 +3586,8 @@ vibe, not a tape measure.
 #### The `bluetooth` module (BLE scanning), EXPERIMENTAL
 
 With `FEATURES=ble` (`make flash FEATURES=tft,ble THONNY=1` on the TTGO; not together with `wifi` or `espnow` yet),
-MicroPython's `bluetooth` module scans for Bluetooth LE devices with the calls of MicroPython's ESP32 port:
+MicroPython's `bluetooth` module scans for Bluetooth LE devices and advertises, with the calls of MicroPython's ESP32
+port:
 
 ```python
 import bluetooth, time
@@ -3603,7 +3605,10 @@ def irq(event, data):
 ble.irq(irq)
 ble.gap_scan(4000, 30000, 30000, True)              # 4 s, always listening, asking for scan responses
 time.sleep_ms(4500)                                 # the handler runs meanwhile
-print(ble.config('mac'))                            # (0, b'\xf8\xb3\xb7\xa1\x7f\x8e')
+print(ble.config('mac'))                            # (0, b'\xfa\xb3\xb7\xa1\x7f\x8d'): the address it advertises with
+
+ble.gap_advertise(500000, b'\x02\x01\x06\x05\x09TTGO')  # "TTGO" every 0.5 s (resp_data=...: the scan response)
+ble.gap_advertise(None)                             # stop
 ```
 
 * `gap_scan(duration_ms, interval_us=1280000, window_us=11250, active=False)` as on MicroPython: 0 scans until
@@ -3612,7 +3617,13 @@ print(ble.config('mac'))                            # (0, b'\xf8\xb3\xb7\xa1\x7f
   `adv_type` 4. `addr` and `adv_data` are bytes (MicroPython gives memoryviews; `bytes(x)` works on both).
 * The handler runs between the script's statements and while it sleeps, like a `Pin.irq` callback;
   `machine.disable_irq()` holds the callbacks back (while drawing, say) until `machine.enable_irq(state)`.
-* Not yet: advertising, connections, GATT, `bluetooth.UUID`.
+* `gap_advertise(interval_us, adv_data=None, resp_data=None, connectable=True)`: up to 31 bytes each; `None` data
+  keeps the last call's, a `None` interval stops. Advertising is non-connectable here (`connectable` is taken and
+  ignored: no connections yet), every 100 ms at the most often (the shortest interval for that kind). It can go on
+  while the board scans.
+* `config('mac')`: the controller's address once BLE is on (Read BD_ADDR; esp-radio's, e.g. `fa:b3:b7:a1:7f:8d` on a
+  TTGO whose Wi-Fi MAC is `f8:b3:b7:a1:7f:8c`), before that ESP-IDF's guess (the base MAC + 2).
+* Not yet: connections, GATT, `bluetooth.UUID`.
 * Memory: the ESP32's Bluetooth controller keeps 64 KB of data RAM, and its driver a 22 KB heap (15.9 KB used after a
   scan, `lscpu()`'s BLE heap), so the stack is 86 KB: about 6 nested Python calls. Keep handlers flat.
 
@@ -3656,6 +3667,14 @@ so it shows as "Xiaomi, encrypted" (flashing it with the ATC/pvvx firmware, from
 readable values. Checked on FERAL KOI: ATC_E97699 at 21.7-21.8 °C, 44 %, 83 % (2.95 V) and four stock LYWSD03MMC,
 33 scans in 3 minutes without an error; the decoders also against pvvx, BTHome, MiBeacon and Govee packets
 (`tests/bluetooth_module.rs`, the app's own code).
+
+**BLE beacon** ([`scripts/ble_beacon.py`](micropython-esp32/scripts/ble_beacon.py)): the TTGO advertises itself as a
+[BTHome v2](https://bthome.io) sensor, so Home Assistant, phone apps (nRF Connect, BTHome) and the thermometers app
+on another TTGO read it without pairing: its battery voltage and %, how many times `L` was pressed (a count, and a
+button event with each press), a new packet id with each change; the name (`TTGO 7f8d`, the end of its address) in
+the scan response. `R` turns advertising off and on. Checked from a laptop (BlueZ, `bluetoothctl`): `TTGO 7f8d`,
+public address `FA:B3:B7:A1:7F:8D`, service data `0000fcd2-...`: `40 00 04 01 64 09 02 0c 52 11` (packet 4, 100 %,
+2 presses, 4434 mV on USB), which the thermometers app's decoder reads the same (`tests/bluetooth_module.rs`).
 
 #### Modules
 

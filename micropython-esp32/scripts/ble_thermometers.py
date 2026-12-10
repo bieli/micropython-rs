@@ -142,7 +142,9 @@ def decode(s, adv):
                 j = 1
                 while j + 1 < len(p):
                     obj = p[j]
-                    if obj == 0x00 or obj == 0x01 or obj == 0x2E:
+                    # 1-byte objects: packet id, battery %, count,
+                    # humidity %, button event
+                    if obj in (0x00, 0x01, 0x09, 0x2E, 0x3A):
                         if obj == 0x01:
                             s[S_BATT] = p[j + 1]
                         elif obj == 0x2E:
@@ -270,7 +272,13 @@ def draw():
         display.font(1)
         display.text(6, y + 4, name, display.WHITE, ROW_BG)
         if s[S_TEMP] is None:
-            display.text(6, y + 18, s[S_KIND], display.ORANGE, ROW_BG)
+            # No temperature: what else it sends (a BTHome beacon's battery)
+            info = s[S_KIND]
+            if s[S_MV] is not None:
+                info += '  %.2f V' % (s[S_MV] / 1000)
+            if s[S_BATT] is not None:
+                info += '  %d%%' % s[S_BATT]
+            display.text(6, y + 18, info, display.ORANGE, ROW_BG)
             display.text(WIDTH - 60, y + 18, '%d dBm' % s[S_RSSI], DIM, ROW_BG)
             continue
         t = s[S_TEMP] * 9 / 5 + 32 if fahrenheit else s[S_TEMP]

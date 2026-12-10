@@ -18,8 +18,14 @@
 # holds it back (for drawing, say) until machine.enable_irq(). data's addr and
 # adv_data are bytes (MicroPython gives memoryviews: bytes(x) works on both).
 # Each device is reported once per scan (the controller filters duplicates):
-# scan again for fresh RSSI values. Only scanning: no advertising,
-# connections, GATT or UUID yet (gap_advertise, gap_connect, gatts_*, gattc_*).
+# scan again for fresh RSSI values.
+#
+#   ble.gap_advertise(500000, b'\x02\x01\x06\x05\x09TTGO')   # "TTGO", every 0.5 s
+#   ble.gap_advertise(None)                                     # stop
+#
+# Advertising is non-connectable (connectable= is ignored), every 100 ms at
+# the most often; resp_data answers scanners' requests. Not yet:
+# connections, GATT, UUID (gap_connect, gatts_*, gattc_*).
 
 import machine
 
@@ -62,6 +68,20 @@ class BLE:
         if not self.active():
             raise OSError(1, 'EPERM')
         ble_scan(duration_ms, interval_us, window_us, 1 if active else 0)
+
+    def gap_advertise(self, interval_us, adv_data=None, resp_data=None, connectable=True):
+        # interval_us None: stop; data None: the last call's. Always
+        # non-connectable here (no connections yet): `connectable` is taken
+        # and ignored; at least every 100 ms
+        if interval_us is None:
+            if self.active():
+                ble_advertise(-1, b'', 0, b'', 0)
+            return
+        if not self.active():
+            raise OSError(1, 'EPERM')
+        ble_advertise(interval_us,
+                      b'' if adv_data is None else bytes(adv_data), 0 if adv_data is None else 1,
+                      b'' if resp_data is None else bytes(resp_data), 0 if resp_data is None else 1)
 
     def config(self, *names, **kw):
         if kw:
