@@ -3668,18 +3668,25 @@ it up again right after.
 scanner's style. It scans for 5 s at the start and lists the devices strongest first with their name (from the
 advertisement or the scan response), signal bars, RSSI and maker (the manufacturer data's company: Apple, Microsoft,
 Samsung, Google, Xiaomi...). Like the Wi-Fi scanner, the screen then changes only on a button: hold `R` for a new
-scan.
+scan. From a device's details, hold `R` to connect: the app shows what the device says about itself over GATT (its name,
+maker, model, firmware, hardware and serial from Device Information, the battery level, temperature and humidity from
+Environmental Sensing, and its services). An MbientLab MetaWear also shows, live, its battery voltage, the chip and board
+temperatures and the accelerometer (x, y, z bars, about 10 updates a second), through MetaWear's own command protocol on
+its `326a9000` service.
 
 | TTGO | Does |
 |------|------|
 | `L` | Next device (hold: previous) |
 | `R` | Details: name, RSSI, bars, address and its type, maker, advertising type (again: back to the list) |
-| hold `R` | Scan again (5 s): a new list |
+| hold `R` | Scan again (5 s): a new list; in the details of a connectable device: connect (any button: back) |
 
 Checked on FERAL KOI (TTGO, 240 MHz): 12-15 devices in a flat (Xiaomi and ATC thermometers, a MetaWear sensor, a
 Govee light, Apple and Google devices), 45 scans in 3.5 minutes without an error; after them 192 heap objects and 23.7
 KB free. (That was the first version, which rescanned and redrew every 4 s; since 2026-12-10 a scan runs only at the
 start and on a held `R`: on the board one redraw in 12 s, the radio idle after the scan, 9-10 devices per scan.)
+Connected on FERAL KOI: a MetaMotion R (MbientLab Inc, firmware 1.3.3, battery 97 % 3.90 V, chip 19.0 C, board 20.8 C,
+the accelerometer 155 updates in 15.5 s; stack peak 79 of 92 KB), a Xiaomi LYWSD03MMC (miaomiaoce.com, firmware
+1.0.0_0130, battery 99 %), and an address nobody has ("did not answer" after 3 s).
 
 **BLE thermometers** ([`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py)): the
 temperature, humidity and battery of the sensors around, 3 to a page, read from their advertisements (nothing to pair,
