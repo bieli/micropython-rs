@@ -35,7 +35,11 @@
 # - Stack: about 7 nested Python calls. So the irq handler only stores
 #   what came (no calls of its own); the list is worked out after each
 #   scan; the screen is drawn with the callbacks held back
-#   (machine.disable_irq), so none runs on top of the drawing.
+#   (machine.disable_irq), so none runs on top of the drawing; and while
+#   connected there are no callbacks at all: the app reads the events
+#   itself (ble_event()). A callback on top of the connection's calls
+#   (main loop, connect_view, read_gatt, wait, machine._event, irq) ran out
+#   of stack: RecursionError.
 # No print() while the UI is up: on the TTGO, printed text is drawn on the
 # screen too.
 # Make it start at every boot:  tools/mpy.py save scripts/ble_scanner.py
@@ -95,7 +99,8 @@ E_LABEL = 8
 heard = {}
 scan_done = False
 scanning = False
-gev = []        # connected: the GATT events, as they came
+gev = []        # connected: the GATT events, as they came (read with
+                # ble_event(): no callbacks while connected)
 
 devices = []    # the addresses on screen, strongest first
 sel = 0
@@ -123,8 +128,6 @@ def irq(event, data):
             e[E_RAW] = data[4]
     elif event == 6:
         scan_done = True
-    elif event >= 7:
-        gev.append((event, data))
 
 
 def rebuild():
@@ -328,9 +331,17 @@ COLS = (112, 162, 212)
 
 def wait(code, ms):
     # The first GATT event `code` (or a disconnection) since gev was
-    # emptied; None after ms
+    # emptied; None after ms. Connected, the callbacks are off: the events
+    # are read here (ble_event() also lets the controller's driver work), so
+    # no callback runs on top of the connection's calls (it ran out of
+    # stack: RecursionError)
     t = time.ticks_ms()
     while time.ticks_diff(time.ticks_ms(), t) < ms:
+        e = ble_event()
+        while e is not None:
+            if e[0] >= 7:
+                gev.append((e[0], e[1:]))
+            e = ble_event()
         for g in gev:
             if g[0] == code or g[0] == 8:
                 return g
@@ -393,7 +404,12 @@ def mw_live(conn, cmd, note, rows, name):
                 if sources[k] == 0 or sources[k] == 3:
                     ble.gattc_write(conn, cmd, bytes([4, 0x81, k]))
             ble.gattc_write(conn, cmd, b'\x11\x8c')
-        state = machine.disable_irq()
+        # the events that came (the callbacks are off while connected)
+        e = ble_event()
+        while e is not None:
+            if e[0] >= 7:
+                gev.append((e[0], e[1:]))
+            e = ble_event()
         for g in gev:
             if g[0] == 8:
                 gone = True
@@ -502,7 +518,6 @@ def mw_live(conn, cmd, note, rows, name):
                         text = '+' + text
                     display.fill_rect(186, y, WIDTH - 186, 24, display.BLACK)
                     display.text(WIDTH - 2 - display.text_width(text), y + 4, text, display.WHITE)
-        machine.enable_irq(state)
         time.sleep_ms(20)
     if not gone:
         i = 0
@@ -527,7 +542,7 @@ def read_gatt(conn):
         services = []
         for g in gev:
             if g[0] == 9:
-                services.append((g[1][1], g[1][2], g[1][3]._b))
+                services.append((g[1][1], g[1][2], g[1][3]))
         chars = []
         for sv in services:
             b = sv[2]
@@ -544,7 +559,7 @@ def read_gatt(conn):
                 wait(12, 4000)
                 for g in gev:
                     if g[0] == 11:
-                        chars.append((g[1][2], g[1][3], g[1][4]._b))
+                        chars.append((g[1][2], g[1][3], g[1][4]))
         line(1, 'reading values...', display.GRAY)
         for ch in chars:
             b = ch[2]
@@ -650,12 +665,10 @@ def connect_view():
                 line(i, fit(text, WIDTH - 12), display.GRAY)
             gone = False
             while not gone and buttons.get() == buttons.NONE:
-                state = machine.disable_irq()
-                for g in gev:
-                    if g[0] == 8:
-                        gone = True
-                del gev[:]
-                machine.enable_irq(state)
+                x = ble_event()
+                while x is not None:
+                    gone = gone or x[0] == 8
+                    x = ble_event()
                 time.sleep_ms(50)
     except OSError:
         pass
@@ -703,10 +716,9 @@ while True:
             details = not details
             redraw()
         elif event == buttons.RIGHT_LONG and details and heard[devices[sel]][E_ADV] <= 1:
-            # (callbacks on: the connection's events come through them)
-            machine.enable_irq(state)
+            # (the callbacks stay off: connected, the app reads the events
+            # itself, ble_event())
             connect_view()
-            state = machine.disable_irq()
             redraw()
         elif event == buttons.RIGHT_LONG and not scanning:
             start_scan()

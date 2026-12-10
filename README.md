@@ -3680,7 +3680,9 @@ light); temperatures and battery are asked for every 5 s; all are switched off a
 The app is written for the BLE firmware's limits, measured on the TTGO: 512 heap objects (`machine` and `bluetooth`
 keep 246; each string kept in a tuple or dict is an object of its own, so names are one string, split when needed),
 128 variable slots for globals and the locals of the calls running, room for 20 functions next to the modules, and
-about 7 nested calls of stack.
+about 7 nested calls of stack. While connected it takes no callbacks: it reads the events itself with `ble_event()` (a
+callback on top of the connection's calls ran out of stack: RecursionError on the screen, found with the real buttons;
+now the stack peaks at 71 of 92 KB).
 
 | TTGO | Does |
 |------|------|
