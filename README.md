@@ -3670,9 +3670,17 @@ advertisement or the scan response), signal bars, RSSI and maker (the manufactur
 Samsung, Google, Xiaomi...). Like the Wi-Fi scanner, the screen then changes only on a button: hold `R` for a new
 scan. From a device's details, hold `R` to connect: the app shows what the device says about itself over GATT (its name,
 maker, model, firmware, hardware and serial from Device Information, the battery level, temperature and humidity from
-Environmental Sensing, and its services). An MbientLab MetaWear also shows, live, its battery voltage, the chip and board
-temperatures and the accelerometer (x, y, z bars, about 10 updates a second), through MetaWear's own command protocol on
-its `326a9000` service.
+Environmental Sensing, and its services). An MbientLab MetaWear shows its sensors live, through MetaWear's own command
+protocol on its `326a9000` service: an overview (battery level and voltage, chip and board temperatures, pressure, light,
+and x, y, z of the accelerometer, gyroscope and magnetometer as numbers), then a page each for the accelerometer (g),
+gyroscope (deg/s) and magnetometer (uT) with x, y, z bars. On a MetaWear, `L` is the next page (hold: previous) and `R`
+goes back. The sensors stream at 12.5 Hz (accelerometer), 25 Hz (gyroscope), 10 Hz (magnetometer) and 1 Hz (pressure,
+light); temperatures and battery are asked for every 5 s; all are switched off again on the way back.
+
+The app is written for the BLE firmware's limits, measured on the TTGO: 512 heap objects (`machine` and `bluetooth`
+keep 246; each string kept in a tuple or dict is an object of its own, so names are one string, split when needed),
+128 variable slots for globals and the locals of the calls running, room for 20 functions next to the modules, and
+about 7 nested calls of stack.
 
 | TTGO | Does |
 |------|------|
@@ -3686,7 +3694,10 @@ KB free. (That was the first version, which rescanned and redrew every 4 s; sinc
 start and on a held `R`: on the board one redraw in 12 s, the radio idle after the scan, 9-10 devices per scan.)
 Connected on FERAL KOI: a MetaMotion R (MbientLab Inc, firmware 1.3.3, battery 97 % 3.90 V, chip 19.0 C, board 20.8 C,
 the accelerometer 155 updates in 15.5 s; stack peak 79 of 92 KB), a Xiaomi LYWSD03MMC (miaomiaoce.com, firmware
-1.0.0_0130, battery 99 %), and an address nobody has ("did not answer" after 3 s).
+1.0.0_0130, battery 99 %), and an address nobody has ("did not answer" after 3 s). The MetaWear's sensors (on the board,
+with the buttons simulated): pressure 990.8 hPa, light 18 lx, chip 20.0 C, board 21.6 C, battery 96 % 3.89 V,
+acceleration 0.07 / -0.07 / -1.00 g lying still, rotation about 0.2 deg/s, field 76 / -24 / 10 uT (uncalibrated); the
+overview redrawn ~33 times and each bar page ~25 times in 20 s, 4 runs in a row without an error (stack peak 84 KB).
 
 **BLE thermometers** ([`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py)): the
 temperature, humidity and battery of the sensors around, 3 to a page, read from their advertisements (nothing to pair,
