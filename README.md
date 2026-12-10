@@ -3665,19 +3665,21 @@ ESP32's UART0 RX interrupt stops coming (typed input and Ctrl-C were lost while 
 it up again right after.
 
 **BLE scanner** ([`scripts/ble_scanner.py`](micropython-esp32/scripts/ble_scanner.py)): a TTGO app in the Wi-Fi
-scanner's style. It scans 4 s at a time, again and again, and lists the devices strongest first with their name (from
-the advertisement or the scan response), signal bars, RSSI and maker (the manufacturer data's company: Apple,
-Microsoft, Samsung, Google, Xiaomi...); a device not heard for 30 s leaves the list.
+scanner's style. It scans for 5 s at the start and lists the devices strongest first with their name (from the
+advertisement or the scan response), signal bars, RSSI and maker (the manufacturer data's company: Apple, Microsoft,
+Samsung, Google, Xiaomi...). Like the Wi-Fi scanner, the screen then changes only on a button: hold `R` for a new
+scan.
 
 | TTGO | Does |
 |------|------|
 | `L` | Next device (hold: previous) |
 | `R` | Details: name, RSSI, bars, address and its type, maker, advertising type (again: back to the list) |
-| hold `R` | Forget all and start over |
+| hold `R` | Scan again (5 s): a new list |
 
 Checked on FERAL KOI (TTGO, 240 MHz): 12-15 devices in a flat (Xiaomi and ATC thermometers, a MetaWear sensor, a
 Govee light, Apple and Google devices), 45 scans in 3.5 minutes without an error; after them 192 heap objects and 23.7
-KB free.
+KB free. (That was the first version, which rescanned and redrew every 4 s; since 2026-12-10 a scan runs only at the
+start and on a held `R`: on the board one redraw in 12 s, the radio idle after the scan, 9-10 devices per scan.)
 
 **BLE thermometers** ([`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py)): the
 temperature, humidity and battery of the sensors around, 3 to a page, read from their advertisements (nothing to pair,

@@ -1,10 +1,11 @@
 # Bluetooth LE scanner for the LilyGO TTGO T-Display (FEATURES=tft,ble): the
 # devices advertising around, strongest first, with their name, signal,
-# maker and address. Scans for 4 s at a time, again and again; a device not
-# heard for 30 s leaves the list.
+# maker and address. Scans for 5 s at the start; after that the screen
+# changes only when you press a button (like the Wi-Fi scanner): hold RIGHT
+# for a new scan.
 #
 #   LEFT  button (GPIO0):  next device           (hold: previous device)
-#   RIGHT button (GPIO35): show / close details  (hold: forget all, rescan)
+#   RIGHT button (GPIO35): show / close details  (hold: scan again)
 #
 # Uses MicroPython's `bluetooth` module (BLE().gap_scan() and its irq
 # events) and the native `display` and `buttons` modules.
@@ -38,8 +39,7 @@ except ImportError:
     while True:
         buttons.wait()
 
-SCAN_MS = 4000
-FORGET_MS = 30000
+SCAN_MS = 5000
 MAX_DEVICES = 20
 
 # Layout (240 x 135): a title line on top, 4 device rows below
@@ -74,12 +74,12 @@ E_MAKER = 7
 E_LABEL = 8
 heard = {}
 scan_done = False
+scanning = False
 
 devices = []    # the addresses on screen, strongest first
 sel = 0
 first = 0
 details = False
-scans = 0
 
 
 def irq(event, data):
@@ -134,15 +134,9 @@ def read_adv(e, adv):
 
 
 def rebuild():
-    # The list from what was heard (the silent ones forgotten), strongest
-    # first; the selection stays on its device
+    # The list from what the scan heard, strongest first
     global devices, sel, first
-    now = time.ticks_ms()
-    keep = devices[sel] if devices else None
     devices = []
-    for addr in list(heard):
-        if time.ticks_diff(now, heard[addr][E_SEEN]) > FORGET_MS:
-            del heard[addr]
     display.font(2)
     for addr in heard:
         e = heard[addr]
@@ -162,10 +156,7 @@ def rebuild():
         devices.append(addr)
     devices.sort(key=lambda a: -heard[a][E_RSSI])
     sel = 0
-    for i in range(len(devices)):
-        if devices[i] == keep:
-            sel = i
-    first = max(0, min(sel, len(devices) - ROWS))
+    first = 0
 
 
 def bars(rssi):
@@ -212,9 +203,14 @@ def draw_list():
     display.fill_rect(0, TOP, WIDTH, HEIGHT - TOP, display.BLACK)
     if len(devices) == 0:
         display.font(2)
-        display.text(10, TOP + 30, 'No devices yet', display.GRAY)
-        display.font(1)
-        display.text(10, TOP + 55, 'listening...', display.GRAY)
+        if scanning:
+            display.text(10, TOP + 30, 'Scanning...', display.YELLOW)
+            display.font(1)
+            display.text(10, TOP + 55, 'listening for %d s' % (SCAN_MS // 1000), display.GRAY)
+        else:
+            display.text(10, TOP + 30, 'No devices found', display.GRAY)
+            display.font(1)
+            display.text(10, TOP + 55, 'hold RIGHT to scan again', display.GRAY)
         return
     i = first
     while i < len(devices) and i < first + ROWS:
@@ -253,8 +249,11 @@ def draw_details():
 def redraw():
     if details and devices:
         draw_details()
+    elif scanning:
+        title('scanning...', display.YELLOW)
+        draw_list()
     else:
-        title('%d devices  scan %d' % (len(devices), scans), display.GREEN)
+        title('%d devices' % len(devices), display.GREEN)
         draw_list()
 
 
@@ -277,23 +276,27 @@ def move(step):
 
 
 def start_scan():
-    # 4 s, listening all the time (interval = window), asking for scan
-    # responses (names often come in those)
-    global scan_done, scans
+    # A new list: 5 s, listening all the time (interval = window), asking
+    # for scan responses (names often come in those)
+    global scan_done, scanning, devices, sel, first, details
+    heard.clear()
+    devices = []
+    sel = 0
+    first = 0
+    details = False
     scan_done = False
-    scans += 1
+    scanning = True
     ble.gap_scan(SCAN_MS, 30000, 30000, True)
 
 
 # The banner first: display.fill() then clears it from the screen
-print('ble scanner: LEFT = next (hold: previous), RIGHT = details (hold: forget all)')
+print('ble scanner: LEFT = next (hold: previous), RIGHT = details (hold: scan again)')
 display.fill(display.BLACK)
 ble = bluetooth.BLE()
 ble.active(True)
 ble.irq(irq)
-title('scanning...', display.YELLOW)
-draw_list()
 start_scan()
+redraw()
 
 # --- main loop (tests replace everything below this line) ---
 while True:
@@ -308,17 +311,15 @@ while True:
         elif event == buttons.RIGHT and len(devices) > 0:
             details = not details
             redraw()
-        elif event == buttons.RIGHT_LONG:
-            heard.clear()
-            devices = []
-            details = False
-            sel = 0
-            first = 0
+        elif event == buttons.RIGHT_LONG and not scanning:
+            start_scan()
             redraw()
         if scan_done:
+            # (once per scan: then the screen stays as it is until a button)
+            scan_done = False
+            scanning = False
             rebuild()
             redraw()
-            start_scan()
         machine.enable_irq(state)
     # (the irq handler runs while this sleeps)
     time.sleep_ms(30)
