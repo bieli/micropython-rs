@@ -247,8 +247,8 @@ pub struct FuncDef<'a> {
     /// A lambda: `body` is at the start of its text, and the body is an
     /// expression.
     lambda: bool,
-    /// A method (or a function made inside a function): a value, not a
-    /// global name.
+    /// A method (or a function made inside a function, or a top-level one
+    /// replaced by a new `def` or deleted): a value, not a global name.
     method: bool,
     /// `STAR_ARGS` / `STAR_KWARGS`: the last parameters collect extra arguments.
     star: u8,
@@ -2033,14 +2033,11 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
         };
         let Some(i) = i else {
             // `del f` of a `def` function (functions are global names)
+            // (unnamed, not freed: `g = f` before it still works)
             let at_top = self.call_depth == 0 || global;
-            let slot = self
-                .funcs
-                .slots()
-                .iter()
-                .position(|f| at_top && f.is_some_and(|f| f.named() && f.name == name))
-                .ok_or(Error::UnknownIdentifier)?;
-            self.funcs.slots_mut()[slot] = None;
+            if !(at_top && self.unname_func(name)) {
+                return Err(Error::UnknownIdentifier);
+            }
             return Ok(());
         };
         self.vars.copy_within(i + 1..self.nvars, i);
@@ -2268,18 +2265,34 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             })
     }
 
+    /// A `def` at the top level: a new function each time, like Python's.
+    /// The one defined before under this name keeps its slot as a value
+    /// (`g = f` before the new `def` still calls the old code), collected
+    /// once nothing refers to it.
     fn define_func(&mut self, func: FuncDef<'a>) -> Result<(), Error> {
-        let slot = match self
+        self.unname_func(func.name);
+        let slot = self.free_func_slot(func.defaults)?;
+        self.funcs.slots_mut()[slot] = Some(func);
+        Ok(())
+    }
+
+    /// The top-level `def` function `name` stops being a global name (a new
+    /// `def`, `del f`): from then on it is a value like a method, alive
+    /// while something refers to it. False if there is none.
+    pub(super) fn unname_func(&mut self, name: &str) -> bool {
+        let slot = self
             .funcs
             .slots()
             .iter()
-            .position(|f| f.is_some_and(|f| f.named() && f.name == func.name))
-        {
-            Some(i) => i,
-            None => self.free_func_slot(func.defaults)?,
-        };
-        self.funcs.slots_mut()[slot] = Some(func);
-        Ok(())
+            .position(|f| f.is_some_and(|f| f.named() && f.name == name));
+        slot.map(|i| self.unname_slot(i)).is_some()
+    }
+
+    /// Slot `i`'s function stops being a global name (see `unname_func`).
+    pub(super) fn unname_slot(&mut self, i: usize) {
+        if let Some(f) = self.funcs.slots_mut()[i].as_mut() {
+            f.method = true;
+        }
     }
 
     /// A free slot in the function table; unreachable lambdas and methods

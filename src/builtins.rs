@@ -788,13 +788,14 @@ impl<'a, O: Output, H: HardwareBridge> Interpreter<'a, O, H> {
             }
             return Ok(());
         }
+        // (unnamed, not freed: `g = f` before it still works)
         let slot = self
             .funcs
             .slots()
             .iter()
             .position(|f| f.is_some_and(|f| f.named() && f.name == name))
             .ok_or(Error::KeyError)?;
-        self.funcs.slots_mut()[slot] = None;
+        self.unname_slot(slot);
         Ok(())
     }
 

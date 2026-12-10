@@ -73,3 +73,28 @@ def options(a, b=1, *rest, **kw):
 
 
 print(options(1), options(1, 2, 3, 4, k=5), options(a=7, z=0))
+
+
+# A new def makes a new function: a reference to the old one keeps the old
+# code (and `del` leaves it too)
+def version():
+    return 1
+
+
+old = version
+
+
+def version():
+    return 2
+
+
+print(old(), version(), old is version)
+kept = version
+del version
+print(kept(), 'version' in globals())
+for i in range(3):
+    def made(n=i):
+        return n
+    if i == 0:
+        first = made
+print(first(), made())
