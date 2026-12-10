@@ -988,14 +988,14 @@ impl<'a> Parser<'a> {
             }
             Token::Import => {
                 self.advance()?;
-                let (names, count) = self.parse_import_names()?;
+                let (names, count) = self.parse_import_names(true)?;
                 Stmt::Import { names, count }
             }
             Token::From => {
                 self.advance()?;
-                let module = self.expect_ident()?;
+                let module = self.expect_module_name()?;
                 self.expect(Token::Import)?;
-                let (names, count) = self.parse_import_names()?;
+                let (names, count) = self.parse_import_names(false)?;
                 Stmt::FromImport {
                     module,
                     names,
@@ -1255,19 +1255,31 @@ impl<'a> Parser<'a> {
         Ok(t)
     }
 
-    /// import_names := IDENT ['as' IDENT] (',' IDENT ['as' IDENT])*
+    /// import_names := NAME ['as' IDENT] (',' NAME ['as' IDENT])*, where a
+    /// NAME may be dotted (`modules`: `import`'s list) or not (`from`'s)
     #[allow(clippy::type_complexity)]
-    fn parse_import_names(&mut self) -> Result<([(&'a str, &'a str); MAX_IMPORTS], usize), Error> {
+    fn parse_import_names(
+        &mut self,
+        modules: bool,
+    ) -> Result<([(&'a str, &'a str); MAX_IMPORTS], usize), Error> {
         let mut names = [("", ""); MAX_IMPORTS];
         let mut count = 0;
         loop {
             if count >= MAX_IMPORTS {
                 return Err(Error::TooManyArguments);
             }
-            let name = self.expect_ident()?;
+            let name = if modules {
+                self.expect_module_name()?
+            } else {
+                self.expect_ident()?
+            };
             let bound = if self.current == Token::As {
                 self.advance()?;
                 self.expect_ident()?
+            } else if name.contains('.') {
+                // `import a.b` binds the package `a`: no packages here, only
+                // `import a.b as m` and `from a.b import x`
+                return Err(Error::InvalidSyntax);
             } else {
                 name
             };
@@ -1278,6 +1290,24 @@ impl<'a> Parser<'a> {
             }
             self.advance()?;
         }
+    }
+
+    /// A module's name, dotted (`umqtt.simple`) or not: one name, the file
+    /// `umqtt.simple.py` or the frozen module of that name (no packages).
+    fn expect_module_name(&mut self) -> Result<&'a str, Error> {
+        let first = self.expect_ident()?;
+        if self.current != Token::Dot {
+            return Ok(first);
+        }
+        let src = self.lexer.source();
+        let start = first.as_ptr() as usize - src.as_ptr() as usize;
+        let mut end = start + first.len();
+        while self.current == Token::Dot {
+            self.advance()?;
+            let part = self.expect_ident()?;
+            end = part.as_ptr() as usize - src.as_ptr() as usize + part.len();
+        }
+        src.get(start..end).ok_or(Error::InvalidSyntax)
     }
 
     fn expect_ident(&mut self) -> Result<&'a str, Error> {

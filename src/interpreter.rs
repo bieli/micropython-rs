@@ -5085,6 +5085,35 @@ print(fact(6), fib(6))
         assert_eq!(out2.as_str(), "file 2\n");
     }
 
+    #[test]
+    #[cfg(feature = "modules")]
+    fn test_dotted_module_names() {
+        // `from a.b import x` and `import a.b as m`: one module named `a.b`
+        // (no packages); `import a.b` alone and `from a import b.c` are
+        // syntax errors
+        const FROZEN: &[(&str, &str)] = &[("umqtt.simple", "class MQTTClient:\n    pass\nX = 3\n")];
+        let mut out = MockOut::new();
+        let mut heap = [0u8; 4096];
+        let mut vm = Interpreter::new(&mut out)
+            .with_heap(&mut heap)
+            .with_frozen_modules(FROZEN);
+        vm.eval("from umqtt.simple import MQTTClient, X as y\nimport umqtt.simple as m, sys\nprint(y, m.X, m.MQTTClient is MQTTClient, m)")
+            .unwrap();
+        // (both a SyntaxError)
+        for bad in ["import umqtt.simple", "from sys import a.b"] {
+            assert!(matches!(
+                vm.eval(bad),
+                Err(Error::InvalidSyntax | Error::UnexpectedToken)
+            ));
+        }
+        assert_eq!(
+            vm.eval("from umqtt.other import X"),
+            Err(Error::ImportError)
+        );
+        let _ = vm;
+        assert_eq!(out.as_str(), "3 3 True <module 'umqtt.simple'>\n");
+    }
+
     /// The traceback of `script` (which must fail), as the REPL prints it.
     #[cfg(all(feature = "modules", feature = "files"))]
     fn traceback_of(script: &'static str) -> std::string::String {
