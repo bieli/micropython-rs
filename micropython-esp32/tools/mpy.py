@@ -6,7 +6,8 @@ firmware doesn't need reflashing to try or replace a script.
 
     tools/mpy.py run scripts/blink.py      # run a file, print its output
     tools/mpy.py exec "print(6 * 7)"       # run a snippet
-    tools/mpy.py save scripts/blink.py     # store as main.py in flash (runs at boot)
+    tools/mpy.py save scripts/blink.py     # store as main.py in flash (runs at boot;
+                                           # over 32704 bytes, without its comment lines)
     tools/mpy.py cat                       # print the saved main.py
     tools/mpy.py erase                     # remove main.py (the built-in script runs again)
     tools/mpy.py ls                        # list the files on the board
@@ -29,11 +30,13 @@ Needs pyserial (`pip install pyserial`). Exit code 1 if the script raised an err
 
 import argparse
 import codecs
+import io
 import re
 import os
 import subprocess
 import sys
 import time
+import tokenize
 
 try:
     import serial
@@ -43,6 +46,8 @@ except ImportError:
 RAW_PROMPT = b"raw REPL; CTRL-B to exit\r\n>"
 # Data bytes per `#@write` (sent as twice as many hex characters)
 PUT_CHUNK = 2048
+# The largest file the board's file system keeps (src/flatfs.rs MAX_FILE_SIZE)
+FILE_MAX = 32704
 
 
 class FileCommandError(Exception):
@@ -360,7 +365,7 @@ class Watcher:
             self.stop()
         self.board.soft_reset()
         if self.save:
-            _, error = self.board.execute(b"#@save\n" + code, stream=False)
+            _, error = self.board.execute(b"#@save\n" + fit_board(code, self.path), stream=False)
             if error:
                 print(error.decode("utf-8", "replace").strip())
         stamp = time.strftime("%H:%M:%S")
@@ -429,6 +434,25 @@ class Watcher:
             print("\nstopped watching")
 
 
+def fit_board(data, path):
+    """A .py file over FILE_MAX without its comment-only lines (left empty,
+    so the line numbers in tracebacks still match the source); other data
+    as it is."""
+    if len(data) <= FILE_MAX or not path.endswith(".py"):
+        return data
+    lines = data.decode("utf-8").splitlines(keepends=True)
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(data.decode("utf-8")).readline):
+            if tok.type == tokenize.COMMENT and not tok.line[: tok.start[1]].strip():
+                row = tok.start[0] - 1
+                lines[row] = "\n"
+    except (tokenize.TokenError, SyntaxError):
+        return data
+    slim = "".join(lines).encode("utf-8")
+    print(f"{path}: {len(data)} bytes, over the board's {FILE_MAX}: sent without its comment lines ({len(slim)} bytes)")
+    return slim
+
+
 def file_command(board, args):
     if args.command == "ls":
         sys.stdout.write(board.command("#@ls").decode("utf-8", "replace").replace("\r\n", "\n"))
@@ -436,6 +460,7 @@ def file_command(board, args):
         with open(args.arg, "rb") as f:
             data = f.read()
         name = "main.py" if args.command == "save" else (args.arg2 or os.path.basename(args.arg))
+        data = fit_board(data, args.arg)
         board.put(data, name)
         print(f"saved {name} ({len(data)} bytes)")
     elif args.command == "get":
