@@ -644,14 +644,14 @@ fn wifi_heap() {
 }
 
 /// ESP32-C3: 64 KB in `dram2` (66 KB there) and 8 KB of the main data RAM.
-#[cfg(all(feature = "wifi", feature = "esp32c3"))]
+#[cfg(all(any(feature = "wifi", feature = "ble"), feature = "esp32c3"))]
 fn wifi_heap() {
     esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 64 * 1024);
     esp_alloc::heap_allocator!(size: 8 * 1024);
 }
 
 /// ESP32-C6: 64 KB in `dram2` (all of it) and 8 KB of the main RAM, like the C3.
-#[cfg(all(feature = "wifi", feature = "esp32c6"))]
+#[cfg(all(any(feature = "wifi", feature = "ble"), feature = "esp32c6"))]
 fn wifi_heap() {
     esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 64 * 1024);
     esp_alloc::heap_allocator!(size: 8 * 1024);
@@ -659,7 +659,7 @@ fn wifi_heap() {
 
 /// ESP32-S3: all 72 KB in `dram2` (72.0 KB there; the REPL's buffers use
 /// the main data RAM on this chip), so the stack keeps its size.
-#[cfg(all(feature = "wifi", feature = "esp32s3"))]
+#[cfg(all(any(feature = "wifi", feature = "ble"), feature = "esp32s3"))]
 fn wifi_heap() {
     esp_alloc::heap_allocator!(#[link_section = ".dram2_uninit"] size: 72 * 1024);
 }

@@ -3585,7 +3585,8 @@ vibe, not a tape measure.
 
 #### The `bluetooth` module (BLE scanning), EXPERIMENTAL
 
-With `FEATURES=ble` (`make flash FEATURES=tft,ble THONNY=1` on the TTGO; not together with `wifi` or `espnow` yet),
+With `FEATURES=ble` (`make flash FEATURES=tft,ble THONNY=1` on the TTGO; on the ESP32 and the ESP32-S3, not the C3 and
+C6 yet; Wi-Fi and BLE together: `FEATURES=coex`, ESP32-S3 only, see below),
 MicroPython's `bluetooth` module scans for Bluetooth LE devices and advertises, with the calls of MicroPython's ESP32
 port:
 
@@ -3627,6 +3628,13 @@ ble.gap_advertise(None)                             # stop
 * Memory: the ESP32's Bluetooth controller keeps 64 KB of data RAM, and its driver a 22 KB heap (15.9 KB used after a
   scan, `lscpu()`'s BLE heap; all of it in `dram2`), so the stack is 92 KB: 7 nested Python calls (a call takes 5.7 KB
   of stack). Keep handlers flat. Radio builds keep 8 KB (not 16) for imported `.py` modules' source.
+
+Wi-Fi and Bluetooth in one build: `make flash CHIP=esp32s3 FEATURES=coex` (esp-radio's coexistence: the radios take
+turns on the antenna; `network` and `bluetooth` both there, 94 KB of stack). The ESP32 can't: its Bluetooth controller
+keeps 64 KB of data RAM, which next to the Wi-Fi driver's 68 KB heap would leave about 34 KB of stack, less than a
+script at the top level already takes (and its IRAM overflows by 3 KB), so `coex` stops the build there with that
+reason; use separate `wifi` and `ble` builds. The S3 build is EXPERIMENTAL: it builds (CI too), not run on a board yet.
+On the C3 and C6, `ble` stops the build: esp-radio 0.17's Bluetooth there needs functions its Wi-Fi side provides.
 
 How it works (`micropython-esp32/src/ble.rs`): esp-radio gives the controller's HCI, and the firmware speaks the few
 commands a scan needs (Reset, Set Event Mask, LE Set Scan Parameters, LE Set Scan Enable) and parses the LE

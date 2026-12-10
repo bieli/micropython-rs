@@ -18,8 +18,12 @@ pub mod espnow;
 pub mod radio;
 #[cfg(feature = "ble")]
 pub mod ble;
-#[cfg(all(feature = "ble", feature = "wifi"))]
-compile_error!("`ble` and `wifi` (or `espnow`) can't be in one build yet: the radio's coexistence isn't set up");
+#[cfg(all(feature = "ble", any(feature = "esp32c3", feature = "esp32c6")))]
+compile_error!("`ble` is for the ESP32 and the ESP32-S3 so far: on the C3 and C6, esp-radio 0.17's Bluetooth needs its Wi-Fi's NVS functions (`__esp_radio_misc_nvs_init`), which don't link without Wi-Fi");
+#[cfg(all(feature = "coex", feature = "esp32"))]
+compile_error!("`coex` (Wi-Fi and Bluetooth together) doesn't fit the ESP32's RAM: its Bluetooth controller keeps 64 KB, which would leave the stack ~34 KB, less than a script needs; use CHIP=esp32s3 (FEATURES=coex), or `wifi` and `ble` in separate builds");
+#[cfg(all(feature = "ble", feature = "wifi", not(feature = "coex")))]
+compile_error!("`ble` with `wifi` (or `espnow`) needs the radio's coexistence: FEATURES=coex");
 
 /// Set by Ctrl-C on the serial port; stops the running script (the REPL's,
 /// in `micropython-port`).
