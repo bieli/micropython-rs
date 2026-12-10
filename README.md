@@ -3624,7 +3624,21 @@ ble.gap_advertise(None)                             # stop
   while the board scans.
 * `config('mac')`: the controller's address once BLE is on (Read BD_ADDR; esp-radio's, e.g. `fa:b3:b7:a1:7f:8d` on a
   TTGO whose Wi-Fi MAC is `f8:b3:b7:a1:7f:8c`), before that ESP-IDF's guess (the base MAC + 2).
-* Not yet: connections, GATT, `bluetooth.UUID`.
+* As a central (MicroPython's events 7-19): `gap_connect(addr_type, addr, scan_duration_ms=2000)`,
+  `gap_disconnect(conn)`, `gattc_discover_services(conn, uuid=None)`, `gattc_discover_characteristics(conn, start,
+  end, uuid=None)`, `gattc_read(conn, handle)`, `gattc_write(conn, handle, data, mode=0)`, notifications and
+  indications (18, 19); `bluetooth.UUID` (16-bit, 128-bit from a string or bytes; `==` with a UUID or an int, `repr`).
+  One connection and one GATT operation at a time (a second one before the first's `_DONE` event: `OSError`), values up
+  to 22 bytes (ATT's default MTU), no pairing (refused), no GATT server and no connectable advertising yet.
+
+```python
+def irq(event, data):
+    if event == 7:   conn = data[0]; ble.gattc_discover_services(conn)        # connected
+    elif event == 9: print('service', data[1], data[2], data[3])             # (conn, start, end, UUID)
+    elif event == 15: print('value', bytes(data[2]))                         # a read's value
+
+ble.gap_connect(1, b'\xe9\xe2\x75\x50\x1d\x82')                            # a MetaWear's random address
+```
 * Memory: the ESP32's Bluetooth controller keeps 64 KB of data RAM, and its driver a 22 KB heap (15.9 KB used after a
   scan, `lscpu()`'s BLE heap; all of it in `dram2`), so the stack is 92 KB: 7 nested Python calls (a call takes 5.7 KB
   of stack). Keep handlers flat. Radio builds keep 8 KB (not 16) for imported `.py` modules' source.
@@ -3636,7 +3650,14 @@ script at the top level already takes (and its IRAM overflows by 3 KB), so `coex
 reason; use separate `wifi` and `ble` builds. The S3 build is EXPERIMENTAL: it builds (CI too), not run on a board yet.
 On the C3 and C6, `ble` stops the build: esp-radio 0.17's Bluetooth there needs functions its Wi-Fi side provides.
 
-How it works (`micropython-esp32/src/ble.rs`): esp-radio gives the controller's HCI, and the firmware speaks the few
+Checked against a MbientLab MetaWear (MetaMotionR) from FERAL KOI: connected in under a second, 5 services (GAP, GATT,
+Battery, Device Information, MbientLab's own 128-bit one), the characteristics of the battery and device information
+services read: battery 97 %, `MbientLab Inc`, model `5`, serial `00F111`, hardware `0.1`, firmware `1.3.3`; a write
+with response (its battery level's notifications on: `01 00` read back), a UUID filter, `OSError` for a second
+operation while one runs, a connection to an address nobody has (event 8 with handle 65535 after 1.5 s),
+`active(False)` while connected and a new connection after it, a scan after all that.
+
+How it works (`micropython-esp32/src/ble.rs`, `ble_gatt.rs`): esp-radio gives the controller's HCI, and the firmware speaks the few
 commands a scan needs (Reset, Set Event Mask, LE Set Scan Parameters, LE Set Scan Enable) and parses the LE
 Advertising Reports into a queue of 32; the frozen `bluetooth.py` wraps the flat `ble_*` functions, and
 `machine._event` hands the reports to the handler (event 200). Found on the way: once the controller has started, the

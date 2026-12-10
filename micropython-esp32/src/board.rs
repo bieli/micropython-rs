@@ -250,6 +250,12 @@ macro_rules! board_functions {
             micropython_rs::HwFn::new("ble_advertise", "interval_us, adv, set_adv, resp, set_resp", "Advertise (interval -1: stop); set_*: 0 keeps the last data (use bluetooth.BLE)"),
             #[cfg(feature = "ble")]
             micropython_rs::HwFn::new("ble_advertising", "", "Whether it's advertising"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_connect", "addr_type, addr, timeout_ms", "Connect to a device (events 7, 8; use bluetooth.BLE)"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_disconnect", "conn", "Disconnect; whether it was connected"),
+            #[cfg(feature = "ble")]
+            micropython_rs::HwFn::new("ble_gattc", "op, conn, a, b, data", "GATT client: 0 services, 1 characteristics a..b, 2 read a, 3/4 write a (use bluetooth.BLE)"),
             $($extra),*
         ]
     };
@@ -588,6 +594,20 @@ impl<'d> Board<'d> {
                 let adv = if int(2)? != 0 { Some(args[1].bytes()?) } else { None };
                 let resp = if int(4)? != 0 { Some(args[3].bytes()?) } else { None };
                 self.ble()?.advertise(interval, adv, resp).map(|()| None)
+            }
+            #[cfg(feature = "ble")]
+            "ble_connect" => {
+                let (addr_type, timeout) = (int(0)?, int(2)?);
+                self.ble()?
+                    .connect(addr_type, args[1].bytes()?, timeout)
+                    .map(|()| None)
+            }
+            #[cfg(feature = "ble")]
+            "ble_disconnect" => self.ble()?.disconnect(int(0)?).map(|on| Some(on as i64)),
+            #[cfg(feature = "ble")]
+            "ble_gattc" => {
+                let (op, conn, a, b) = (int(0)?, int(1)?, int(2)?, int(3)?);
+                self.ble()?.gattc(op, conn, a, b, args[4].bytes()?).map(|()| None)
             }
             #[cfg(feature = "ble")]
             "ble_advertising" => Ok(Some(

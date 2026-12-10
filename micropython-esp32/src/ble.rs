@@ -17,10 +17,13 @@
 //! ADV_NONCONN_IND, at least every 100 ms (the shortest interval those
 //! allow).
 //!
+//! Connections and GATT as a central (`gap_connect`, `gattc_*`): see
+//! `ble_gatt.rs`.
+//!
 //! The controller starts the first time a script turns BLE on and stays on
 //! (esp-radio deinitializes it when its connector is dropped, which would
 //! also give up the peripheral); `active(False)` stops a scan and
-//! advertising and ignores the radio's reports. No connections or GATT yet.
+//! advertising, disconnects, and ignores the radio's reports.
 //!
 //! A scan filters duplicates (the controller reports each device once per
 //! scan, so the queue can't fill up with one chatty device): a script that
@@ -34,6 +37,10 @@ use esp_hal::peripherals::BT;
 use esp_radio::ble::controller::BleConnector;
 use esp_radio::Controller;
 use micropython_rs::{Error, Returns};
+
+#[path = "ble_gatt.rs"]
+mod gatt;
+use gatt::{Conn, Connecting, Event};
 
 /// The event number `poll_event` gives for BLE (pins are 0-39, timers 100-107).
 pub const BLE_EVENT: i64 = 200;
@@ -98,6 +105,10 @@ pub struct Ble {
     resp: ([u8; ADV_DATA_MAX], usize),
     /// The controller's address (Read BD_ADDR), most significant byte first
     addr: [u8; 6],
+    /// Connections (one at a time) and GATT's events for the script
+    connecting: Option<Connecting>,
+    link: Option<Conn>,
+    events: VecDeque<Event>,
 }
 
 fn now_us() -> u64 {
@@ -132,6 +143,9 @@ impl Ble {
             adv: ([0; ADV_DATA_MAX], 0),
             resp: ([0; ADV_DATA_MAX], 0),
             addr: [0; 6],
+            connecting: None,
+            link: None,
+            events: VecDeque::new(),
         };
         ble.command(OP_RESET, &[])?;
         // The defaults (bits 0-44) and LE Meta (bit 61)
@@ -165,8 +179,10 @@ impl Ble {
                 self.command(OP_LE_SET_ADV_ENABLE, &[0])?;
                 self.advertising = false;
             }
+            self.end_links();
             self.reports.clear();
             self.done = false;
+            self.events.clear();
         }
         self.active = on;
         Ok(())
@@ -328,8 +344,12 @@ impl Ble {
         Err(Error::IoError)
     }
 
-    /// An HCI packet from the controller: the advertising reports in it.
+    /// An HCI packet from the controller: the advertising reports in it,
+    /// and connections' events and data (`gatt::packet`).
     fn packet(&mut self, p: &[u8]) {
+        if self.link_packet(p) {
+            return;
+        }
         let [HCI_EVENT, EVT_LE_META, len, LE_ADVERTISING_REPORT, count, rest @ ..] = p else {
             return;
         };
@@ -393,18 +413,22 @@ impl Ble {
             self.scan_until = None;
             self.done = true;
         }
+        self.connect_timeout();
     }
 
     /// Something for the script: a report, or the end of a scan.
     pub fn pending(&mut self) -> bool {
         self.pump();
-        self.active && (!self.reports.is_empty() || self.done)
+        self.active && (!self.reports.is_empty() || self.done || !self.events.is_empty())
     }
 
     /// The next event: `(5, addr_type, addr, adv_type, rssi, adv_data)`,
     /// `(6,)` at a scan's end, or None.
     pub fn next_event(&mut self, out: &mut Returns<'_>) -> Result<(), Error> {
         self.pump();
+        if let Some(e) = self.events.pop_front() {
+            return e.write(out);
+        }
         if let Some(r) = self.reports.pop_front() {
             out.begin_tuple()?;
             out.int(IRQ_SCAN_RESULT)?;

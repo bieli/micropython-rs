@@ -55,14 +55,15 @@ def _event(n):
     if entry is None or entry[0] is None:
         return
     if n == 200:
-        # Bluetooth: each scan event waiting, to handler(event, data) (here,
-        # not in a function of its own: one call level less for handlers)
+        # Bluetooth: each event waiting, to handler(event, data) (here, not
+        # in a function of its own: one call level less for handlers); the
+        # discoveries' UUIDs (events 9, 11) as bluetooth.UUID
         e = ble_event()
         while e is not None:
-            if e[0] == 5:
-                entry[0](5, e[1:])
-            else:
-                entry[0](e[0], ())
+            if e[0] == 9 or e[0] == 11:
+                import bluetooth
+                e = e[:-1] + (bluetooth.UUID(e[-1]),)
+            entry[0](e[0], e[1:])
             e = ble_event()
         return
     entry[0](entry[1])

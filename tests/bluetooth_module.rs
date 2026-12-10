@@ -44,6 +44,9 @@ const FUNCTIONS: &[HwFn] = &[
         "",
     ),
     HwFn::new("ble_advertising", "", ""),
+    HwFn::new("ble_connect", "addr_type, addr, timeout_ms", ""),
+    HwFn::new("ble_disconnect", "conn", ""),
+    HwFn::new("ble_gattc", "op, conn, a, b, data", ""),
 ];
 
 /// One advertising report: (address type, address, advertising type, RSSI,
@@ -74,6 +77,8 @@ struct MockRadio {
     /// What the radio has for the script: a report, or `None` for the end of
     /// a scan
     events: VecDeque<Option<Report>>,
+    /// Connection and GATT events: (IRQ, integers, bytes)
+    gatt: VecDeque<(i64, Vec<i64>, Option<Vec<u8>>)>,
 }
 
 fn show(args: &[Arg<'_>]) -> String {
@@ -124,6 +129,53 @@ impl HardwareBridge for MockRadio {
                 Ok(None)
             }
             "ble_scanning" => Ok(Some(self.scanning as i64)),
+            // A device at a4:c1:38:e9:76:99 with a battery service (handles
+            // 12-15: the level's value at 14, 97 %) and Device Information
+            "ble_connect" => {
+                let addr = args[1].bytes()?.to_vec();
+                if addr == [0xa4, 0xc1, 0x38, 0xe9, 0x76, 0x99] {
+                    self.gatt.push_back((7, vec![0, int(0)?], Some(addr)));
+                } else {
+                    self.gatt.push_back((8, vec![65535, int(0)?], Some(addr)));
+                }
+                Ok(None)
+            }
+            "ble_disconnect" => {
+                self.gatt.push_back((
+                    8,
+                    vec![int(0)?, 0],
+                    Some(vec![0xa4, 0xc1, 0x38, 0xe9, 0x76, 0x99]),
+                ));
+                Ok(Some(1))
+            }
+            "ble_gattc" => {
+                let (op, conn, a) = (int(0)?, int(1)?, int(2)?);
+                let filter = args[4].bytes()?.to_vec();
+                match op {
+                    0 => {
+                        for (start, end, uuid) in
+                            [(12, 15, vec![0x0f, 0x18]), (16, 26, vec![0x0a, 0x18])]
+                        {
+                            if filter.is_empty() || filter == uuid {
+                                self.gatt.push_back((9, vec![conn, start, end], Some(uuid)));
+                            }
+                        }
+                        self.gatt.push_back((10, vec![conn, 0], None));
+                    }
+                    1 => {
+                        self.gatt
+                            .push_back((11, vec![conn, 15, 14, 0x12], Some(vec![0x19, 0x2a])));
+                        self.gatt.push_back((12, vec![conn, 0], None));
+                    }
+                    2 => {
+                        self.gatt.push_back((15, vec![conn, a], Some(vec![97])));
+                        self.gatt.push_back((16, vec![conn, a, 0], None));
+                    }
+                    4 => self.gatt.push_back((17, vec![conn, a, 0], None)),
+                    _ => {}
+                }
+                Ok(None)
+            }
             "ble_advertise" => {
                 if !self.active {
                     return Err(Error::IoError);
@@ -158,6 +210,17 @@ impl HardwareBridge for MockRadio {
         out: &mut Returns<'_>,
     ) -> Result<(), Error> {
         assert_eq!(name, "ble_event");
+        if let Some((code, ints, data)) = self.gatt.pop_front() {
+            out.begin_tuple()?;
+            out.int(code)?;
+            for v in ints {
+                out.int(v)?;
+            }
+            if let Some(d) = data {
+                out.bytes(&d)?;
+            }
+            return out.end();
+        }
         match self.events.pop_front() {
             None => out.none(),
             Some(None) => {
@@ -198,7 +261,7 @@ impl HardwareBridge for MockRadio {
     /// As the firmware's: event 200 while the script has a handler and the
     /// radio has something for it
     fn poll_event(&mut self) -> Option<i64> {
-        (self.irq && !self.events.is_empty()).then_some(200)
+        (self.irq && !(self.events.is_empty() && self.gatt.is_empty())).then_some(200)
     }
 }
 
@@ -371,6 +434,71 @@ fn advertising() {
              ble_advertise(-1,b[],0,b[],0)\n\
              ble_active(0)\n\
              ble_active()\n"
+        ),
+        "{}",
+        log
+    );
+}
+
+/// The central's calls as on MicroPython: connect, discover (UUIDs as
+/// `bluetooth.UUID`, a filter), read, write, disconnect, a connection that
+/// doesn't happen; and `bluetooth.UUID` itself.
+#[test]
+fn gatt_client() {
+    let (out, log) = run(
+        "import bluetooth\n\
+         ble = bluetooth.BLE()\n\
+         ble.active(True)\n\
+         got = []\n\
+         ble.irq(lambda event, data: got.append((event, data)))\n\
+         ble.gap_connect(0, b'\\x01\\x02\\x03\\x04\\x05\\x06', 1000)\n\
+         ble.gap_connect(0, bytearray(b'\\xa4\\xc1\\x38\\xe9\\x76\\x99'))\n\
+         ble.gattc_discover_services(0)\n\
+         ble.gattc_discover_services(0, bluetooth.UUID(0x180A))\n\
+         ble.gattc_discover_characteristics(0, 12, 15)\n\
+         ble.gattc_read(0, 14)\n\
+         ble.gattc_write(0, 15, b'\\x01\\x00', 1)\n\
+         ble.gattc_write(0, 15, b'\\x00\\x00')\n\
+         print(ble.gap_disconnect(0))\n\
+         x = 1\n\
+         for e in got:\n\
+         \x20   print(e)\n\
+         print(got[2][1][3] == bluetooth.UUID(0x180F), got[2][1][3] == 0x180F, got[2][1][3] == bluetooth.UUID(0x180A))\n\
+         u = bluetooth.UUID('6e400001-b5a3-f393-e0a9-e50e24dcca9e')\n\
+         print(u, bluetooth.UUID(0x2A19), bluetooth.UUID(b'\\x19\\x2a') == bluetooth.UUID(0x2a19), len(u._b))\n\
+         try:\n\
+         \x20   bluetooth.UUID(b'xyz')\n\
+         except ValueError:\n\
+         \x20   print('bad UUID')\n",
+    );
+    assert_eq!(
+        out,
+        "True\n\
+         (8, (65535, 0, b'\\x01\\x02\\x03\\x04\\x05\\x06'))\n\
+         (7, (0, 0, b'\\xa4\\xc18\\xe9v\\x99'))\n\
+         (9, (0, 12, 15, UUID(0x180f)))\n\
+         (9, (0, 16, 26, UUID(0x180a)))\n\
+         (10, (0, 0))\n\
+         (9, (0, 16, 26, UUID(0x180a)))\n\
+         (10, (0, 0))\n\
+         (11, (0, 15, 14, 18, UUID(0x2a19)))\n\
+         (12, (0, 0))\n\
+         (15, (0, 14, b'a'))\n\
+         (16, (0, 14, 0))\n\
+         (17, (0, 15, 0))\n\
+         (8, (0, 0, b'\\xa4\\xc18\\xe9v\\x99'))\n\
+         True True False\n\
+         UUID('6e400001-b5a3-f393-e0a9-e50e24dcca9e') UUID(0x2a19) True 16\n\
+         bad UUID\n"
+    );
+    assert!(
+        log.contains(
+            "ble_gattc(0,0,1,65535,b[])\n\
+             ble_gattc(0,0,1,65535,b[10, 24])\n\
+             ble_gattc(1,0,12,15,b[])\n\
+             ble_gattc(2,0,14,0,b[])\n\
+             ble_gattc(4,0,15,0,b[1, 0])\n\
+             ble_gattc(3,0,15,0,b[0, 0])\n"
         ),
         "{}",
         log
