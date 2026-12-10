@@ -516,6 +516,11 @@ pub const FROZEN: &[(&str, &str)] = &[
     ("tls", include_str!("../modules/ssl.py")),
     ("urequests", include_str!("../modules/urequests.py")),
     ("requests", include_str!("../modules/urequests.py")),
+    // MQTT (the boards' client, micropython-lib's API)
+    (
+        "umqtt.simple",
+        include_str!("../../micropython-esp32/modules/umqtt_simple.py"),
+    ),
     (
         "select",
         include_str!("../../micropython-esp32/modules/select.py"),

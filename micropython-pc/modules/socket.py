@@ -17,8 +17,8 @@
 #
 # An address may name a host ('example.com', 80), as in CPython.
 # Timeouts: settimeout(None) waits for ever (Ctrl-C still stops it),
-# settimeout(0) / setblocking(False) don't wait (OSError EAGAIN when nothing
-# is there), settimeout(s) waits s seconds (then OSError ETIMEDOUT).
+# settimeout(0) / setblocking(False) don't wait (recv(): OSError EAGAIN when
+# nothing is there; read(), readinto(): None), settimeout(s) waits s seconds (then OSError ETIMEDOUT).
 # Errors are OSError with MicroPython's errno numbers (Linux's) on every OS.
 # readinto(), recv_into() and recvfrom_into() fill a bytearray (or a
 # memoryview of one). `select` waits for several sockets at once. (No ssl yet.)
@@ -169,9 +169,16 @@ class socket:
         return data, (ip, port)
 
     def read(self, size=-1):
+        # non-blocking: what is there, None when nothing (MicroPython's
+        # stream read; recv() raises EAGAIN)
         out = b''
         while size < 0 or len(out) < size:
-            chunk = self.recv(4096 if size < 0 else size - len(out))
+            try:
+                chunk = self.recv(4096 if size < 0 else size - len(out))
+            except OSError as e:
+                if e.errno != 11 or self._timeout != 0:
+                    raise
+                return out if out else None
             if not chunk:
                 break
             out += chunk
@@ -193,6 +200,8 @@ class socket:
         # As read(): up to nbytes (len(buf)) bytes, fewer only at the end
         n = len(buf) if nbytes < 0 else min(nbytes, len(buf))
         data = self.read(n)
+        if data is None:
+            return None
         buf[:len(data)] = data
         return len(data)
 

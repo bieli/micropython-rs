@@ -81,8 +81,9 @@ release. On top of the boards' interpreter a script gets:
 | `display`, `buttons` | The TTGO T-Display's modules, the same calls and constants: its 240x135 screen in a window, scaled up (whole pixels when it fits), drawn with the board's embedded-graphics fonts and shapes; its LEFT and RIGHT buttons under it, clicked or pressed as keys (A or Left, D or Right), held for `LONG_MS` for a long press, both at once as on the board. The window opens at the first call; closing it ends `mpy-cli`; a script that ends leaves its picture up until then (the title says *finished*; the exit status is the script's). Without a display (SSH, CI) the script goes on unseen and `buttons.wait()` waits for Ctrl-C |
 | analog inputs | The TTGO's, simulated: `adc_read(pin)`, `adc_mv(pin, [samples])`, `adc_vref()`, `battery_mv([samples])` and `machine.ADC` (`read()`, `read_u16()`, `read_uv()`) on GPIO36, GPIO39 and GPIO34 (the battery through the board's divider, halved), through the ESP32's 12-bit ADC as the firmware converts it (raw 0 below 142 mV, 4095 from 3.44 V). Reading one opens the window with a control for each input read: a level, a steady, sine, triangle, square or random wave (swing, period), noise; the battery's presets (USB only, low, full, charging). Defaults: a 4 s sine around 1.65 V on GPIO36, 1.2 V on GPIO39, a 3.95 V battery. `ADC(Pin(36))` stays simulated: a `Pin` without a mode takes no GPIO line |
 | `machine`: `Pin`, `I2C`, `SPI`, `UART` | The PC's own hardware, with the boards' classes, so a Raspberry Pi (or a PC with a USB adapter) runs their scripts. **Linux:** `Pin(17)` is the first GPIO chip's line 17 (a Pi's GPIO17), `Pin('GPIO17')` a line by its name (on any chip: a Pi 5's header too), `Pin('gpiochip4:17')` either spelled out, through the kernel's GPIO character devices (Linux 5.10 and later): `IN`, `OUT`, `OPEN_DRAIN`, `PULL_UP`/`PULL_DOWN`, `value()`, `on()`, `off()`, `toggle()`, `irq()` on edges (callbacks between statements and during sleeps, which an edge wakes). `I2C(1)` is `/dev/i2c-1`: `scan()`, `readfrom`, `writeto`, `readfrom_mem`, `writeto_mem` (a repeated start), `readfrom_into`, `readfrom_mem_into`, or SMBus transfers on an adapter that only speaks SMBus (a PC's own: a register and up to 32 bytes at a time; `scan()` probes as `i2cdetect` does); a device that doesn't answer is `OSError` 19 (`ENODEV`), as on the boards. `SPI(0)` is `/dev/spidev0.0` (`SPI('0.1')`: chip select 1): `read`, `write`, `readinto`, `write_readinto` (and `write_read`, which returns the bytes), modes 0-3. The kernel's drivers own the pins and clocks: `scl=`, `sda=`, `freq=`, `sck=`... are accepted and left; `SoftI2C`/`SoftSPI` are `ValueError`. **Linux and macOS:** `UART('/dev/ttyUSB0', 115200, timeout=ms)`, a serial port by its name (`write`, `read`, `readinto`, `readline`, `any`; 8N1, no flow control). Errors are `OSError` with the errno and what it means (`[Errno 13] EACCES: /dev/i2c-1: permission denied (for the group 'i2c': sudo usermod -aG i2c $USER, ...)`); Windows has none of these yet (`ENODEV`) |
-| `socket`, `json` | `socket` (also `usocket`) over the PC's network, with the boards' API: TCP clients and servers, UDP (`sendto`, `recvfrom`, `SO_BROADCAST`), IPv4 and IPv6, `getaddrinfo()`; an address may name a host (`('example.com', 80)`), as in CPython. `settimeout(s)` (then `OSError` 110 `ETIMEDOUT`), `setblocking(False)` (`EAGAIN`, 11), `settimeout(None)` waits for ever; Ctrl-C stops every wait. Errors carry MicroPython's (Linux's) errno numbers on every OS (`ECONNREFUSED` is 111 on Windows too); a name not found is `OSError(-2)`, as on MicroPython's unix port. `readline()`, `read()`, `readinto(buf, [n])`, `recv_into(buf, [n])`, `recvfrom_into(buf, [n])` (a `bytearray` or a `memoryview`), `makefile()`, `with`; `ssl` below. `select` (also `uselect`) waits for several sockets: `poll()` objects (`register`, `modify`, `unregister`, `poll(ms)`, `ipoll`; `POLLIN`, `POLLOUT`, `POLLERR`, `POLLHUP`) and `select.select(r, w, x, [s])`, looked at every 5 ms; `sys.stdin` too (see `sys.stdin` below). `json` (also `ujson`): the RP2040 port's, `dumps`/`loads`/`dump`/`load` without recursion |
+| `socket`, `json` | `socket` (also `usocket`) over the PC's network, with the boards' API: TCP clients and servers, UDP (`sendto`, `recvfrom`, `SO_BROADCAST`), IPv4 and IPv6, `getaddrinfo()`; an address may name a host (`('example.com', 80)`), as in CPython. `settimeout(s)` (then `OSError` 110 `ETIMEDOUT`), `setblocking(False)` (`recv()`: `EAGAIN`, 11; `read()`, `readinto()`: `None` when nothing is there, as MicroPython's streams), `settimeout(None)` waits for ever; Ctrl-C stops every wait. Errors carry MicroPython's (Linux's) errno numbers on every OS (`ECONNREFUSED` is 111 on Windows too); a name not found is `OSError(-2)`, as on MicroPython's unix port. `readline()`, `read()`, `readinto(buf, [n])`, `recv_into(buf, [n])`, `recvfrom_into(buf, [n])` (a `bytearray` or a `memoryview`), `makefile()`, `with`; `ssl` below. `select` (also `uselect`) waits for several sockets: `poll()` objects (`register`, `modify`, `unregister`, `poll(ms)`, `ipoll`; `POLLIN`, `POLLOUT`, `POLLERR`, `POLLHUP`) and `select.select(r, w, x, [s])`, looked at every 5 ms; `sys.stdin` too (see `sys.stdin` below). `json` (also `ujson`): the RP2040 port's, `dumps`/`loads`/`dump`/`load` without recursion |
 | `ssl`, `urequests` | `ssl` (also `ussl`, `tls`): TLS 1.2 and 1.3 client sockets (rustls), MicroPython's API: `ssl.wrap_socket(sock, server_hostname=..., cert_reqs=..., cadata=...)`, `SSLContext(PROTOCOL_TLS_CLIENT)` (`verify_mode`, `load_verify_locations(cafile, cadata)`, `wrap_socket`), `getpeercert(True)` (DER); the TLS socket is a socket (`read`, `readline`, `recv_into`, timeouts, `select`). As MicroPython, a server's certificate is **not checked** unless asked: `cert_reqs=ssl.CERT_REQUIRED` checks it against Mozilla's root certificates (built in: the same on every OS) or `cadata`'s (DER or PEM), and the host's name; a refused one is `OSError` 5 with the reason (`invalid peer certificate: UnknownIssuer`, `certificate expired`, `not valid for name`). No TLS servers, no TLS 1.0/1.1. `urequests` (also `requests`): micropython-lib's `get`, `post`, `put`, `patch`, `delete`, `head` (`data`, `json`, `headers`, `auth=(user, password)`, `stream`, `timeout`, `allow_redirects`), `Response` with `status_code`, `reason`, `headers`, `url`, `ok`, `content`, `text`, `json()`, `raw` (the socket: `stream=True` leaves the body to read), `close()`; redirects followed (301, 302, 303 as a GET; 307, 308 as the same request; up to 10; Basic auth dropped for another server), chunked bodies; HTTP/1.0, http:// and https:// (not checked, as MicroPython's), IPv6 hosts (`http://[::1]:8080/`) |
+| `umqtt.simple` | MQTT 3.1.1 client, micropython-lib's API (the ESP32's module): `MQTTClient(client_id, server, port=0, user, password, keepalive, ssl=False)`, `connect(clean_session, timeout)`, `publish(topic, msg, retain, qos)` (QoS 0 and 1), `subscribe(topic, qos)`, `set_callback`, `set_last_will`, `wait_msg()`, `check_msg()`, `ping()`, `disconnect()`; no TLS, no QoS 2, and no `ssl_params` (a function takes at most 8 parameters) |
 | `network` | `WLAN(STA_IF)`: `active()` and `scan()` with the PC's Wi-Fi card, the boards' `(ssid, bssid, channel, RSSI, security, hidden)` tuples. Linux: NetworkManager (`nmcli`, a fresh scan, about 2 s); Windows: `netsh wlan` (the last scan Windows made; Windows 11 asks for the location permission); macOS: `system_profiler` (no BSSIDs; the names need the location permission). Signal percentages become dBm the way each system made them. No `connect()` or access point: the PC's own network connects it |
 
 So the TTGO's apps run on a PC unchanged, the Wi-Fi scanner on the laptop's Wi-Fi card for one, the voltmeter on
@@ -144,7 +145,7 @@ flags |= 1 << 3                   # bitwise & | ^ ~ << >> and augmented assignme
 | Calls | `print(..., sep=, end=)`, `abs`, `min`, `max`, `bool`, `len`, `list`, `tuple`, `dict`, `range`, `sorted(key=, reverse=)`, `reversed`, `sum`, `any`, `all`, `enumerate`, `zip`, `format`, `isinstance`, `type`, `hasattr`, `getattr`, `callable`, `hex`, `bin`, `oct`, `id`, `dir`, `globals()`, your own `def` functions, and hardware functions from `HardwareBridge` |
 | Formatting | `'%5d mV' % v`, `'%s=%r' % (k, v)`, `'{:>8}'.format(s)`, `'{name}'.format(name=x)`, f-strings `f'{v:04x}'`, with fill, alignment, sign, width, `,` separators and `d x X o b c s r f %` |
 | Scope | `global a, b` in a function, to assign globals (also creates them) |
-| Modules | `import m`, `import m as x, n`, `from m import f, C as K`; `m.f(...)`, `m.CONST`, for native modules written in Rust and for your own `m.py` files ([Your own modules](#your-own-modules-py-files)) |
+| Modules | `import m`, `import m as x, n`, `from m import f, C as K`; `m.f(...)`, `m.CONST`, for native modules written in Rust and for your own `m.py` files ([Your own modules](#your-own-modules-py-files)). Dotted names are one module, not packages: `from umqtt.simple import MQTTClient` and `import umqtt.simple as m` (a frozen `umqtt.simple`, or the file `umqtt.simple.py`); a bare `import a.b` is a `SyntaxError` |
 
 Not supported yet: complex numbers, generators (`yield`), `nonlocal`, starred assignment (`a, *rest = x`),
 packages (`import a.b`).
@@ -2959,6 +2960,8 @@ terminal against it on a PC without a board.
 | [`scripts/ble_scanner.py`](micropython-esp32/scripts/ble_scanner.py) | A Bluetooth LE scanner app: the devices around, strongest first, with name, signal, maker and address (`FEATURES=tft,ble`) |
 | [`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py) | BLE thermometers: temperature, humidity and battery of the sensors around (ATC, pvvx, BTHome, Xiaomi, Govee advertisements), 3 to a page (`FEATURES=tft,ble`) |
 | [`scripts/ble_beacon.py`](micropython-esp32/scripts/ble_beacon.py) | `gap_advertise`: the TTGO as a BTHome v2 sensor (battery voltage, button presses) that phones, Home Assistant and the thermometers app read (`FEATURES=tft,ble`) |
+| [`scripts/web_server.py`](micropython-esp32/scripts/web_server.py) | A web server: a page with the uptime, battery and Wi-Fi signal, buttons for the backlight, `/api` as JSON; on your network or the board's own access point (`http://192.168.4.1/`) (`FEATURES=tft,wifi`) |
+| [`scripts/mqtt_sensor.py`](micropython-esp32/scripts/mqtt_sensor.py) | An MQTT sensor: battery, signal and uptime every 30 s, a last will, backlight commands, Home Assistant discovery (`umqtt.simple`, `FEATURES=tft,wifi`) |
 | [`scripts/wifi_connect.py`](micropython-esp32/scripts/wifi_connect.py) | `network.WLAN`: scan, connect with error handling, `ifconfig()` (`FEATURES=wifi`) |
 | [`scripts/machine_demo.py`](micropython-esp32/scripts/machine_demo.py) | `from machine import Pin, ADC, PWM, I2C, UART, SPI, WDT`: the `machine` module, checked with two jumper wires |
 | [`scripts/stack_budget.py`](micropython-esp32/scripts/stack_budget.py) | How much native stack calls, blocks and recursion take (`stack_peak()`) |
@@ -3486,9 +3489,57 @@ The firmware looks names up with smoltcp's DNS client (the DNS server DHCP gave,
 request. Measured on the TTGO: `settime()` takes 23-77 ms, an unknown name fails in 40 ms; about 1 query in 10 gets
 no answer (UDP), and NTP servers ignore a repeat within a few seconds, so retry after a pause.
 
-Not there yet: static addresses (`ifconfig((...))`), and sockets (`socket`, `urequests`), which are next. `network`
-takes 12 function slots, `time` and `ntptime` 2 each, so a script using `machine`, `network` and `ntptime` has 27 of
-the 96 left.
+Not there yet: static addresses (`ifconfig((...))`). `network` takes 12 function slots, `time` and `ntptime` 2 each,
+so a script using `machine`, `network` and `ntptime` has 27 of the 96 left.
+
+#### Sockets, HTTP and MQTT over Wi-Fi
+
+With `FEATURES=wifi` (and `espnow`), the firmware has MicroPython's `socket` (also `usocket`), `urequests` (also
+`requests`; the PC port's: redirects, chunked bodies, `auth=`, `json=`), `json` (also `ujson`) and `umqtt.simple`
+(micropython-lib's MQTT client API), over the same smoltcp interfaces as DHCP, DNS and NTP
+(`micropython-esp32/src/wifi/sockets.rs`, `modules/socket.py`, `modules/umqtt_simple.py`):
+
+```python
+import network, socket, urequests
+from umqtt.simple import MQTTClient
+# (connect the station first, as above)
+r = urequests.get('http://192.168.1.10:8000/data.json')
+print(r.status_code, r.json())
+c = MQTTClient('ttgo-1', '192.168.1.10')          # port 1883
+c.connect()
+c.publish('home/ttgo/battery', str(battery_mv()), retain=True)
+srv = socket.socket()                             # a server: on the station's address and the
+srv.bind(('0.0.0.0', 80))                         # access point's 192.168.4.1, whichever is on
+srv.listen(2)
+conn, addr = srv.accept()
+```
+
+* TCP clients and servers, UDP (`sendto`, `recvfrom`), `getaddrinfo`, `settimeout`/`setblocking`, `read`, `readline`,
+  `readinto`, `recv_into`, `makefile`, `with`, and `select` (`poll()`, `select.select()`). A connection goes out on
+  the interface its address is reached through: the access point's network (192.168.4.0/24) or the station's.
+* Errors: `connect()` raises MicroPython's `ECONNREFUSED` (111), `ETIMEDOUT` (110) or `EHOSTUNREACH` (113; not
+  connected); a non-blocking `recv()` with nothing there `EAGAIN` (11), and `read()`/`readline()`/`readinto()` give
+  `None` (as MicroPython's streams; `umqtt`'s `check_msg()` relies on it); other failures and timeouts `OSError` 5.
+* Memory: sockets share the 68 KB radio heap with the Wi-Fi driver, which keeps 44 KB with the access point on and
+  takes each frame's buffer from what's left. A socket takes about 3 KB (1.5 KB each way: a full segment), and one is
+  made only while 10 KB stay free for the driver's frames: about 4 sockets at once (a server's listening sockets
+  count), then `MemoryError`. Without that margin (5.9 KB sockets at first) the driver dropped frames and transfers
+  stalled. Closed connections say goodbye (FIN) in the background for up to 3 s, and go at once when memory is needed.
+  A soft reset closes every socket.
+* A server takes as many connections at once as it has sockets listening (`listen(backlog)`, 1 by default, up to 2
+  on each interface, while memory allows): smoltcp resets the rest, so 6 parallel `curl`s got 2 answers; a browser's
+  page and its favicon fit.
+* Function slots: `socket` takes 28, `urequests` 17, `json` 8, `umqtt.simple` 14 of the 96; a script that also
+  imports `machine` (60) runs out, so the examples use the board functions (`battery_mv()`) instead.
+* No TLS (`https://`, MQTT over TLS) and no IPv6 here.
+
+Checked on the TTGO (FERAL KOI, `FEATURES=tft,wifi`, 240 MHz) as an access point with a laptop joined (its Wi-Fi power
+saving on, as a phone's): 64 KB received in 1.1 s (60 KB/s), sent in 1.0 s, echoed both ways in 1.7 s; a 100 KB
+download as a client at 48 KB/s; an echo server's 1000 bytes back in 25 ms; UDP datagrams up to 1405 bytes both ways;
+`readline()` over a line protocol; `urequests` GET with `.json()` and POST with `json=` to a PC's HTTP server; a QoS 1
+MQTT round trip through Mosquitto; refused, unreachable, non-blocking and timed-out calls; `MemoryError` at the
+limit (no panic); `scripts/web_server.py` (20 requests in 1.8 s) and `scripts/mqtt_sensor.py` (Home Assistant
+discovery, backlight commands) against `curl` and Mosquitto. Not yet tried as a station on a router's network.
 
 #### The `espnow` module (ESP-NOW), EXPERIMENTAL
 
@@ -3763,6 +3814,7 @@ public address `FA:B3:B7:A1:7F:8D`, service data `0000fcd2-...`: `40 00 04 01 64
 | `network` | `wifi` | Wi-Fi: `network.WLAN`, see [The `network` module](#the-network-module-wi-fi) |
 | `time` | both | `sleep(s)` (also a float: `sleep(0.5)`), `sleep_ms(ms)`, `sleep_us(us)`, `ticks_ms()`, `ticks_us()`, `ticks_diff(new, old)`, `ticks_add(t, delta)`, `time()`, `time_ns()`, with MicroPython's names, so `import time; time.sleep_ms(100)` works as on MicroPython. At the `full` level also `gmtime([secs])`, `localtime([secs])` (the same: no time zone) and `mktime(tuple)`, native (`micropython_rs::calendar`, about 0.3 ms a call on an ESP32-S3 at 80 MHz instead of 29 ms in Python). `time()` counts seconds since 2000-01-01 UTC, MicroPython's ESP32 epoch |
 | `ntptime` | `wifi` | `settime()`, `time()`, `host`, `timeout`: the clock from an NTP server |
+| `socket`, `urequests`, `json`, `umqtt.simple` | `wifi` | TCP and UDP sockets, HTTP, JSON, MQTT: see [Sockets, HTTP and MQTT over Wi-Fi](#sockets-http-and-mqtt-over-wi-fi) |
 | `gc` | both | `collect()`, `mem_free()`, `mem_alloc()`, `objects_free()` (free object-table entries, not in MicroPython), `enable()`/`disable()`/`isenabled()` (collection is always on) |
 | `display` | `tft` | Drawing on the 240 × 135 TFT. See below |
 | `buttons` | both | Debounced button events with short and long presses. TTGO: `LEFT` = GPIO0, `RIGHT` = GPIO35; generic build: `LEFT` = BOOT button (GPIO0) |

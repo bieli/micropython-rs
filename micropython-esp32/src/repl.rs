@@ -212,6 +212,35 @@ static FROZEN_MODULES: &[(&str, &str)] = &[
     ("network", include_str!("../modules/network.py")),
     #[cfg(all(feature = "wifi", feature = "machine"))]
     ("ntptime", include_str!("../modules/ntptime.py")),
+    // Sockets over Wi-Fi, HTTP (the PC port's urequests: redirects, chunked
+    // bodies, auth; no https here) and JSON (the RP2040 port's)
+    #[cfg(all(feature = "wifi", feature = "machine"))]
+    ("socket", include_str!("../modules/socket.py")),
+    #[cfg(all(feature = "wifi", feature = "machine"))]
+    ("usocket", include_str!("../modules/socket.py")),
+    #[cfg(all(feature = "wifi", feature = "machine"))]
+    (
+        "urequests",
+        include_str!("../../micropython-pc/modules/urequests.py"),
+    ),
+    #[cfg(all(feature = "wifi", feature = "machine"))]
+    (
+        "requests",
+        include_str!("../../micropython-pc/modules/urequests.py"),
+    ),
+    // MQTT: micropython-lib's API (`from umqtt.simple import MQTTClient`)
+    #[cfg(all(feature = "wifi", feature = "machine"))]
+    ("umqtt.simple", include_str!("../modules/umqtt_simple.py")),
+    #[cfg(feature = "machine")]
+    (
+        "json",
+        include_str!("../../micropython-rp2040/modules/json.py"),
+    ),
+    #[cfg(feature = "machine")]
+    (
+        "ujson",
+        include_str!("../../micropython-rp2040/modules/json.py"),
+    ),
     #[cfg(feature = "espnow")]
     ("espnow", include_str!("../modules/espnow.py")),
     #[cfg(all(feature = "ble", feature = "machine"))]

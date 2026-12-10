@@ -796,6 +796,136 @@ except OSError as e:
     );
 }
 
+/// One MQTT packet from `s`: its first byte and its body.
+fn mqtt_packet(s: &mut std::net::TcpStream) -> Option<(u8, Vec<u8>)> {
+    let mut b = [0u8; 1];
+    s.read_exact(&mut b).ok()?;
+    let (mut n, mut shift) = (0usize, 0);
+    loop {
+        let mut c = [0u8; 1];
+        s.read_exact(&mut c).ok()?;
+        n |= ((c[0] & 127) as usize) << shift;
+        if c[0] & 128 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    let mut body = vec![0u8; n];
+    s.read_exact(&mut body).ok()?;
+    Some((b[0], body))
+}
+
+#[test]
+fn umqtt_against_a_small_broker() {
+    // The boards' MQTT client (micropython-esp32/modules/umqtt_simple.py,
+    // `from umqtt.simple import ...`) against a broker of a few lines here:
+    // CONNECT with a will, user and password; SUBSCRIBE (SUBACK, then a QoS 1
+    // message the client acknowledges); a 200-byte QoS 0 publish echoed back
+    // (a two-byte remaining length); QoS 1 (PUBACK); PINGREQ; check_msg()
+    // with nothing there; DISCONNECT
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let broker = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut log = Vec::new();
+        while let Some((op, body)) = mqtt_packet(&mut s) {
+            match op & 0xF0 {
+                0x10 => {
+                    log.push(format!(
+                        "CONNECT flags {:#x} keepalive {} {:?}",
+                        body[7],
+                        body[9],
+                        &body[10..]
+                    ));
+                    s.write_all(&[0x20, 2, 0, 0]).unwrap();
+                }
+                0x80 => {
+                    log.push(format!("SUBSCRIBE {:?}", &body[2..]));
+                    s.write_all(&[0x90, 3, body[0], body[1], 1]).unwrap();
+                    // a QoS 1 message, packet id 7
+                    s.write_all(&[0x32, 9, 0, 3, b'c', b'm', b'd', 0, 7, b'o', b'n'])
+                        .unwrap();
+                }
+                0x40 => log.push(format!("PUBACK {:?}", body)),
+                0x30 => {
+                    let tlen = (body[0] as usize) << 8 | body[1] as usize;
+                    let pid = if op & 6 != 0 { 2 } else { 0 };
+                    log.push(format!(
+                        "PUBLISH qos {} topic {:?} {} bytes",
+                        (op >> 1) & 3,
+                        String::from_utf8_lossy(&body[2..2 + tlen]),
+                        body.len() - 2 - tlen - pid
+                    ));
+                    if op & 6 == 2 {
+                        s.write_all(&[0x40, 2, body[2 + tlen], body[3 + tlen]])
+                            .unwrap();
+                    } else {
+                        let mut echo =
+                            vec![op, 0x80 | (body.len() & 127) as u8, (body.len() >> 7) as u8];
+                        echo.extend_from_slice(&body);
+                        s.write_all(&echo).unwrap();
+                    }
+                }
+                0xC0 => {
+                    log.push("PINGREQ".to_string());
+                    s.write_all(&[0xD0, 0]).unwrap();
+                }
+                0xE0 => {
+                    log.push("DISCONNECT".to_string());
+                    break;
+                }
+                _ => log.push(format!("? {op:#x}")),
+            }
+        }
+        log
+    });
+    let path = script(
+        "umqtt",
+        r#"import sys
+from umqtt.simple import MQTTClient
+got = []
+def cb(t, m):
+    got.append((t, len(m)))
+c = MQTTClient('t1', '127.0.0.1', int(sys.argv[1]), user='u', password='p', keepalive=30)
+c.set_last_will('w', 'bye')
+print('connect', c.connect())
+c.set_callback(cb)
+print('nothing', c.check_msg())
+c.subscribe('cmd/#', qos=1)
+c.wait_msg()
+c.publish('t/a', 'x' * 200)
+c.wait_msg()
+c.publish(b't/b', b'q1', qos=1)
+c.ping()
+print('ping', c.wait_msg())
+print(got)
+c.disconnect()
+"#,
+    );
+    let out = output(Command::new(BIN).arg("--no-window").arg(&path).arg(&port));
+    let _ = std::fs::remove_file(path);
+    assert_eq!(
+        text(&out.stdout),
+        "connect 0\nnothing None\nping None\n[(b'cmd', 2), (b't/a', 200)]\n",
+        "{}",
+        text(&out.stderr)
+    );
+    let log = broker.join().unwrap();
+    assert_eq!(
+        log,
+        [
+            "CONNECT flags 0xc6 keepalive 30 [0, 2, 116, 49, 0, 1, 119, 0, 3, 98, 121, 101, 0, 1, 117, 0, 1, 112]",
+            "SUBSCRIBE [0, 5, 99, 109, 100, 47, 35, 1]",
+            "PUBACK [0, 7]",
+            "PUBLISH qos 0 topic \"t/a\" 200 bytes",
+            "PUBLISH qos 1 topic \"t/b\" 2 bytes",
+            "PINGREQ",
+            "DISCONNECT",
+        ]
+    );
+}
+
 #[test]
 fn select_waits_for_sockets() {
     // select's poll objects and select(): a connection to accept, data to

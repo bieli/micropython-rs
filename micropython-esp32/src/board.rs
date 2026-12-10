@@ -206,6 +206,28 @@ macro_rules! board_functions {
             micropython_rs::HwFn::with_args("wifi_protocol", 0, 1, "[bits]", "The station's 802.11 protocols: MODE_11B 1, MODE_11G 2, MODE_11N 4, MODE_LR 8"),
             #[cfg(feature = "wifi")]
             micropython_rs::HwFn::with_args("wifi_channel", 0, 1, "[channel]", "The radio's channel; sets the station's while it isn't connected"),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_resolve", "host", "A name's IPv4 address, as a str (DNS; use socket.getaddrinfo)").returning_values(),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_tcp_open", "host, port, timeout_ms", "A TCP connection: its socket number, or -errno (use socket.socket)"),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_tcp_send", "sock, data, timeout_ms, all", "Send bytes (all of them, or at least one): how many"),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_tcp_recv", "sock, n, timeout_ms, line", "Up to n bytes (up to a newline with line); b'' when the peer has closed").returning_bytes(),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_tcp_listen", "port, backlog", "A TCP server on port: its socket number"),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_tcp_accept", "sock, timeout_ms", "The next connection: (sock, ip, port)").returning_values(),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_udp_open", "port", "A UDP socket on port (0: any): its number"),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_udp_sendto", "sock, data, host, port, timeout_ms", "Send a datagram (up to 1500 bytes)"),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_udp_recvfrom", "sock, n, timeout_ms", "The next datagram: (data, ip, port)").returning_values(),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_sock_ready", "sock", "What a socket can do now: POLLIN 1, POLLOUT 4, POLLERR 8 (for select)"),
+            #[cfg(feature = "wifi")]
+            micropython_rs::HwFn::new("wifi_sock_close", "sock", "Close a socket"),
             #[cfg(feature = "espnow")]
             micropython_rs::HwFn::with_args("espnow_active", 0, 1, "[on]", "ESP-NOW on/off (a WLAN must be active); returns whether it's on"),
             #[cfg(feature = "espnow")]
@@ -697,6 +719,47 @@ impl<'d> Board<'d> {
                 }
                 wifi.channel().map(Some)
             }
+            #[cfg(feature = "wifi")]
+            "wifi_tcp_open" => {
+                let port = port_arg(int(1)?)?;
+                let timeout = int(2)?;
+                self.wifi()?
+                    .tcp_open(args[0].str()?, port, timeout)
+                    .map(Some)
+            }
+            #[cfg(feature = "wifi")]
+            "wifi_tcp_send" => {
+                let (sock, timeout, all) = (int(0)?, int(2)?, int(3)? != 0);
+                self.wifi()?
+                    .tcp_send(sock, args[1].bytes()?, timeout, all)
+                    .map(Some)
+            }
+            #[cfg(feature = "wifi")]
+            "wifi_tcp_listen" => {
+                let port = port_arg(int(0)?)?;
+                self.wifi()?.tcp_listen(port, int(1)?).map(Some)
+            }
+            #[cfg(feature = "wifi")]
+            "wifi_udp_open" => {
+                let port = u16::try_from(int(0)?).map_err(|_| Error::ValueError)?;
+                self.wifi()?.udp_open(port).map(Some)
+            }
+            #[cfg(feature = "wifi")]
+            "wifi_udp_sendto" => {
+                let (sock, port, timeout) = (int(0)?, port_arg(int(3)?)?, int(4)?);
+                self.wifi()?
+                    .udp_sendto(sock, args[1].bytes()?, args[2].str()?, port, timeout)
+                    .map(Some)
+            }
+            #[cfg(feature = "wifi")]
+            "wifi_sock_ready" => self.wifi()?.sock_ready(int(0)?).map(Some),
+            #[cfg(feature = "wifi")]
+            "wifi_sock_close" => {
+                if let Some(wifi) = self.station.as_mut() {
+                    wifi.sock_close(int(0)?);
+                }
+                Ok(None)
+            }
             #[cfg(feature = "espnow")]
             "espnow_active" => {
                 if let Some(on) = args.first() {
@@ -883,6 +946,33 @@ impl<'d> Board<'d> {
             (None, "wifi_ap_ifconfig") => {
                 crate::wifi::write_addresses(out, self.wifi_started()?.ap_ifconfig())
             }
+            #[cfg(feature = "wifi")]
+            (None, "wifi_resolve") => {
+                let host = args.first().ok_or(Error::TypeError)?.str()?;
+                let ip = self.wifi()?.resolve(host, 5000)?;
+                write_ip(out, ip.octets())
+            }
+            #[cfg(feature = "wifi")]
+            (None, "wifi_tcp_accept") => {
+                let (sock, timeout) = (int_arg(args, 0)?, int_arg(args, 1)?);
+                let (conn, peer) = self.wifi()?.tcp_accept(sock, timeout)?;
+                out.begin_tuple()?;
+                out.int(conn)?;
+                write_endpoint(out, peer)?;
+                out.end()
+            }
+            #[cfg(feature = "wifi")]
+            (None, "wifi_udp_recvfrom") => {
+                let (sock, timeout) = (int_arg(args, 0)?, int_arg(args, 2)?);
+                let n = usize::try_from(int_arg(args, 1)?).map_err(|_| Error::ValueError)?;
+                let mut buf = [0u8; 1500];
+                let n = n.min(buf.len());
+                let (got, peer) = self.wifi()?.udp_recvfrom(sock, &mut buf[..n], timeout)?;
+                out.begin_tuple()?;
+                out.bytes(&buf[..got])?;
+                write_endpoint(out, peer)?;
+                out.end()
+            }
             #[cfg(feature = "espnow")]
             (None, "espnow_recv") => self.wifi()?.espnow().recv(out),
             #[cfg(feature = "ble")]
@@ -959,6 +1049,13 @@ impl<'d> Board<'d> {
             "wifi_mac" => {
                 out[..6].copy_from_slice(&crate::wifi::sta_mac());
                 Ok(6)
+            }
+            #[cfg(feature = "wifi")]
+            "wifi_tcp_recv" => {
+                let (sock, timeout, line) = (int(0)?, int(2)?, int(3)? != 0);
+                let n = usize::try_from(int(1)?).map_err(|_| Error::ValueError)?;
+                let n = n.min(out.len());
+                self.wifi()?.tcp_recv(sock, &mut out[..n], timeout, line)
             }
             "unique_id" => {
                 let mac = esp_hal::efuse::Efuse::mac_address();
@@ -1284,6 +1381,8 @@ impl<'d> Board<'d> {
             #[cfg(feature = "espnow")]
             let _ = wifi.espnow_set_active(false);
             wifi.reset_protocol();
+            // The script's sockets close (MicroPython's soft reset closes them)
+            wifi.close_all_sockets();
         }
         // BLE: off, as MicroPython's soft reset turns it off
         #[cfg(feature = "ble")]
@@ -1838,4 +1937,36 @@ fn i2c_addr(n: i64) -> Result<u8, Error> {
 
 fn byte(n: i64) -> Result<u8, Error> {
     u8::try_from(n).map_err(|_| Error::ValueError)
+}
+
+/// A TCP or UDP port a socket goes to or listens on (1-65535).
+#[cfg(feature = "wifi")]
+fn port_arg(v: i64) -> Result<u16, Error> {
+    u16::try_from(v)
+        .ok()
+        .filter(|&p| p != 0)
+        .ok_or(Error::ValueError)
+}
+
+/// Argument `i` as an int (a missing one: `TypeError`).
+#[cfg(feature = "wifi")]
+fn int_arg(args: &[Arg<'_>], i: usize) -> Result<i64, Error> {
+    args.get(i).ok_or(Error::TypeError)?.int()
+}
+
+/// An IPv4 address as a dotted str.
+#[cfg(feature = "wifi")]
+fn write_ip(out: &mut Returns<'_>, ip: [u8; 4]) -> Result<(), Error> {
+    use core::fmt::Write;
+    let mut text = crate::stack_text::<15>();
+    let _ = write!(text, "{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
+    out.str(text.as_str())
+}
+
+/// A peer's address and port: two values of the tuple being written.
+#[cfg(feature = "wifi")]
+fn write_endpoint(out: &mut Returns<'_>, peer: smoltcp::wire::IpEndpoint) -> Result<(), Error> {
+    let smoltcp::wire::IpAddress::Ipv4(ip) = peer.addr;
+    write_ip(out, ip.octets())?;
+    out.int(peer.port as i64)
 }

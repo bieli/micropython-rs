@@ -9,6 +9,8 @@
 //! functions (`wifi_connect`, `wifi_ap_config`, ...), which the frozen
 //! `network` module (modules/network.py) wraps in the `WLAN` class.
 //!
+//! Scripts' sockets (TCP, UDP: modules/socket.py) are in `sockets`.
+//!
 //! There is no background network task: the interfaces are polled whenever
 //! a script asks (`status()`, `isconnected()`, `ifconfig()`), while it sleeps
 //! (`sleep_ms`), and while the REPL waits for input.
@@ -20,6 +22,7 @@ use alloc::string::String;
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU8, Ordering};
 
+use alloc::vec::Vec;
 use critical_section::Mutex;
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::event::{self, EventExt};
@@ -28,12 +31,15 @@ use esp_radio::wifi::{
     ScanTypeConfig, WifiController, WifiDevice, WifiError,
 };
 use micropython_rs::{Error, Returns};
-use smoltcp::iface::{Config as IfaceConfig, Interface, SocketHandle, SocketSet, SocketStorage};
+use smoltcp::iface::{Config as IfaceConfig, Interface, SocketHandle, SocketSet};
 use smoltcp::socket::{dhcpv4, dns, udp};
 use smoltcp::wire::{
     DnsQueryType, EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address,
     Ipv4Cidr,
 };
+
+mod sockets;
+pub use sockets::MAX_SOCKETS;
 
 /// MicroPython's `network.STAT_*` values (its ESP32 port: the reasons of a
 /// failed connection are the driver's disconnect reasons).
@@ -82,12 +88,11 @@ impl Net {
             &mut device,
             now(),
         );
-        let storage: &'static mut [SocketStorage<'static>; 4] =
-            Box::leak(Box::new(Default::default()));
         Net {
             device,
             iface,
-            sockets: SocketSet::new(&mut storage[..]),
+            // (grows with the scripts' sockets)
+            sockets: SocketSet::new(Vec::new()),
         }
     }
 
@@ -122,6 +127,12 @@ pub struct Wifi {
     /// ESP-NOW (the `espnow` feature), which esp-radio sets up with Wi-Fi
     #[cfg(feature = "espnow")]
     espnow: crate::espnow::EspNowLink,
+    /// The scripts' sockets (`sockets`), by number
+    socks: [Option<sockets::Sock>; MAX_SOCKETS],
+    /// Closed connections still saying goodbye: (interface, socket, until ms)
+    closing: Vec<(sockets::Side, SocketHandle, u64)>,
+    /// The last local port given to a client socket
+    next_port: u16,
 }
 
 fn now() -> smoltcp::time::Instant {
@@ -217,6 +228,9 @@ impl Wifi {
             protocol: None,
             #[cfg(feature = "espnow")]
             espnow: crate::espnow::EspNowLink::new(interfaces.esp_now),
+            socks: Default::default(),
+            closing: Vec::new(),
+            next_port: 0,
         })
     }
 
@@ -405,6 +419,7 @@ impl Wifi {
     /// station's DHCP gets its address, and the access point's DHCP server
     /// answers here.
     pub fn poll(&mut self) {
+        self.reap_closed();
         if self.ap_active {
             self.ap.poll();
             self.dhcp_server.serve(&mut self.ap.sockets);
