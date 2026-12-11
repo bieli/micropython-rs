@@ -56,3 +56,27 @@ if 'wifi' in FEATURES:
         done('wifi', e)
 else:
     skip('wifi', 'no wifi in this build')
+
+# Bluetooth scanning (the ESP32's ble feature; the nRF52840's own radio)
+if 'ble' in FEATURES or CHIP == 'nrf52840':
+    try:
+        import bluetooth
+        b = bluetooth.BLE()
+        b.active(True)
+        got = []
+
+        def _ble(event, data):
+            got.append(event)
+
+        b.irq(_ble)
+        t0 = time.ticks_ms()
+        b.gap_scan(3000, 30000, 30000)
+        while 6 not in got and ms_since(t0) < 6000:
+            time.sleep_ms(50)
+        check('BLE scan of 3 s ends (_IRQ_SCAN_DONE)', 6 in got, '%d ms' % ms_since(t0))
+        check('BLE scan reports', True, '%d advertisements (none is fine: none around)' % got.count(5))
+        b.active(False)
+    except Exception as e:
+        done('bluetooth', e)
+else:
+    skip('bluetooth', 'no ble in this build')

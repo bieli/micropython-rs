@@ -12,6 +12,7 @@
 #![no_main]
 
 mod bench;
+mod ble;
 mod board;
 mod clock;
 mod diag;

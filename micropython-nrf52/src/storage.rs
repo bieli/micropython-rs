@@ -6,7 +6,7 @@
 //! Reads are plain loads (the flash is memory-mapped). Erases and writes go
 //! through the NVMC, a 4 KB page or a 32-bit word at a time; the CPU stalls
 //! while it works (it runs from this flash), about 85 ms for an erase, so
-//! interrupts wait too. A word may be written twice between erases (the
+//! interrupts wait too (a Bluetooth scan pauses meanwhile). A word may be written twice between erases (the
 //! nRF52840's limit, which the file system keeps to: its header words are
 //! written once, and once more to mark a file deleted); bits only go from 1
 //! to 0, so bytes a write doesn't cover are written as 0xFF.
@@ -99,11 +99,14 @@ impl Flash for NvmcFlash {
             if blank {
                 continue;
             }
-            nvmc_mode(2);
-            // SAFETY: NVMC.ERASEPAGE with a page of the region, in erase mode
-            unsafe { (*pac::NVMC::ptr()).erasepage().write(|w| w.bits(page)) };
-            nvmc_wait();
-            nvmc_mode(0);
+            // (a scan pauses: interrupts can't run meanwhile)
+            crate::ble::quiet(|| {
+                nvmc_mode(2);
+                // SAFETY: NVMC.ERASEPAGE with a page of the region, in erase mode
+                unsafe { (*pac::NVMC::ptr()).erasepage().write(|w| w.bits(page)) };
+                nvmc_wait();
+                nvmc_mode(0);
+            });
         }
         Ok(())
     }

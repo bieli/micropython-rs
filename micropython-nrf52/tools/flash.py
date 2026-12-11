@@ -4,7 +4,8 @@
     python3 tools/flash.py target/micropython-nrf52.uf2
 
 1. The bootloader's USB drive (INFO_UF2.TXT naming an nRF52840) mounted
-   under /media or /run/media: used as it is.
+   under /media or /run/media: used as it is (present but not mounted, by
+   its label NICENANO: mounted with udisksctl first).
 2. Otherwise our firmware's serial port (USB 1209:0001, "micropython-rs"):
    opened at 1200 baud and closed (the "1200-baud touch"), which restarts
    the board into the bootloader; then the drive is awaited.
@@ -15,6 +16,7 @@ firmware, whose serial port is awaited (a few seconds)."""
 import glob
 import os
 import shutil
+import subprocess
 import sys
 import termios
 import time
@@ -29,7 +31,17 @@ def find_drive():
                 return os.path.dirname(info)
         except OSError:
             pass
+    mount_drive()
     return None
+
+
+def mount_drive():
+    """The bootloader's drive present but not mounted (the desktop doesn't
+    always do it): mounted with udisksctl, as the user. Found by its label."""
+    dev = "/dev/disk/by-label/NICENANO"
+    if os.path.exists(dev):
+        subprocess.run(["udisksctl", "mount", "--no-user-interaction", "-b", dev],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def find_port():

@@ -11,6 +11,7 @@ use nrf52840_pac as pac;
 use crate::clock;
 use crate::gpio::{self, PinId};
 use crate::uart;
+use crate::ble;
 
 pub const PWRON_RESET: i64 = 1;
 pub const HARD_RESET: i64 = 2;
@@ -81,6 +82,35 @@ const FUNCTIONS: &[HwFn] = &[
     )
     .returning_bytes(),
     HwFn::new("uart_any", "", "Number of received bytes waiting"),
+    HwFn::with_args(
+        "ble_active",
+        0,
+        1,
+        "[on]",
+        "Bluetooth LE on/off; returns whether it's on (use bluetooth.BLE)",
+    ),
+    HwFn::new(
+        "ble_scan",
+        "duration_ms, interval_us, window_us, active",
+        "Scan for advertising devices (duration -1: stop, 0: until stopped)",
+    ),
+    HwFn::new(
+        "ble_event",
+        "",
+        "The next scan event: (5, addr_type, addr, adv_type, rssi, adv_data), (6,) or None",
+    )
+    .returning_values(),
+    HwFn::new("ble_irq", "on", "Whether scan events go to the event loop (event 200)"),
+    HwFn::new("ble_scanning", "", "Whether a scan is running"),
+    HwFn::new("ble_dropped", "", "Reports dropped in this scan (the queue of 32 was full)"),
+    HwFn::new("ble_mac", "", "The Bluetooth address (6 bytes; the chip's random static one)")
+        .returning_bytes(),
+    HwFn::new(
+        "ble_stats",
+        "",
+        "This scan's (packets, CRC errors, requests, responses, late, dropped)",
+    )
+    .returning_values(),
     HwFn::with_args(
         "cpu_bench",
         1,
@@ -166,9 +196,17 @@ const CONSTANTS: &[(&str, i64)] = &[
     ("VCC_OFF", 13),
 ];
 
-/// Python modules built into the firmware: micropython-esp32's `machine`
-/// and `time`, on the same functions.
+/// Python modules built into the firmware: micropython-esp32's `machine`,
+/// `time` and `bluetooth`, on the same functions.
 pub static FROZEN_MODULES: &[(&str, &str)] = &[
+    (
+        "bluetooth",
+        include_str!("../../micropython-esp32/modules/bluetooth.py"),
+    ),
+    (
+        "ubluetooth",
+        include_str!("../../micropython-esp32/modules/bluetooth.py"),
+    ),
     (
         "machine",
         include_str!("../../micropython-esp32/modules/machine.py"),
@@ -213,6 +251,10 @@ fn device_id() -> [u8; 8] {
 pub struct Board {
     /// Why the chip started (`reset_cause()`): POWER.RESETREAS at boot.
     reset_cause: i64,
+    /// Scan events go to the script's handler (`ble_irq(1)`).
+    ble_irq: bool,
+    /// Sleeps stop for events (`HardwareBridge::set_events`).
+    events_on: bool,
 }
 
 impl Board {
@@ -239,7 +281,15 @@ impl Board {
         } else {
             PWRON_RESET
         };
-        Self { reset_cause }
+        Self {
+            reset_cause,
+            ble_irq: false,
+            events_on: false,
+        }
+    }
+
+    fn ble_waiting(&self) -> bool {
+        self.ble_irq && ble::pending()
     }
 
     fn sleep_ms(&mut self, ms: i64) -> Result<(), Error> {
@@ -258,6 +308,12 @@ impl Board {
             let now = clock::now_us();
             if now >= until {
                 return Ok(());
+            }
+            // A scan report for the script's handler: it runs now, and the
+            // sleep goes on after it (`resume_sleep`)
+            if self.events_on && self.ble_waiting() {
+                let left_ms = (until - now).div_ceil(1000);
+                return Err(Error::Pending(left_ms.min(u32::MAX as u64) as u32));
             }
             if until - now > 1500 {
                 cortex_m::asm::wfi();
@@ -341,6 +397,22 @@ impl HardwareBridge for Board {
                 }
                 Ok(Some(uart::any() as i64))
             }
+            "ble_active" => {
+                if let Some(on) = args.first() {
+                    ble::set_active(on.int()? != 0);
+                }
+                Ok(Some(ble::is_active() as i64))
+            }
+            "ble_scan" => {
+                let (duration, interval, window) = (int(0)?, int(1)?, int(2)?);
+                ble::scan(duration, interval, window, int(3)? != 0).map(|()| None)
+            }
+            "ble_irq" => {
+                self.ble_irq = int(0)? != 0;
+                Ok(None)
+            }
+            "ble_scanning" => Ok(Some(ble::scanning() as i64)),
+            "ble_dropped" => Ok(Some(ble::stats().dropped as i64)),
             "cpu_bench" => {
                 let test = args[0].str()?;
                 if test.starts_with("gpio") {
@@ -395,6 +467,10 @@ impl HardwareBridge for Board {
                 out[..8].copy_from_slice(&device_id());
                 Ok(8)
             }
+            "ble_mac" => {
+                out[..6].copy_from_slice(&ble::mac());
+                Ok(6)
+            }
             _ => Err(Error::UnknownIdentifier),
         }
     }
@@ -408,6 +484,15 @@ impl HardwareBridge for Board {
     ) -> Result<(), Error> {
         match (module, name) {
             (None, "cpu_info") => cpu_info(self.reset_cause, out),
+            (None, "ble_event") => ble::next_event(out),
+            (None, "ble_stats") => {
+                let st = ble::stats();
+                out.begin_tuple()?;
+                for v in [st.packets, st.crc_errors, st.requests, st.responses, st.late, st.dropped] {
+                    out.int(v as i64)?;
+                }
+                out.end()
+            }
             (Some("utime"), "gmtime" | "localtime") => {
                 let secs = match args.first() {
                     Some(arg) => arg.int()?,
@@ -458,9 +543,24 @@ impl HardwareBridge for Board {
     }
 
     /// A soft reset stops the last session's UART (its pins go back to
-    /// inputs).
+    /// inputs) and Bluetooth.
     fn soft_reset(&mut self) {
         uart::stop();
+        ble::reset();
+        self.ble_irq = false;
+        self.events_on = false;
+    }
+
+    fn poll_event(&mut self) -> Option<i64> {
+        self.ble_waiting().then_some(ble::BLE_EVENT)
+    }
+
+    fn set_events(&mut self, on: bool) {
+        self.events_on = on;
+    }
+
+    fn resume_sleep(&mut self, remaining_ms: u32) -> Result<(), Error> {
+        self.sleep_for_us(remaining_ms as u64 * 1000)
     }
 
     fn functions(&self) -> &[HwFn] {

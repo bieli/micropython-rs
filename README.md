@@ -1558,6 +1558,29 @@ make flash        # build, convert to UF2 (tools/uf2.py), restart the board into
   6), so a script busy elsewhere loses nothing until the ring is full. TX and RX may be one pin (a loopback, no wire):
   on the board 50 bytes came back at every speed from 1200 baud to 1 Mbaud, 1000 bytes were kept over a 50 ms sleep.
   `UART.read(n)` reads past 512 bytes now (the firmware gives 512 per call; on the ESP32 too).
+* **Bluetooth scanning** (`import bluetooth`: the ESP32's frozen module, MicroPython's `BLE().gap_scan()` with
+  `_IRQ_SCAN_RESULT` / `_IRQ_SCAN_DONE`), on the chip's own radio without the SoftDevice (`src/ble.rs`): the RADIO in
+  BLE 1 Mbit mode on the advertising channels 37, 38 and 39, moved on by TIMER2 every `interval_us` and listening
+  `window_us` of it. Reports go into a queue of 32 from the radio's interrupt; the script's `irq` handler gets them
+  between statements and while it sleeps, as on the ESP32. A device is reported again when its data changes (a new
+  reading), else once per scan; `ble_stats()` gives a scan's packets, CRC errors, requests, responses, late and
+  dropped. Active scans (`active=True`) send a SCAN_REQ 150 us after an ADV_IND / ADV_SCAN_IND (the radio's TIFS and
+  shortcuts: the end of each received packet starts the transmitter, and the interrupt either fills in the address or
+  stops it; the transmitter's buffer is the request's from the start of each receive, so a late interrupt never sends
+  the received packet back), and the SCAN_RSP comes in as adv_type 4. A file written meanwhile pauses the scan for the
+  flash erase (the CPU stalls up to 85 ms). Not yet: advertising, connections (GATT).
+
+  On the board, with Xiaomi and Govee devices around: a passive scan of 5 s heard 8 devices (95 packets); an active
+  one of 10 s 9 devices, 7 of the 8 scannable ones answered (`LYWSD03MMC`, `ATC_E97699`, `Govee_H6199_6C81`). Found
+  on the way: the radio keeps the TIFS only with its default ramp-up (140 us); with the fast one (40 us) the requests
+  went out about 100 us early and 1 in 100 was answered. A scan of 3 s is in the hardware tests (`modules`).
+
+  [`scripts/ble_uart_bridge.py`](micropython-nrf52/scripts/ble_uart_bridge.py) reads thermometers (ATC, pvvx, BTHome
+  v2, Xiaomi MiBeacon, Govee) and hands their readings out as JSON lines: on USB (for a PC) and on the UART, one per
+  question, for a gateway:
+  `{"mac": "a4:c1:38:e9:76:99", "name": "ATC_E97699", "type": "ATC", "temp": 21.40, "hum": 48.0, "batt": 83, "mv": 2953,
+  "rssi": -48}`. A stock LYWSD03MMC encrypts its readings (they're read over a connection): flash it with pvvx's
+  firmware.
 
 Found while bringing up USB (each with the flight recorder; the last one by sampling the program counter from a
 higher-priority timer):
