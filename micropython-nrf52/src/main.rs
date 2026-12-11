@@ -16,6 +16,7 @@ mod board;
 mod clock;
 mod diag;
 mod gpio;
+mod storage;
 mod usb;
 
 use core::mem::MaybeUninit;
@@ -346,11 +347,14 @@ fn main() -> ! {
         out.write_str("\n");
     }
     let mut hw = board::Board::new();
-    micropython_port::run::<Nrf52Port, _, _, micropython_rs::flatfs::RamFlash<'static>>(
+    // main.py and other files, between the firmware and the bootloader
+    let files = storage::mount().map(core::cell::RefCell::new);
+    diag::mark("files mounted");
+    micropython_port::run::<Nrf52Port, _, _, _>(
         &mut out,
         &mut hw,
         &BOOT_SCRIPT,
-        None,
+        files.as_ref(),
         take_memory(),
         None,
     )

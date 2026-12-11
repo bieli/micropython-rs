@@ -1547,6 +1547,12 @@ make flash        # build, convert to UF2 (tools/uf2.py), restart the board into
   restarts into the bootloader by itself (a USB charger never starts enumerating, so a board on one keeps running).
 * `lscpu()`: nRF52840-AAD0, 64 MHz, timers on the 32 MHz crystal, 1 MiB flash, 256 KiB RAM, 109 KiB stack, 64 KiB
   Python heap, the SoftDevice found in flash (S140 6.1.1), the NFC pins (D10, D16) as GPIO.
+* **Files** (`open`, `os`, `main.py` at boot, `mpy.py save/put/get/ls`): the flat file system of the other boards in
+  0xA6000-0xF4000, 9 files of up to 32 KB. A UF2 file doesn't cover that part of the flash, so the files stay over
+  `make flash`. The NVMC erases a 4 KB page in about 85 ms with the CPU stalled (it runs from that flash): saving a
+  file holds USB up that long. The firmware reads the bootloader's address from the UICR first and mounts no files if
+  it starts inside the region (a board laid out otherwise). On the board: `main.py` ran after a reset, files kept over
+  a reflash, a 32704-byte file put and read back unchanged (4 s), the hardware tests' `files` part passes.
 
 Found while bringing up USB (each with the flight recorder; the last one by sampling the program counter from a
 higher-priority timer):
@@ -4168,7 +4174,7 @@ Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
 
 The skips are what a build doesn't have: the loopbacks without a jumper (only the MG24 routes TX and RX to one pin),
 the other boards' modules (`display`, `vga`, `mic`, `imu`, Wi-Fi), 64-bit floats on the Arm boards, and on the
-nRF52840 its ADC, PWM, I2C, timers and file system (not written yet), on the ESP8266 the pull-down (GPIO0-15 have
+nRF52840 its ADC, PWM, I2C and timers (not written yet; files since 2026-12-11: 60 passed, 16 skipped), on the ESP8266 the pull-down (GPIO0-15 have
 none). With `--destructive`, the watchdog reset passed on the TTGO, the S3, the MG24 and the ESP8266 (the nRF52840 has
 no watchdog yet: a SKIP). The ESP8266's and the RP2040's rows were measured later the same day, when those boards were
 added; the RP2040's after a parser fix that counts checks with an empty detail, which the runs before dropped (their

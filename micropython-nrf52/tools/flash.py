@@ -37,10 +37,16 @@ def find_port():
     for tty in sorted(glob.glob("/sys/class/tty/ttyACM*")):
         usb = os.path.realpath(os.path.join(tty, "device", ".."))
         try:
-            ids = [open(os.path.join(usb, f)).read().strip() for f in ("idVendor", "idProduct", "product")]
+            ids = [open(os.path.join(usb, f)).read().strip() for f in ("idVendor", "idProduct")]
         except OSError:
             continue
-        if ids[:2] == [VID, PID] and "micropython-rs" in ids[2]:
+        try:
+            product = open(os.path.join(usb, "product")).read()
+        except OSError:
+            # The name isn't always there (after the PC's suspend, say):
+            # the IDs alone, then
+            product = "micropython-rs"
+        if ids == [VID, PID] and "micropython-rs" in product:
             return "/dev/" + os.path.basename(tty)
     return None
 
