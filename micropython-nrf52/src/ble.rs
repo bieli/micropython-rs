@@ -312,7 +312,8 @@ fn tx_adv(s: &mut State) {
         r.frequency.write(|w| w.bits(freq));
         r.datawhiteiv.write(|w| w.bits(number));
         r.modecnf0.write(|w| w.bits(1 | 2 << 8)); // fast ramp-up: no TIFS here
-        r.packetptr.write(|w| w.bits(core::ptr::addr_of!(ADV_BUF) as u32));
+        r.packetptr
+            .write(|w| w.bits(core::ptr::addr_of!(ADV_BUF) as u32));
         r.shorts.write(|w| w.bits(READY_START | END_DISABLE));
         r.tasks_txen.write(|w| w.bits(1));
     }
@@ -378,7 +379,8 @@ fn configure() {
     // channel 27 (RADIO END -> TIMER0 CAPTURE[2]): the packets' end times
     unsafe {
         r.power.write(|w| w.bits(1));
-        r.mode.write(|w| w.bits(3)); // Ble_1Mbit
+        // Ble_1Mbit
+        r.mode.write(|w| w.bits(3));
         // LFLEN 8 bits, S0 1 byte, S1 none
         r.pcnf0.write(|w| w.bits(8 | 1 << 8));
         // MAXLEN 255, base address 3 bytes, little endian, whitening
@@ -392,7 +394,8 @@ fn configure() {
         r.crcpoly.write(|w| w.bits(0x0000_065B));
         r.crcinit.write(|w| w.bits(0x0055_5555));
         r.tifs.write(|w| w.bits(150));
-        r.txpower.write(|w| w.bits(0)); // 0 dBm
+        // 0 dBm
+        r.txpower.write(|w| w.bits(0));
         // Interrupts: READY (bit 0), END (bit 3)
         r.intenclr.write(|w| w.bits(u32::MAX));
         r.intenset.write(|w| w.bits(1 | 1 << 3));
@@ -400,7 +403,8 @@ fn configure() {
         // TIMER0: 20-22 would start the radio at TIMER0's wraps, 26 would
         // overwrite the clock's CC[1])
         let ppi = &*pac::PPI::ptr();
-        ppi.chenclr.write(|w| w.bits(0b1111_0111_1111 << 20 & !(1 << 27)));
+        ppi.chenclr
+            .write(|w| w.bits(0b1111_0111_1111 << 20 & !(1 << 27)));
         ppi.chenset.write(|w| w.bits(1 << 27));
         // The request's fixed part: SCAN_REQ from a random address
         let req = &mut *core::ptr::addr_of_mut!(REQ_BUF);
@@ -500,9 +504,9 @@ impl State {
             &pdu[8..2 + len]
         };
         let tag = (header >> 6) & 1 | if kind == SCAN_RSP { 2 } else { 0 };
-        let hash = data
-            .iter()
-            .fold(0x811C_9DC5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+        let hash = data.iter().fold(0x811C_9DC5u32, |h, &b| {
+            (h ^ b as u32).wrapping_mul(0x0100_0193)
+        });
         let known = self.seen(&addr, tag);
         if known.is_some_and(|i| self.seen[i].hash == hash) {
             return;
@@ -576,7 +580,9 @@ impl State {
                             req[8..14].copy_from_slice(&addr);
                             // After it: receive the response (TIFS again)
                             r.shorts.write(|w| {
-                                w.bits(READY_START | ADDRESS_RSSISTART | END_DISABLE | DISABLED_RXEN)
+                                w.bits(
+                                    READY_START | ADDRESS_RSSISTART | END_DISABLE | DISABLED_RXEN,
+                                )
                             });
                         }
                         self.req_addr = addr;

@@ -8,10 +8,10 @@ use core::sync::atomic::Ordering;
 use micropython_rs::{Arg, Error, HardwareBridge, HwFn, Module, Returns};
 use nrf52840_pac as pac;
 
+use crate::ble;
 use crate::clock;
 use crate::gpio::{self, PinId};
 use crate::uart;
-use crate::ble;
 
 pub const PWRON_RESET: i64 = 1;
 pub const HARD_RESET: i64 = 2;
@@ -424,7 +424,11 @@ impl HardwareBridge for Board {
             }
             "ble_scanning" => Ok(Some(ble::scanning() as i64)),
             "ble_advertise" => {
-                let adv = if int(2)? != 0 { Some(args[1].bytes()?) } else { None };
+                let adv = if int(2)? != 0 {
+                    Some(args[1].bytes()?)
+                } else {
+                    None
+                };
                 ble::advertise(int(0)?, adv).map(|()| None)
             }
             "ble_advertising" => Ok(Some(ble::advertising() as i64)),
@@ -446,19 +450,16 @@ impl HardwareBridge for Board {
         }
     }
 
-    fn call_bytes(
-        &mut self,
-        name: &str,
-        args: &[Arg<'_>],
-        out: &mut [u8],
-    ) -> Result<usize, Error> {
+    fn call_bytes(&mut self, name: &str, args: &[Arg<'_>], out: &mut [u8]) -> Result<usize, Error> {
         match name {
             "uart_read" => {
                 let n = match args.first() {
                     Some(a) => a.int()?,
                     None => 64,
                 };
-                let n = usize::try_from(n).map_err(|_| Error::ValueError)?.min(out.len());
+                let n = usize::try_from(n)
+                    .map_err(|_| Error::ValueError)?
+                    .min(out.len());
                 let timeout = match args.get(1) {
                     Some(a) => non_negative(a.int()?)? as u64,
                     None => 0,
@@ -505,7 +506,14 @@ impl HardwareBridge for Board {
             (None, "ble_stats") => {
                 let st = ble::stats();
                 out.begin_tuple()?;
-                for v in [st.packets, st.crc_errors, st.requests, st.responses, st.late, st.dropped] {
+                for v in [
+                    st.packets,
+                    st.crc_errors,
+                    st.requests,
+                    st.responses,
+                    st.late,
+                    st.dropped,
+                ] {
                     out.int(v as i64)?;
                 }
                 out.end()
