@@ -1582,24 +1582,10 @@ make flash        # build, convert to UF2 (tools/uf2.py), restart the board into
   two bits are set; `b''`: the chip's). On the board, scanning actively at the same time: the TTGO heard each change of
   the data within one 4 s scan, and the scan went on (404 packets, 7 responses in 20 s).
 
-  **A thermometer relay**, [`scripts/ble_relay.py`](micropython-nrf52/scripts/ble_relay.py): the nice!nano reads the
-  thermometers around (ATC, pvvx, BTHome v2, Xiaomi MiBeacon, Govee) and passes their readings on, for a receiver too
-  far from them:
-  * over the air: every 300 ms the next sensor's reading, advertised in pvvx's format (service data 0x181A with the
-    sensor's MAC, temperature, humidity, battery, and its name) from an address of its own, the sensor's MAC with the
-    top two bits set (`a4:c1:38:e9:76:99` is repeated as `e4:c1:38:e9:76:99`: each sensor is its own device, so an
-    ESP32's controller, which reports a device once per scan, lets them all through).
-    [`ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py) on a TTGO (`FEATURES=tft,ble`) files a
-    0x181A frame under the MAC inside it, so a relayed sensor shows in its own row marked "relay", and a sensor the
-    TTGO also hears itself keeps one row with its own reading;
-  * as JSON lines, one per new reading, on USB (for a PC) and on the UART (TX D1, RX D0), one line per `?`:
-    `{"mac": "a4:c1:38:e9:76:99", "name": "ATC_E97699", "type": "ATC", "temp": 21.40, "hum": 48.0, "batt": 83, "mv":
-    2953, "rssi": -48}`.
-
-  On the boards (no wires between them): the TTGO heard the relayed frame of `ATC_E97699` with the sensor's own values
-  (20.50 C, 46 %, 82 %, 2948 mV); with the sensor's own advertisements ignored (as if out of range) its row said
-  `['ATC_E97699', 'relay', 20.5, 47.0, 82, 2948, -54]`, and with them `['ATC_E97699', 'ATC', 20.6, 47, 83, 2951, -65]`.
-  A stock LYWSD03MMC encrypts its readings (they're read over a connection): flash it with pvvx's firmware.
+  **A thermometer relay**, [`scripts/ble_relay.py`](micropython-nrf52/scripts/ble_relay.py): the nice!nano repeats the
+  readings of the thermometers around for a TTGO too far from them, see
+  [Two boards together](#two-boards-together-a-ble-thermometer-relay-nicenano--ttgo). It also sends them as JSON lines, one per new
+  reading, on USB (for a PC) and on the UART (TX D1, RX D0), one line per `?`.
 
 Found while bringing up USB (each with the flight recorder; the last one by sampling the program counter from a
 higher-priority timer):
@@ -3164,6 +3150,92 @@ Nice to have: a DS3231 RTC module on I²C (keeps the time without Wi-Fi after a 
 GPIO36) to switch on early on dark days, PWM dimming (`machine.PWM` on the MOSFET's gate, e.g. 30 % after midnight),
 and a motion sensor (PIR, `Pin.irq()`) for full brightness when someone walks by.
 
+### Two boards together: a BLE thermometer relay (nice!nano + TTGO)
+
+A thermometer's Bluetooth signal often doesn't reach the room with the screen. Here a nice!nano (nRF52840) halfway
+repeats the readings over the air, and a TTGO T-Display (ESP32) shows them. No wires between the boards, no Wi-Fi, no
+pairing: each board only needs power.
+
+```text
+ thermometer             nice!nano                          TTGO T-Display
+ (ATC, pvvx, ...)        scripts/ble_relay.py               scripts/ble_thermometers.py
+
+ A4:C1:38:E9:76:99 ~~~~> scans all the time,          ~~~~> scans 5 s at a time,
+ its own advertisement   repeats the reading as a           files it under the MAC inside:
+        .                pvvx frame sent from               ATC_E97699  20.5 C  47%  "relay"
+        .                E4:C1:38:E9:76:99                          ^
+        . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+          in range of the TTGO too: the sensor's own reading is shown instead
+```
+
+| Board | Firmware | Script (as `main.py`) | Job |
+|-------|----------|-----------------------|-----|
+| nice!nano v2 / SuperMini (nRF52840) | [`micropython-nrf52/`](micropython-nrf52) | [`ble_relay.py`](micropython-nrf52/scripts/ble_relay.py) | reads the thermometers around and advertises their readings again |
+| LilyGO TTGO T-Display (ESP32) | [`micropython-esp32/`](micropython-esp32), `FEATURES=tft,ble` | [`ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py) | shows every thermometer, heard directly or through the relay |
+
+**The thermometer** has to send readable advertisements: ATC1441 or pvvx firmware (Xiaomi LYWSD03MMC and others), BTHome
+v2, older Xiaomi (MiBeacon, unencrypted) or Govee. A stock LYWSD03MMC encrypts its readings, so it can't be relayed until
+it's [flashed with the ATC/pvvx firmware](https://pvvx.github.io/ATC_MiThermometer/TelinkMiFlasher.html).
+
+**Setting it up.** With both boards plugged in, the ports can swap: `ls -l /dev/serial/by-id/` tells them apart (the
+nice!nano's name has `micropython-rs_nRF52840` in it).
+
+```bash
+# 1. the nice!nano: firmware, then the relay as its boot program
+cd micropython-nrf52
+make flash
+../micropython-esp32/tools/mpy.py --port /dev/ttyACM1 save scripts/ble_relay.py
+../micropython-esp32/tools/mpy.py --port /dev/ttyACM1 reset
+
+# 2. the TTGO: firmware with the screen, Bluetooth and the REPL (Ctrl-C leaves the monitor), then the thermometers app
+cd ../micropython-esp32
+make flash FEATURES=tft,ble THONNY=1 CPU_MHZ=240 PORT=/dev/ttyACM0
+tools/mpy.py --port /dev/ttyACM0 save scripts/ble_thermometers.py
+tools/mpy.py --port /dev/ttyACM0 reset
+```
+
+Both now start by themselves: put the nice!nano on a USB charger between the thermometers and the TTGO. On the TTGO, `L`
+turns the page (hold: back), `R` switches Celsius / Fahrenheit, and hold `R` shows or hides the sensors without readable
+values.
+
+**Checking it.** On a PC the nice!nano prints a JSON line for each new reading (and at least every 5 minutes):
+
+```text
+main.py from flash (12150 bytes); built-in scripts/boot.py not used
+ble_relay: scanning; relaying on; lines on USB and on the UART (TX D1, RX D0, 115200 baud)
+{"mac": "a4:c1:38:e9:76:99", "name": "ATC_E97699", "type": "ATC", "temp": 20.70, "hum": 47.0, "batt": 83, "mv": 2950, "rssi": -56}
+```
+
+On the TTGO each row ends with where its reading came from: `ATC -65 dBm` is the sensor itself, `relay -54 dBm` came
+through the nice!nano (the dBm are then the relay's signal, not the sensor's).
+
+**How it works**
+
+* The relay advertises one sensor at a time, the next one every 300 ms (`ROTATE_MS`), while its scan goes on. The frame
+  is pvvx's custom format: service data 0x181A with the sensor's MAC, temperature, humidity, battery mV and %, and a
+  counter, plus the name (its first 10 characters). Other receivers that read pvvx's format can decode it too.
+* Each sensor gets an address of its own, its MAC with the top two bits set (`a4:...` becomes `e4:...`, a random static
+  address). With one address for all of them the TTGO would see only one: the ESP32's controller reports a device once
+  per scan.
+* The TTGO sees that the address and the MAC in the frame differ, and files the reading under the MAC: one row per
+  thermometer. The sensor's own advertisements win; the relayed ones take over when it wasn't heard for two scans (10 s).
+
+**Limits**
+
+* A thermometer that stops (an empty battery) is repeated with its last reading until the relay forgets it, after 10
+  minutes (`FORGET_S`); the TTGO drops a sensor 2 minutes after the last frame it heard.
+* Use one relay per place: a second one in range would take the first one's frames for sensors and repeat them.
+* Up to 24 devices in the relay's table and 20 in the TTGO's, other Bluetooth devices around included for a moment.
+* The readings are sent in the clear, as the thermometers themselves do.
+* No Wi-Fi or MQTT on the way: a plain ESP32's firmware here has either Bluetooth or Wi-Fi. To get the readings into a
+  PC, read the relay's JSON lines from its USB port.
+
+**Measured on the two boards** (2026-12-11, one ATC thermometer): the relayed frame carried the sensor's own values
+(20.50 °C, 46 %, 82 %, 2948 mV). With the sensor's own advertisements ignored, as if it were out of range, its row was
+`['ATC_E97699', 'relay', 20.5, 47.0, 82, 2948, -54]`; with them, `['ATC_E97699', 'ATC', 20.6, 47, 83, 2951, -65]`, still
+one row. The range wasn't measured. The merging is also tested on the PC (`thermometer_relay_frames` in
+`tests/bluetooth_module.rs`, the app's own code).
+
 ### Hardware API
 
 The names follow MicroPython's `time` and `machine` modules, as flat functions. The [`machine` module](#the-machine-module)
@@ -3848,7 +3920,7 @@ talks to the sensor over Web Bluetooth: Connect, Do Activation, then the custom 
 be flashed back the same way).
 Readings a nice!nano relays from farther away ([`ble_relay.py`](micropython-nrf52/scripts/ble_relay.py): pvvx frames
 with the sensor's MAC, from an address of their own) show under the sensor, marked "relay"; a sensor heard directly in
-the last two scans keeps its own reading.
+the last two scans keeps its own reading: [Two boards together](#two-boards-together-a-ble-thermometer-relay-nicenano--ttgo).
 `L` turns the page (hold: back), `R` switches Celsius / Fahrenheit, hold `R` shows or hides the sensors without
 readable values. Checked on FERAL KOI: ATC_E97699 at 21.7-21.8 °C, 44 %, 83 % (2.95 V) and four stock LYWSD03MMC,
 33 scans in 3 minutes without an error; the decoders also against pvvx, BTHome, MiBeacon and Govee packets
