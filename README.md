@@ -1553,6 +1553,11 @@ make flash        # build, convert to UF2 (tools/uf2.py), restart the board into
   file holds USB up that long. The firmware reads the bootloader's address from the UICR first and mounts no files if
   it starts inside the region (a board laid out otherwise). On the board: `main.py` ran after a reset, files kept over
   a reflash, a 32704-byte file put and read back unchanged (4 s), the hardware tests' `files` part passes.
+* **UART** (`machine.UART(1, baudrate, tx=Pin(..), rx=Pin(..))`, the ESP32's `uart_*` functions): UART0 on any two
+  pins, 1200 baud to 1 Mbaud, 8N1. Received bytes go into a 1 KB ring from the UART's interrupt (its own buffer holds
+  6), so a script busy elsewhere loses nothing until the ring is full. TX and RX may be one pin (a loopback, no wire):
+  on the board 50 bytes came back at every speed from 1200 baud to 1 Mbaud, 1000 bytes were kept over a 50 ms sleep.
+  `UART.read(n)` reads past 512 bytes now (the firmware gives 512 per call; on the ESP32 too).
 
 Found while bringing up USB (each with the flight recorder; the last one by sampling the program counter from a
 higher-priority timer):
@@ -4172,9 +4177,9 @@ Every board, 2026-11-28, each reflashed by `--flash` with this checkout's code:
 | W5500-EVB-Pico (RP2040) | default | 86 | 0 | 7 | 61 s |
 | RP2040-Zero clone (RP2040) | `BOARD=zero` | 74 | 0 | 8 | 55 s |
 
-The skips are what a build doesn't have: the loopbacks without a jumper (only the MG24 routes TX and RX to one pin),
+The skips are what a build doesn't have: the loopbacks without a jumper (the MG24 routes TX and RX to one pin, the nRF52840 its UART's),
 the other boards' modules (`display`, `vga`, `mic`, `imu`, Wi-Fi), 64-bit floats on the Arm boards, and on the
-nRF52840 its ADC, PWM, I2C and timers (not written yet; files since 2026-12-11: 60 passed, 16 skipped), on the ESP8266 the pull-down (GPIO0-15 have
+nRF52840 its ADC, PWM, I2C, SPI and timers (not written yet; files and the UART loopback since 2026-12-11: 61 passed, 15 skipped), on the ESP8266 the pull-down (GPIO0-15 have
 none). With `--destructive`, the watchdog reset passed on the TTGO, the S3, the MG24 and the ESP8266 (the nRF52840 has
 no watchdog yet: a SKIP). The ESP8266's and the RP2040's rows were measured later the same day, when those boards were
 added; the RP2040's after a parser fix that counts checks with an empty detail, which the runs before dropped (their

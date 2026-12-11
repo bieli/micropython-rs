@@ -17,6 +17,7 @@ mod clock;
 mod diag;
 mod gpio;
 mod storage;
+mod uart;
 mod usb;
 
 use core::mem::MaybeUninit;

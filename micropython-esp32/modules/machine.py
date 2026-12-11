@@ -302,7 +302,13 @@ class UART:
         data = self._buf
         self._buf = b''
         if len(data) < nbytes:
-            data += uart_read(nbytes - len(data), self._timeout)
+            # 512 bytes at the most per call: more while they come
+            while len(data) < nbytes:
+                want = min(nbytes - len(data), 512)
+                more = uart_read(want, self._timeout)
+                data += more
+                if len(more) < want:
+                    break
         else:
             self._buf = data[nbytes:]
             data = data[:nbytes]

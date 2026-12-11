@@ -98,7 +98,6 @@ pub fn pin_mode(n: i64, mode: i64) -> Result<(), Error> {
 }
 
 /// The pin's reset state: an input, disconnected (no current drawn).
-#[allow(dead_code)] // peripherals give pins back (step 5)
 pub fn release(id: PinId) {
     // SAFETY: the pin's own PIN_CNF
     port(id.port).pin_cnf[id.pin as usize].write(|w| unsafe { w.bits(2) });

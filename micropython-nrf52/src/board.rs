@@ -10,6 +10,7 @@ use nrf52840_pac as pac;
 
 use crate::clock;
 use crate::gpio::{self, PinId};
+use crate::uart;
 
 pub const PWRON_RESET: i64 = 1;
 pub const HARD_RESET: i64 = 2;
@@ -63,6 +64,23 @@ const FUNCTIONS: &[HwFn] = &[
         "Chip, CPU, memory and build details as a dict (machine.lscpu())",
     )
     .returning_values(),
+    HwFn::with_args(
+        "uart_init",
+        2,
+        3,
+        "tx, rx, [baud]",
+        "UART0 on these pins (default 115200 baud; tx == rx: a loopback)",
+    ),
+    HwFn::new("uart_write", "data", "Send bytes or a str; returns how many"),
+    HwFn::with_args(
+        "uart_read",
+        0,
+        2,
+        "[n], [timeout_ms]",
+        "Up to n received bytes (default 64), waiting up to timeout_ms",
+    )
+    .returning_bytes(),
+    HwFn::new("uart_any", "", "Number of received bytes waiting"),
     HwFn::with_args(
         "cpu_bench",
         1,
@@ -309,6 +327,20 @@ impl HardwareBridge for Board {
                 clock::set_wall_us(wall);
                 Ok(None)
             }
+            "uart_init" => {
+                let baud = match args.get(2) {
+                    Some(b) => b.int()?,
+                    None => 115_200,
+                };
+                uart::init(pin(int(0)?)?, pin(int(1)?)?, baud).map(|()| None)
+            }
+            "uart_write" => uart::write(args[0].bytes()?).map(|n| Some(n as i64)),
+            "uart_any" => {
+                if !uart::running() {
+                    return Err(Error::IoError);
+                }
+                Ok(Some(uart::any() as i64))
+            }
             "cpu_bench" => {
                 let test = args[0].str()?;
                 if test.starts_with("gpio") {
@@ -328,10 +360,37 @@ impl HardwareBridge for Board {
     fn call_bytes(
         &mut self,
         name: &str,
-        _args: &[Arg<'_>],
+        args: &[Arg<'_>],
         out: &mut [u8],
     ) -> Result<usize, Error> {
         match name {
+            "uart_read" => {
+                let n = match args.first() {
+                    Some(a) => a.int()?,
+                    None => 64,
+                };
+                let n = usize::try_from(n).map_err(|_| Error::ValueError)?.min(out.len());
+                let timeout = match args.get(1) {
+                    Some(a) => non_negative(a.int()?)? as u64,
+                    None => 0,
+                };
+                if !uart::running() {
+                    return Err(Error::IoError);
+                }
+                let until = clock::now_us() + timeout * 1000;
+                let mut got = 0;
+                loop {
+                    got += uart::read(&mut out[got..n]);
+                    if got == n || clock::now_us() >= until {
+                        return Ok(got);
+                    }
+                    if micropython_port::ABORT.load(Ordering::Relaxed) {
+                        return Err(Error::Interrupted);
+                    }
+                    // the next byte (or a millisecond tick) wakes the CPU
+                    cortex_m::asm::wfi();
+                }
+            }
             "unique_id" => {
                 out[..8].copy_from_slice(&device_id());
                 Ok(8)
@@ -396,6 +455,12 @@ impl HardwareBridge for Board {
             // sleep_ms, sleep_us, ticks_ms, ticks_us, ticks_diff
             _ => self.call_args(name, args),
         }
+    }
+
+    /// A soft reset stops the last session's UART (its pins go back to
+    /// inputs).
+    fn soft_reset(&mut self) {
+        uart::stop();
     }
 
     fn functions(&self) -> &[HwFn] {

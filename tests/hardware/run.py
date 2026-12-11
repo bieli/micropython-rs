@@ -80,7 +80,7 @@ CHIPS = {
     # (not yet run on a board)
     "esp32c6": dict(pins=[18, 19, 20, 21], adc=[0, 1, 2], bad_pin=24, loopback=False),
     "mg24": dict(pins=[33, 34, 35, 38], adc=[33, 34, 35], bad_pin=1, loopback=True),
-    "nrf52840": dict(pins=[8, 6, 17, 20], adc=[2, 29, 31], bad_pin=18, loopback=False),
+    "nrf52840": dict(pins=[8, 6, 17, 20], adc=[2, 29, 31], bad_pin=18, loopback=True),
     # NodeMCU D1, D2, D5, D6, D7; A0; GPIO6 is the flash's clock
     "esp8266": dict(pins=[5, 4, 14, 12, 13], adc=[0], bad_pin=6, loopback=False),
     # W5500-EVB-Pico: GP2-5 free; GP26-28 ADC; GP17 is the W5500's chip select
