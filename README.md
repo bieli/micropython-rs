@@ -2151,13 +2151,14 @@ make emulate          # the CONSOLE=uart build in an emulator, talking to its RE
   stm32f4xx-hal's OTG FS bus; or, built with `CONSOLE=uart`, USART1 on PA9 (TX) / PA10 (RX) at 115200 with a
   receive interrupt.
 * Memory: a 24 KB heap, a 16 KB arena, 8 KB of module memory, 64 function slots, 8 statement cache entries (about
-  65 KB of statics); the stack is the rest, about 59 KB (67 KB in the UART build), with an MPU guard under it (the
+  69 KB of statics); the stack is the rest, about 59 KB (67 KB in the UART build), with an MPU guard under it (the
   Cortex-M4 has no stack limit register). A script nests 5 calls before `RecursionError` (the UART build, in the
-  emulator). Flash: 327 KB of the 384 KB in sectors 0-6; sector 7 (128 KB) is kept for files.
+  emulator). Flash: 389 KB of the chip's 512 KB. The firmware may take all of it: it
+  outgrew sectors 0-6 (384 KB), so files would need a sector of 128 KB back and a smaller build.
 * `machine`: pins (`Pin(n)`, n = port × 16 + pin: PA0 = 0, PB0 = 16, PC13 = 45; the constants `PA0` ... `PH1`,
   `LED`, `KEY`; open drain too; USB's and the crystals' pins refused), the LED (lit when low), time, `reset()`,
   `reset_cause()` (RCC_CSR), `bootloader()` (DFU), `unique_id()` (the 96-bit UID), `freq()`, `lscpu()`, `bench()`.
-  Next: files in sector 7, ADC, PWM, I2C, SPI, UART, timers, the hardware suite.
+  Next: files, ADC, PWM, I2C, SPI, UART, timers, the hardware suite.
 
 `tools/emulate.py` (Unicorn's Cortex-M4, in CI): the UART-console build boots through stm32f4xx-hal's clock bring-up
 (HSERDY, PLLRDY), SysTick and USART1's interrupts through the vector table; 17 checks pass (the REPL, `freq()`,

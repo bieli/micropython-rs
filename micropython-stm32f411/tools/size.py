@@ -5,8 +5,8 @@ statics, and what's left for the stack."""
 import struct
 import sys
 
-# memory/memory.x: the firmware's flash (sectors 0-6) and the SRAM
-FLASH, RAM = 384 * 1024, 128 * 1024
+# memory/memory.x: the firmware's flash (all of the chip's) and the SRAM
+FLASH, RAM = 512 * 1024, 128 * 1024
 
 
 def sections(path):
