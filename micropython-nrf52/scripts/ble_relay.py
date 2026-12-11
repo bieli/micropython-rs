@@ -1,21 +1,26 @@
-# BLE thermometers to a serial line, on the nice!nano (nRF52840): the
-# temperature, humidity and battery of the Bluetooth sensors around, read
-# from their advertisements, as one JSON line per new reading:
+# BLE thermometer relay, on the nice!nano (nRF52840): listens to the
+# Bluetooth thermometers around and passes their readings on, over the air
+# and as text. Put it between the sensors and a receiver too far from them.
+#
+# Over the air: every ROTATE_MS the next sensor's reading is advertised in
+# pvvx's format (service data 0x181A with the sensor's MAC, temperature,
+# humidity, battery; its name too), from an address of its own: the sensor's
+# MAC with the top two bits set (a4:c1:38:e9:76:99 -> e4:c1:38:e9:76:99). A
+# TTGO running micropython-esp32/scripts/ble_thermometers.py (FEATURES=tft,ble)
+# shows it under the sensor's MAC ("relay" in its row), as Home Assistant's
+# and other pvvx readers would.
+#
+# As text, one JSON line per new reading:
 #
 #   {"mac": "a4:c1:38:e9:76:99", "name": "ATC_E97699", "type": "ATC",
-#    "temp": 21.3, "hum": 47, "batt": 83, "mv": 2956, "rssi": -51}
+#    "temp": 21.40, "hum": 48.0, "batt": 83, "mv": 2953, "rssi": -48}
 #
-# (one line; a value the sensor doesn't send is null). The lines go
-#   - to USB (the REPL's port), each new reading: a PC reads them there;
-#   - to the UART (TX = D1, RX = D0, 115200 baud), when asked: a line "?"
+# (a value the sensor doesn't send is null)
+#   - on USB (the REPL's port), each new reading: a PC reads them there;
+#   - on the UART (TX = D1, RX = D0, 115200 baud), when asked: a line "?"
 #     gets the next new reading, or "." when there's none; "*" queues every
-#     sensor again (a gateway that has just started asks it first). One line
-#     per question, so the other side's receive buffer never overflows (the
-#     ESP32's holds 128 bytes; "*" is answered "."): see micropython-esp32/scripts/ble_mqtt_gateway.py,
-#     which publishes them over MQTT from a TTGO on Wi-Fi.
-#
-# Wiring to the gateway: GND to GND, D1 (TX) to its RX, D0 (RX) to its TX;
-# each board on its own USB power.
+#     sensor again (answered "."). One line per question, so the other
+#     side's receive buffer never overflows (the ESP32's holds 128 bytes).
 #
 # Formats read (all advertisements, nothing to pair or connect):
 #   ATC1441 and pvvx custom firmware   service data 0x181A (Xiaomi LYWSD03MMC
@@ -28,9 +33,8 @@
 # browser: pvvx.github.io/ATC_MiThermometer/TelinkMiFlasher.html).
 #
 # A reading is sent when it changes, and at least every RESEND_S; a sensor
-# not heard for FORGET_S is forgotten. The blue LED blinks for each line.
-# Make it the board's boot program:
-#   python3 ../micropython-esp32/tools/mpy.py save scripts/ble_uart_bridge.py
+# not heard for FORGET_S is forgotten. Make it the board's boot program:
+#   python3 ../micropython-esp32/tools/mpy.py save scripts/ble_relay.py
 import bluetooth
 import time
 from machine import UART, Pin
@@ -40,13 +44,15 @@ SCAN_MS = 30000           # a scan's length (each one forgets the duplicates)
 RESEND_S = 300
 FORGET_S = 600
 MAX_SENSORS = 24
+RELAY = True              # advertise the readings
+ROTATE_MS = 300           # each sensor's turn on the air
 
 uart = UART(1, BAUD, tx=D1, rx=D0, timeout=0)
 led = Pin(LED, Pin.OUT)
 
 # Per address (bytes): [name, type, temp, hum, batt, mv, rssi, heard (ticks_ms),
 # sent (ticks_ms or None), line waiting, advertisement and scan response
-# not decoded yet]
+# not decoded yet, the relay's frame counter]
 S_NAME = 0
 S_TYPE = 1
 S_TEMP = 2
@@ -59,6 +65,7 @@ S_SENT = 8
 S_WAIT = 9
 S_ADV = 10
 S_RSP = 11
+S_COUNT = 12
 sensors = {}
 waiting = []              # addresses with a line to send, oldest first
 scanning = [False]
@@ -73,7 +80,7 @@ def irq(event, data):
         if s is None:
             if len(sensors) >= MAX_SENSORS:
                 return
-            s = ['', '', None, None, None, None, 0, 0, None, False, None, None]
+            s = ['', '', None, None, None, None, 0, 0, None, False, None, None, 0]
             sensors[addr] = s
         s[S_RSSI] = rssi
         s[S_HEARD] = time.ticks_ms()
@@ -227,6 +234,7 @@ def update():
         old = s[S_SENT] is not None and time.ticks_diff(now, s[S_SENT]) > RESEND_S * 1000
         if before != (s[S_NAME], s[S_TEMP], s[S_HUM], s[S_BATT], s[S_MV]) or s[S_SENT] is None or old:
             s[S_SENT] = now
+            s[S_COUNT] = (s[S_COUNT] + 1) & 255
             text = line(addr)
             print(text, end='')
             if not s[S_WAIT]:
@@ -261,10 +269,42 @@ def answer():
                 uart.write(b'.\n')
 
 
+def relay():
+    # The next sensor's reading on the air, in pvvx's format: MAC (least
+    # significant byte first), temperature (0.01 C), humidity (0.01 %),
+    # battery mV, battery %, counter, flags; then its name, if it fits
+    global turn
+    macs = []
+    for addr in sensors:
+        if sensors[addr][S_TEMP] is not None:
+            macs.append(addr)
+    if not macs:
+        if ble_advertising():
+            ble.gap_advertise(None)
+        return
+    turn = (turn + 1) % len(macs)
+    addr = macs[turn]
+    s = sensors[addr]
+    t = int(s[S_TEMP] * 100 + (0.5 if s[S_TEMP] >= 0 else -0.5)) & 0xFFFF
+    h = int((s[S_HUM] or 0) * 100 + 0.5) & 0xFFFF
+    mv = s[S_MV] or 0
+    data = bytes([18, 0x16, 0x1A, 0x18, addr[5], addr[4], addr[3], addr[2], addr[1], addr[0],
+                  t & 255, t >> 8, h & 255, h >> 8, mv & 255, mv >> 8 & 255,
+                  s[S_BATT] or 0, s[S_COUNT], 0])
+    name = s[S_NAME][:10]
+    if name:
+        data += bytes([len(name) + 1, 0x09]) + name.encode()
+    ble_adv_address(addr)
+    ble.gap_advertise(100000, data)
+
+
 ble = bluetooth.BLE()
 ble.active(True)
 ble.irq(irq)
-print('ble_uart_bridge: scanning; lines on USB and on the UART (TX D1, RX D0, %d baud)' % BAUD)
+print('ble_relay: scanning; relaying %s; lines on USB and on the UART (TX D1, RX D0, %d baud)'
+      % ('on' if RELAY else 'off', BAUD))
+turn = 0
+rotated = time.ticks_ms()
 while True:
     if not scanning[0]:
         scanning[0] = True
@@ -272,4 +312,7 @@ while True:
         ble.gap_scan(SCAN_MS, 30000, 30000, True)
     update()
     answer()
+    if RELAY and time.ticks_diff(time.ticks_ms(), rotated) >= ROTATE_MS:
+        rotated = time.ticks_ms()
+        relay()
     time.sleep_ms(20)

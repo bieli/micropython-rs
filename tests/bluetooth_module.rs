@@ -18,6 +18,11 @@ const FROZEN: &[(&str, &str)] = &[
         "machine",
         include_str!("../micropython-esp32/modules/machine.py"),
     ),
+    // A clock the test sets (ble_thermometers.py stamps what it hears)
+    (
+        "time",
+        "_now = [100000]\ndef ticks_ms():\n    return _now[0]\ndef ticks_diff(a, b):\n    return a - b\n",
+    ),
 ];
 
 /// Names and argument counts as in the firmware's table (board.rs).
@@ -377,7 +382,7 @@ fn thermometer_decoders() {
         "{}\n\
          import binascii\n\
          def run(hexdata):\n\
-         \x20   s = ['', '', None, None, None, None, 0, 0, None, None]\n\
+         \x20   s = ['', '', None, None, None, None, 0, 0, None, None, None]\n\
          \x20   decode(s, binascii.unhexlify(hexdata))\n\
          \x20   print(s[:6])\n\
          run('10161a18a4c138e9769900d92c530b8ae2')\n\
@@ -405,6 +410,48 @@ fn thermometer_decoders() {
          ['', 'Govee', -5.2, 34.5, 60, None]\n\
          ['', 'BTHome', None, None, 100, 4434]\n\
          ['', 'BTHome', None, None, 100, 4086]\n"
+    );
+}
+
+/// A relay's pvvx frame (micropython-nrf52/scripts/ble_relay.py: from its own
+/// address, the sensor's MAC inside) lands under the sensor's MAC, marked
+/// "relay"; once the sensor is heard itself, its own reading stays.
+#[test]
+fn thermometer_relay_frames() {
+    let app = include_str!("../micropython-esp32/scripts/ble_thermometers.py");
+    let start = app.find("S_NAME = 0").unwrap();
+    let end = app.find("def title").unwrap();
+    let script = format!(
+        "import time\n\
+         import binascii\n\
+         SCAN_MS = 5000\n\
+         FORGET_MS = 120000\n\
+         MAX_SENSORS = 20\n\
+         ROWS = 3\n\
+         {}\n\
+         relay = binascii.unhexlify('e4c138e97699')\n\
+         sensor = binascii.unhexlify('a4c138e97699')\n\
+         frame = binascii.unhexlify('12161a189976e938c1a45c08c012890b5301000b094154435f45393736393939')\n\
+         def show():\n\
+         \x20   for a in sensors:\n\
+         \x20       print(binascii.hexlify(a), sensors[a][:7])\n\
+         irq(5, (1, relay, 3, -50, frame))\n\
+         rebuild()\n\
+         show()\n\
+         time._now[0] = 103000\n\
+         irq(5, (0, sensor, 0, -70, binascii.unhexlify('10161a18a4c138e9769900d92c530b8ae2')))\n\
+         rebuild()\n\
+         time._now[0] = 104000\n\
+         irq(5, (1, relay, 3, -50, frame))\n\
+         rebuild()\n\
+         show()\n",
+        &app[start..end]
+    );
+    let (out, _) = run(&script);
+    assert_eq!(
+        out,
+        "b'a4c138e97699' ['ATC_E97699', 'relay', 21.4, 48.0, 83, 2953, -50]\n\
+         b'a4c138e97699' ['ATC_E97699', 'ATC', 21.7, 44, 83, 2954, -70]\n"
     );
 }
 

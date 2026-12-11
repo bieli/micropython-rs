@@ -1568,19 +1568,38 @@ make flash        # build, convert to UF2 (tools/uf2.py), restart the board into
   shortcuts: the end of each received packet starts the transmitter, and the interrupt either fills in the address or
   stops it; the transmitter's buffer is the request's from the start of each receive, so a late interrupt never sends
   the received packet back), and the SCAN_RSP comes in as adv_type 4. A file written meanwhile pauses the scan for the
-  flash erase (the CPU stalls up to 85 ms). Not yet: advertising, connections (GATT).
+  flash erase (the CPU stalls up to 85 ms). Not yet: connections (GATT).
 
   On the board, with Xiaomi and Govee devices around: a passive scan of 5 s heard 8 devices (95 packets); an active
   one of 10 s 9 devices, 7 of the 8 scannable ones answered (`LYWSD03MMC`, `ATC_E97699`, `Govee_H6199_6C81`). Found
   on the way: the radio keeps the TIFS only with its default ramp-up (140 us); with the fast one (40 us) the requests
   went out about 100 us early and 1 in 100 was answered. A scan of 3 s is in the hardware tests (`modules`).
 
-  [`scripts/ble_uart_bridge.py`](micropython-nrf52/scripts/ble_uart_bridge.py) reads thermometers (ATC, pvvx, BTHome
-  v2, Xiaomi MiBeacon, Govee) and hands their readings out as JSON lines: on USB (for a PC) and on the UART, one per
-  question, for a gateway:
-  `{"mac": "a4:c1:38:e9:76:99", "name": "ATC_E97699", "type": "ATC", "temp": 21.40, "hum": 48.0, "batt": 83, "mv": 2953,
-  "rssi": -48}`. A stock LYWSD03MMC encrypts its readings (they're read over a connection): flash it with pvvx's
-  firmware.
+* **Bluetooth advertising** (`gap_advertise(interval_us, adv_data)`, as on the ESP32): ADV_NONCONN_IND every
+  `interval_us` (100 ms at the most often) plus the spec's random 0-10 ms, from TIMER3; each event sends on 37, 38 and
+  39 (about 1.5 ms, fast ramp-up) and pauses a scan meanwhile, so the board scans and advertises at once. No scan
+  responses or connections. `ble_adv_address(addr)` sets the address it advertises from (a random static one: the top
+  two bits are set; `b''`: the chip's). On the board, scanning actively at the same time: the TTGO heard each change of
+  the data within one 4 s scan, and the scan went on (404 packets, 7 responses in 20 s).
+
+  **A thermometer relay**, [`scripts/ble_relay.py`](micropython-nrf52/scripts/ble_relay.py): the nice!nano reads the
+  thermometers around (ATC, pvvx, BTHome v2, Xiaomi MiBeacon, Govee) and passes their readings on, for a receiver too
+  far from them:
+  * over the air: every 300 ms the next sensor's reading, advertised in pvvx's format (service data 0x181A with the
+    sensor's MAC, temperature, humidity, battery, and its name) from an address of its own, the sensor's MAC with the
+    top two bits set (`a4:c1:38:e9:76:99` is repeated as `e4:c1:38:e9:76:99`: each sensor is its own device, so an
+    ESP32's controller, which reports a device once per scan, lets them all through).
+    [`ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py) on a TTGO (`FEATURES=tft,ble`) files a
+    0x181A frame under the MAC inside it, so a relayed sensor shows in its own row marked "relay", and a sensor the
+    TTGO also hears itself keeps one row with its own reading;
+  * as JSON lines, one per new reading, on USB (for a PC) and on the UART (TX D1, RX D0), one line per `?`:
+    `{"mac": "a4:c1:38:e9:76:99", "name": "ATC_E97699", "type": "ATC", "temp": 21.40, "hum": 48.0, "batt": 83, "mv":
+    2953, "rssi": -48}`.
+
+  On the boards (no wires between them): the TTGO heard the relayed frame of `ATC_E97699` with the sensor's own values
+  (20.50 C, 46 %, 82 %, 2948 mV); with the sensor's own advertisements ignored (as if out of range) its row said
+  `['ATC_E97699', 'relay', 20.5, 47.0, 82, 2948, -54]`, and with them `['ATC_E97699', 'ATC', 20.6, 47, 83, 2951, -65]`.
+  A stock LYWSD03MMC encrypts its readings (they're read over a connection): flash it with pvvx's firmware.
 
 Found while bringing up USB (each with the flight recorder; the last one by sampling the program counter from a
 higher-priority timer):
@@ -2992,7 +3011,7 @@ terminal against it on a PC without a board.
 | [`scripts/vibe_radar.py`](micropython-esp32/scripts/vibe_radar.py) | VIBE RADAR: how far away is the other board? ESP-NOW distance from the signal both ways, a radar, an RSSI scope, link stats, hot & cold, boops; TTGO with `L`/`R` buttons, headless (LED, serial) on other boards (`FEATURES=tft,espnow`). For batteries: 30 s without a friend heard or a button pressed, deep sleep (screen off, counted down for 5 s); RESET starts it again |
 | [`scripts/espnow_chat.py`](micropython-esp32/scripts/espnow_chat.py) | `espnow`: boards broadcasting to each other and sending direct messages, with no access point; the same script on each (`FEATURES=espnow`) |
 | [`scripts/ble_scanner.py`](micropython-esp32/scripts/ble_scanner.py) | A Bluetooth LE scanner app: the devices around, strongest first, with name, signal, maker and address (`FEATURES=tft,ble`) |
-| [`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py) | BLE thermometers: temperature, humidity and battery of the sensors around (ATC, pvvx, BTHome, Xiaomi, Govee advertisements), 3 to a page (`FEATURES=tft,ble`) |
+| [`scripts/ble_thermometers.py`](micropython-esp32/scripts/ble_thermometers.py) | BLE thermometers: temperature, humidity and battery of the sensors around (ATC, pvvx, BTHome, Xiaomi, Govee advertisements), 3 to a page, and those a nice!nano relays (`FEATURES=tft,ble`) |
 | [`scripts/ble_beacon.py`](micropython-esp32/scripts/ble_beacon.py) | `gap_advertise`: the TTGO as a BTHome v2 sensor (battery voltage, button presses) that phones, Home Assistant and the thermometers app read (`FEATURES=tft,ble`) |
 | [`scripts/web_server.py`](micropython-esp32/scripts/web_server.py) | A web server: a page with the uptime, battery and Wi-Fi signal, buttons for the backlight, `/api` as JSON; on your network or the board's own access point (`http://192.168.4.1/`) (`FEATURES=tft,wifi`) |
 | [`scripts/mqtt_sensor.py`](micropython-esp32/scripts/mqtt_sensor.py) | An MQTT sensor: battery, signal and uptime every 30 s, a last will, backlight commands, Home Assistant discovery (`umqtt.simple`, `FEATURES=tft,wifi`) |
@@ -3827,6 +3846,9 @@ so it shows as "Xiaomi, encrypted" (flashing it with the ATC/pvvx firmware, from
 pvvx's [TelinkMiFlasher](https://pvvx.github.io/ATC_MiThermometer/TelinkMiFlasher.html) page in Chrome or Edge, which
 talks to the sensor over Web Bluetooth: Connect, Do Activation, then the custom firmware's OTA; the stock firmware can
 be flashed back the same way).
+Readings a nice!nano relays from farther away ([`ble_relay.py`](micropython-nrf52/scripts/ble_relay.py): pvvx frames
+with the sensor's MAC, from an address of their own) show under the sensor, marked "relay"; a sensor heard directly in
+the last two scans keeps its own reading.
 `L` turns the page (hold: back), `R` switches Celsius / Fahrenheit, hold `R` shows or hides the sensors without
 readable values. Checked on FERAL KOI: ATC_E97699 at 21.7-21.8 °C, 44 %, 83 % (2.95 V) and four stock LYWSD03MMC,
 33 scans in 3 minutes without an error; the decoders also against pvvx, BTHome, MiBeacon and Govee packets

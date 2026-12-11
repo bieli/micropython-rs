@@ -80,3 +80,18 @@ if 'ble' in FEATURES or CHIP == 'nrf52840':
         done('bluetooth', e)
 else:
     skip('bluetooth', 'no ble in this build')
+
+# Bluetooth advertising (a non-connectable advertisement, started and stopped)
+if 'ble' in FEATURES or CHIP == 'nrf52840':
+    try:
+        import bluetooth
+        b = bluetooth.BLE()
+        b.active(True)
+        b.gap_advertise(100000, b'\x02\x01\x06\x05\x09test')
+        time.sleep_ms(300)
+        on = ble_advertising()
+        b.gap_advertise(None)
+        check('BLE advertising starts and stops', on and not ble_advertising(), 'on: %s' % on)
+        b.active(False)
+    except Exception as e:
+        done('bluetooth advertising', e)

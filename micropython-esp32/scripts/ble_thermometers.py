@@ -14,6 +14,8 @@
 #                                      encrypted ones (stock LYWSD03MMC
 #                                      firmware) show as "encrypted"
 #   Govee H5072/H5075/H5101...         manufacturer data 0xEC88
+# Readings a nice!nano relays (micropython-nrf52/scripts/ble_relay.py: pvvx
+# frames from an address of its own) show under the sensor, marked "relay".
 #
 # Like the BLE scanner (scripts/ble_scanner.py): scans of 5 s again and
 # again; the irq handler only stores what came; the readings are decoded
@@ -51,7 +53,7 @@ DIM = display.GRAY
 
 # Per sensor address: [name, format, temperature (C), humidity (%),
 # battery (%), battery (mV), rssi, last heard (ticks_ms), advertisement
-# and scan response not read yet]
+# and scan response not read yet, the MAC its 0x181A frames name]
 S_NAME = 0
 S_KIND = 1
 S_TEMP = 2
@@ -62,6 +64,7 @@ S_RSSI = 6
 S_SEEN = 7
 S_RAW = 8
 S_RESP = 9
+S_MAC = 10
 sensors = {}
 scan_done = False
 
@@ -81,7 +84,7 @@ def irq(event, data):
         if s is None:
             if len(sensors) >= MAX_SENSORS:
                 return
-            s = ['', '', None, None, None, None, 0, 0, None, None]
+            s = ['', '', None, None, None, None, 0, 0, None, None, None]
             sensors[addr] = s
         s[S_RSSI] = data[3]
         s[S_SEEN] = time.ticks_ms()
@@ -121,6 +124,7 @@ def decode(s, adv):
                 # ATC1441: MAC, temperature (0.1 C, big-endian), humidity,
                 # battery %, battery mV (big-endian), frame counter
                 s[S_KIND] = 'ATC'
+                s[S_MAC] = bytes(p[0:6])
                 s[S_TEMP] = s16(p[7], p[6]) / 10
                 s[S_HUM] = p[8]
                 s[S_BATT] = p[9]
@@ -129,6 +133,7 @@ def decode(s, adv):
                 # pvvx: MAC, temperature (0.01 C), humidity (0.01 %),
                 # battery mV, battery %, counter, flags (little-endian)
                 s[S_KIND] = 'pvvx'
+                s[S_MAC] = bytes([p[5], p[4], p[3], p[2], p[1], p[0]])
                 s[S_TEMP] = s16(p[6], p[7]) / 100
                 s[S_HUM] = (p[8] | p[9] << 8) / 100
                 s[S_MV] = p[10] | p[11] << 8
@@ -212,9 +217,6 @@ def rebuild():
     for addr in list(sensors):
         if time.ticks_diff(now, sensors[addr][S_SEEN]) > FORGET_MS:
             del sensors[addr]
-    shown = []
-    others = []
-    gone = []
     for addr in sensors:
         s = sensors[addr]
         if s[S_RAW] is not None:
@@ -223,6 +225,30 @@ def rebuild():
         if s[S_RESP] is not None:
             decode(s, s[S_RESP])
             s[S_RESP] = None
+    # A relay's frames (a nice!nano running ble_relay.py: its address isn't
+    # the MAC in them) go to the sensor's entry, unless the sensor itself
+    # was heard in the last two scans
+    for addr in list(sensors):
+        s = sensors[addr]
+        src = s[S_MAC]
+        if src is None or src == addr:
+            continue
+        t = sensors.get(src)
+        if t is None:
+            t = ['', '', None, None, None, None, 0, 0, None, None, src]
+            sensors[src] = t
+        if t[S_KIND] == 'relay' or time.ticks_diff(s[S_SEEN], t[S_SEEN]) > 2 * SCAN_MS:
+            if s[S_NAME]:
+                t[S_NAME] = s[S_NAME]
+            t[S_KIND] = 'relay'
+            for k in (S_TEMP, S_HUM, S_BATT, S_MV, S_RSSI, S_SEEN):
+                t[k] = s[k]
+        del sensors[addr]
+    shown = []
+    others = []
+    gone = []
+    for addr in sensors:
+        s = sensors[addr]
         if s[S_TEMP] is not None:
             shown.append(addr)
         elif s[S_KIND] and show_all:

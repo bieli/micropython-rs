@@ -106,6 +106,17 @@ const FUNCTIONS: &[HwFn] = &[
     HwFn::new("ble_mac", "", "The Bluetooth address (6 bytes; the chip's random static one)")
         .returning_bytes(),
     HwFn::new(
+        "ble_advertise",
+        "interval_us, adv, set_adv, resp, set_resp",
+        "Advertise, non-connectable (interval -1: stop); set_adv 0 keeps the last data (use bluetooth.BLE)",
+    ),
+    HwFn::new("ble_advertising", "", "Whether it's advertising"),
+    HwFn::new(
+        "ble_adv_address",
+        "addr",
+        "The address to advertise from (6 bytes, a random static one; b'': the chip's)",
+    ),
+    HwFn::new(
         "ble_stats",
         "",
         "This scan's (packets, CRC errors, requests, responses, late, dropped)",
@@ -412,6 +423,12 @@ impl HardwareBridge for Board {
                 Ok(None)
             }
             "ble_scanning" => Ok(Some(ble::scanning() as i64)),
+            "ble_advertise" => {
+                let adv = if int(2)? != 0 { Some(args[1].bytes()?) } else { None };
+                ble::advertise(int(0)?, adv).map(|()| None)
+            }
+            "ble_advertising" => Ok(Some(ble::advertising() as i64)),
+            "ble_adv_address" => ble::set_adv_address(args[0].bytes()?).map(|()| None),
             "ble_dropped" => Ok(Some(ble::stats().dropped as i64)),
             "cpu_bench" => {
                 let test = args[0].str()?;

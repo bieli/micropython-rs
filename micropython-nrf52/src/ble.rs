@@ -30,6 +30,13 @@
 //!
 //! The scanner's address (SCAN_REQ's ScanA) is the chip's random static
 //! address from FICR.DEVICEADDR, as Nordic's stacks use it.
+//!
+//! Advertising (`gap_advertise`): ADV_NONCONN_IND (no connections, no scan
+//! responses) every `interval_us` (100 ms at the most often, as on the
+//! ESP32) plus a random 0-10 ms (the spec's advDelay), from TIMER3: each event
+//! sends the packet on 37, 38 and 39 (about 1.5 ms with the fast ramp-up),
+//! pausing a scan meanwhile. Its address is the chip's, or one the script sets
+//! (`ble_adv_address`: a relay gives each sensor it repeats its own).
 
 use core::cell::RefCell;
 
@@ -81,6 +88,8 @@ enum Phase {
     TxReq,
     /// Receiving the SCAN_RSP.
     WaitRsp,
+    /// Sending an advertisement (on CHANNELS[adv_ch]).
+    AdvTx,
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +142,17 @@ struct State {
     seen_len: usize,
     /// The address a request went to (as received).
     req_addr: [u8; 6],
+    /// Within a scan window (TIMER2): after an advertisement, receive again.
+    listening: bool,
+    advertising: bool,
+    adv_interval_us: u32,
+    adv_ch: usize,
+    /// The advertisement's address (as sent: least significant byte first).
+    adv_addr: [u8; 6],
+    adv_data: [u8; ADV_DATA_MAX],
+    adv_len: usize,
+    /// xorshift32: the advertising delays.
+    rng: u32,
     stats: Stats,
 }
 
@@ -166,6 +186,14 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
     }; SEEN],
     seen_len: 0,
     req_addr: [0; 6],
+    listening: false,
+    advertising: false,
+    adv_interval_us: 0,
+    adv_ch: 0,
+    adv_addr: [0; 6],
+    adv_data: [0; ADV_DATA_MAX],
+    adv_len: 0,
+    rng: 0,
     stats: Stats {
         packets: 0,
         crc_errors: 0,
@@ -181,6 +209,8 @@ static STATE: Mutex<RefCell<State>> = Mutex::new(RefCell::new(State {
 static mut RX_BUF: [u8; 258] = [0; 258];
 /// SCAN_REQ: header, length 12, ScanA, AdvA.
 static mut REQ_BUF: [u8; 14] = [0; 14];
+/// The advertisement: header, length, AdvA, up to 31 bytes of data.
+static mut ADV_BUF: [u8; 39] = [0; 39];
 
 fn radio() -> &'static pac::radio::RegisterBlock {
     // SAFETY: only this module uses the RADIO
@@ -190,6 +220,11 @@ fn radio() -> &'static pac::radio::RegisterBlock {
 fn timer() -> &'static pac::timer0::RegisterBlock {
     // SAFETY: only this module uses TIMER2
     unsafe { &*pac::TIMER2::ptr() }
+}
+
+fn timer3() -> &'static pac::timer3::RegisterBlock {
+    // SAFETY: only this module uses TIMER3
+    unsafe { &*pac::TIMER3::ptr() }
 }
 
 fn rx_buf() -> u32 {
@@ -266,6 +301,75 @@ fn start_rx(s: &mut State) {
     s.phase = Phase::Rx;
 }
 
+/// Sends the advertisement on CHANNELS[s.adv_ch] (stopping whatever ran).
+fn tx_adv(s: &mut State) {
+    radio_stop();
+    let r = radio();
+    let (number, freq) = CHANNELS[s.adv_ch];
+    // SAFETY: RADIO's registers while it's disabled; ADV_BUF is only
+    // written while the radio isn't sending it (`build_adv` stops it)
+    unsafe {
+        r.frequency.write(|w| w.bits(freq));
+        r.datawhiteiv.write(|w| w.bits(number));
+        r.modecnf0.write(|w| w.bits(1 | 2 << 8)); // fast ramp-up: no TIFS here
+        r.packetptr.write(|w| w.bits(core::ptr::addr_of!(ADV_BUF) as u32));
+        r.shorts.write(|w| w.bits(READY_START | END_DISABLE));
+        r.tasks_txen.write(|w| w.bits(1));
+    }
+    s.phase = Phase::AdvTx;
+}
+
+/// After an advertisement: the scan goes on, if one runs and is in its window.
+fn resume(s: &mut State) {
+    if s.scanning && s.listening {
+        start_rx(s);
+    } else {
+        radio_stop();
+        s.phase = Phase::Idle;
+    }
+}
+
+/// The advertisement's packet, from its address and data.
+fn build_adv(s: &State) {
+    // SAFETY: called with the radio not sending it (in a critical section,
+    // where no event of it is handled; a send in progress is stopped first)
+    unsafe {
+        let b = &mut *core::ptr::addr_of_mut!(ADV_BUF);
+        b[0] = ADV_NONCONN_IND | 1 << 6; // from a random address
+        b[1] = (6 + s.adv_len) as u8;
+        b[2..8].copy_from_slice(&s.adv_addr);
+        b[8..8 + s.adv_len].copy_from_slice(&s.adv_data[..s.adv_len]);
+    }
+}
+
+fn timer3_stop() {
+    let t = timer3();
+    // SAFETY: TIMER3's tasks and events
+    unsafe {
+        t.tasks_stop.write(|w| w.bits(1));
+        t.intenclr.write(|w| w.bits(u32::MAX));
+        t.events_compare[0].write(|w| w.bits(0));
+    }
+}
+
+/// TIMER3: COMPARE[0] at each advertising event (cleared by it), 1 MHz; the
+/// first one in `first_us`.
+fn timer3_start(first_us: u32) {
+    timer3_stop();
+    let t = timer3();
+    // SAFETY: TIMER3's configuration while it's stopped
+    unsafe {
+        t.mode.write(|w| w.bits(0));
+        t.bitmode.write(|w| w.bits(3));
+        t.prescaler.write(|w| w.bits(4));
+        t.cc[0].write(|w| w.bits(first_us));
+        t.shorts.write(|w| w.bits(1)); // COMPARE0_CLEAR
+        t.intenset.write(|w| w.bits(1 << 16));
+        t.tasks_clear.write(|w| w.bits(1));
+        t.tasks_start.write(|w| w.bits(1));
+    }
+}
+
 /// Sets the radio up for BLE advertising channels (`ble_active(1)`).
 fn configure() {
     radio_stop();
@@ -309,8 +413,10 @@ fn configure() {
         // and TIMER2 alike, so neither interrupts the other
         nvic.set_priority(pac::Interrupt::RADIO, 0x20);
         nvic.set_priority(pac::Interrupt::TIMER2, 0x20);
+        nvic.set_priority(pac::Interrupt::TIMER3, 0x20);
         cortex_m::peripheral::NVIC::unmask(pac::Interrupt::RADIO);
         cortex_m::peripheral::NVIC::unmask(pac::Interrupt::TIMER2);
+        cortex_m::peripheral::NVIC::unmask(pac::Interrupt::TIMER3);
     }
 }
 
@@ -352,8 +458,11 @@ fn now_us() -> u64 {
 impl State {
     fn stop_scan(&mut self) {
         timer_stop();
-        radio_stop();
-        self.phase = Phase::Idle;
+        if self.phase != Phase::AdvTx {
+            radio_stop();
+            self.phase = Phase::Idle;
+        }
+        self.listening = false;
         if self.scanning {
             self.scanning = false;
             self.done = true;
@@ -503,7 +612,23 @@ impl State {
                 }
                 start_rx(self);
             }
+            Phase::AdvTx => {
+                self.adv_ch += 1;
+                if self.adv_ch < CHANNELS.len() {
+                    tx_adv(self);
+                } else {
+                    resume(self);
+                }
+            }
             Phase::Idle => radio_stop(),
+        }
+    }
+
+    fn stop_adv(&mut self) {
+        timer3_stop();
+        self.advertising = false;
+        if self.phase == Phase::AdvTx {
+            resume(self);
         }
     }
 
@@ -556,9 +681,13 @@ fn TIMER2() {
         if t.events_compare[0].read().bits() != 0 {
             // SAFETY: clearing the event
             unsafe { t.events_compare[0].write(|w| w.bits(0)) };
-            // The window is over: quiet until the next interval
-            radio_stop();
-            s.phase = Phase::Idle;
+            // The window is over: quiet until the next interval (an
+            // advertisement being sent finishes first)
+            s.listening = false;
+            if s.phase != Phase::AdvTx {
+                radio_stop();
+                s.phase = Phase::Idle;
+            }
         }
         if t.events_compare[1].read().bits() != 0 {
             // SAFETY: clearing the event
@@ -566,10 +695,38 @@ fn TIMER2() {
             s.check_time();
             if s.scanning {
                 s.channel = (s.channel + 1) % CHANNELS.len();
-                start_rx(&mut s);
+                s.listening = true;
+                if s.phase != Phase::AdvTx {
+                    start_rx(&mut s);
+                }
             }
         }
         let _ = t.events_compare[1].read().bits();
+    });
+}
+
+#[interrupt]
+fn TIMER3() {
+    cortex_m::interrupt::free(|cs| {
+        let mut s = STATE.borrow(cs).borrow_mut();
+        let t = timer3();
+        if t.events_compare[0].read().bits() != 0 {
+            // SAFETY: clearing the event; the timer restarted from 0 at the
+            // compare (COMPARE0_CLEAR): the next event is CC[0] from now
+            unsafe { t.events_compare[0].write(|w| w.bits(0)) };
+            let mut x = s.rng;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            s.rng = x;
+            let next = s.adv_interval_us + x % 10_001;
+            // SAFETY: the next event's time
+            unsafe { t.cc[0].write(|w| w.bits(next)) };
+            // A scan's request and response are given up for it
+            s.adv_ch = 0;
+            tx_adv(&mut s);
+        }
+        let _ = t.events_compare[0].read().bits();
     });
 }
 
@@ -581,7 +738,10 @@ pub fn set_active(on: bool) {
             configure();
             s.on = true;
         } else if !on && s.on {
+            s.stop_adv();
             s.stop_scan();
+            radio_stop();
+            s.phase = Phase::Idle;
             s.on = false;
         }
     });
@@ -620,8 +780,11 @@ pub fn scan(duration_ms: i64, interval_us: i64, window_us: i64, active: bool) ->
         s.stats = Stats::default();
         s.done = false;
         s.scanning = true;
+        s.listening = true;
         s.channel = 0;
-        start_rx(&mut s);
+        if s.phase != Phase::AdvTx {
+            start_rx(&mut s);
+        }
         let (w, i) = (s.window_us, s.interval_us);
         timer_start(w, i);
         Ok(())
@@ -687,7 +850,10 @@ pub fn stats() -> Stats {
 pub fn reset() {
     cortex_m::interrupt::free(|cs| {
         let mut s = STATE.borrow(cs).borrow_mut();
+        s.stop_adv();
         s.stop_scan();
+        radio_stop();
+        s.phase = Phase::Idle;
         s.on = false;
         s.done = false;
         s.len = 0;
@@ -699,24 +865,103 @@ pub fn reset() {
 pub fn quiet<T>(f: impl FnOnce() -> T) -> T {
     let was = cortex_m::interrupt::free(|cs| {
         let mut s = STATE.borrow(cs).borrow_mut();
-        let was = s.scanning;
-        if was {
-            timer_stop();
-            radio_stop();
-            s.phase = Phase::Idle;
-        }
+        let was = (s.scanning, s.advertising);
+        timer_stop();
+        timer3_stop();
+        radio_stop();
+        s.phase = Phase::Idle;
         was
     });
     let result = f();
-    if was {
-        cortex_m::interrupt::free(|cs| {
-            let mut s = STATE.borrow(cs).borrow_mut();
-            if s.scanning {
-                start_rx(&mut s);
-                let (w, i) = (s.window_us, s.interval_us);
-                timer_start(w, i);
-            }
-        });
-    }
+    cortex_m::interrupt::free(|cs| {
+        let mut s = STATE.borrow(cs).borrow_mut();
+        if was.0 && s.scanning {
+            s.listening = true;
+            start_rx(&mut s);
+            let (w, i) = (s.window_us, s.interval_us);
+            timer_start(w, i);
+        }
+        if was.1 && s.advertising {
+            let first = s.adv_interval_us;
+            timer3_start(first);
+        }
+    });
     result
+}
+
+/// `ble_advertise(interval_us, adv, set_adv, resp, set_resp)` (the ESP32's
+/// function): a negative interval stops; `adv` None keeps the last data.
+/// Scan responses aren't sent (ADV_NONCONN_IND): `resp` is ignored.
+pub fn advertise(interval_us: i64, adv: Option<&[u8]>) -> Result<(), Error> {
+    cortex_m::interrupt::free(|cs| {
+        let mut s = STATE.borrow(cs).borrow_mut();
+        if !s.on {
+            return Err(Error::IoError);
+        }
+        if interval_us < 0 {
+            s.stop_adv();
+            return Ok(());
+        }
+        if let Some(data) = adv {
+            if data.len() > ADV_DATA_MAX {
+                return Err(Error::ValueError);
+            }
+            s.adv_data[..data.len()].copy_from_slice(data);
+            s.adv_len = data.len();
+        }
+        if interval_us > 10_240_000 {
+            return Err(Error::ValueError);
+        }
+        if s.adv_addr == [0; 6] {
+            s.adv_addr = own_addr();
+        }
+        if s.rng == 0 {
+            // SAFETY: a read of FICR.DEVICEID[0]
+            s.rng = unsafe { core::ptr::read_volatile(0x1000_0060 as *const u32) } | 1;
+        }
+        let was = s.advertising;
+        // A packet being sent is finished with the old data: changed between
+        // events only (the next one is at least 100 ms away)
+        if s.phase == Phase::AdvTx {
+            resume(&mut s);
+        }
+        s.adv_interval_us = (interval_us as u32).max(100_000);
+        build_adv(&s);
+        s.advertising = true;
+        if !was {
+            timer3_start(1000);
+        }
+        Ok(())
+    })
+}
+
+pub fn advertising() -> bool {
+    cortex_m::interrupt::free(|cs| STATE.borrow(cs).borrow().advertising)
+}
+
+/// `ble_adv_address(addr)`: the address advertisements are sent from (6
+/// bytes, most significant first; its top two bits are set: a random static
+/// address); `b''`: the chip's own again.
+pub fn set_adv_address(addr: &[u8]) -> Result<(), Error> {
+    let mut a = match addr.len() {
+        0 => own_addr(),
+        6 => {
+            let mut a = [0u8; 6];
+            for (i, b) in addr.iter().rev().enumerate() {
+                a[i] = *b;
+            }
+            a[5] |= 0xC0;
+            a
+        }
+        _ => return Err(Error::ValueError),
+    };
+    cortex_m::interrupt::free(|cs| {
+        let mut s = STATE.borrow(cs).borrow_mut();
+        core::mem::swap(&mut s.adv_addr, &mut a);
+        if s.phase == Phase::AdvTx {
+            resume(&mut s);
+        }
+        build_adv(&s);
+    });
+    Ok(())
 }
