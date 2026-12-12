@@ -128,6 +128,32 @@ static BUFFERS: Buffers = Buffers {
     write: UnsafeCell::new([0; WRITE_BUF]),
 };
 static mut SESSION: Option<(u8, Session)> = None;
+/// The read buffer is the Modbus server's (`lend_memory`).
+static mut LENT: bool = false;
+
+fn lent() -> bool {
+    // SAFETY: only the interpreter's thread uses it
+    unsafe { *core::ptr::addr_of!(LENT) }
+}
+
+/// The read buffer, for the Modbus server's tables: no TLS until
+/// `memory_back`. `None` while a session has it, or when it is lent.
+pub fn lend_memory() -> Option<&'static mut [u8; READ_BUF]> {
+    if session().is_some() || lent() {
+        return None;
+    }
+    // SAFETY: no session uses the buffer, and none starts while it is lent
+    unsafe {
+        *core::ptr::addr_of_mut!(LENT) = true;
+        Some(&mut *BUFFERS.read.get())
+    }
+}
+
+/// Ends the loan (the borrower has dropped its reference).
+pub fn memory_back() {
+    // SAFETY: only the interpreter's thread uses it
+    unsafe { *core::ptr::addr_of_mut!(LENT) = false };
+}
 
 /// The last TLS error, as embedded-tls names it, with the TCP layer's
 /// reason when it was that (lscpu: "TLS last error").
@@ -216,14 +242,14 @@ fn session() -> Option<&'static mut (u8, Session)> {
 /// Starts TLS on connected TCP socket `n`: the handshake with `server_name`
 /// (for SNI; may be empty), about a second on this chip.
 pub fn wrap(n: u8, server_name: &str, timeout_ms: u32) -> Result<(), Error> {
-    if session().is_some() {
-        return Err(Error::IoError); // one session at a time
+    if session().is_some() || lent() {
+        return Err(Error::IoError); // one session at a time, and none beside Modbus
     }
     with_stack(|| wrap_here(n, server_name, timeout_ms))
 }
 
 fn wrap_here(n: u8, server_name: &str, timeout_ms: u32) -> Result<(), Error> {
-    // SAFETY: no session uses the buffers (`wrap` checked), so these are the
+    // SAFETY: nobody uses the buffers (`wrap` checked), so these are the
     // only references to them until it ends (`close`)
     let (read, write) = unsafe { (&mut *BUFFERS.read.get(), &mut *BUFFERS.write.get()) };
     // SAFETY: only the interpreter's thread runs TLS

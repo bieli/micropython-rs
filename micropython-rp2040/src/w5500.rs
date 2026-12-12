@@ -147,6 +147,7 @@ const SN_TX_FSR: u16 = 0x0020;
 const SN_TX_WR: u16 = 0x0024;
 const SN_RX_RSR: u16 = 0x0026;
 const SN_RX_RD: u16 = 0x0028;
+const SN_KPALVTR: u16 = 0x002F;
 /// The first socket for scripts: 0-2 are DHCP's, DNS's and NTP's.
 pub const FIRST_USER: u8 = 3;
 
@@ -166,6 +167,19 @@ const SR_ESTABLISHED: u8 = 0x17;
 const SR_CLOSE_WAIT: u8 = 0x1C;
 const IR_SEND_OK: u8 = 0x10;
 const IR_TIMEOUT: u8 = 0x08;
+
+/// A server socket's connection (`W5500::connection`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    /// Closed: it has to listen again.
+    None,
+    Listening,
+    /// On the way up or down.
+    Changing,
+    Open,
+    /// The peer has closed its side (its last bytes may still wait).
+    PeerClosed,
+}
 
 /// The W5500's state: whether it answered, our addresses.
 pub struct W5500 {
@@ -309,7 +323,7 @@ impl W5500 {
     }
 
     /// Takes `buf.len()` bytes from the RX buffer (there must be that many).
-    fn take(&self, n: u8, buf: &mut [u8]) {
+    pub fn take(&self, n: u8, buf: &mut [u8]) {
         let rd = read16(SN_RX_RD, sock_reg(n));
         read_buf(rd, sock_rx(n), buf);
         write16(SN_RX_RD, sock_reg(n), rd.wrapping_add(buf.len() as u16));
@@ -669,6 +683,65 @@ impl W5500 {
                 return Err(Error::Interrupted);
             }
         }
+    }
+
+    // For a server that looks at its sockets in turn and waits for none
+
+    pub fn connection(&self, n: u8) -> Connection {
+        match read8(SN_SR, sock_reg(n)) {
+            SR_CLOSED | SR_INIT => Connection::None,
+            SR_LISTEN => Connection::Listening,
+            SR_ESTABLISHED => Connection::Open,
+            SR_CLOSE_WAIT => Connection::PeerClosed,
+            _ => Connection::Changing,
+        }
+    }
+
+    /// The connected peer's address.
+    pub fn peer(&self, n: u8) -> [u8; 4] {
+        let mut ip = [0u8; 4];
+        read_buf(SN_DIPR, sock_reg(n), &mut ip);
+        ip
+    }
+
+    /// The chip asks a silent peer every `units` x 5 s whether it's there,
+    /// and closes the socket when it isn't (once something was sent).
+    pub fn keep_alive(&self, n: u8, units: u8) {
+        write8(SN_KPALVTR, sock_reg(n), units);
+    }
+
+    /// The first received bytes, which stay (there must be `buf.len()`).
+    pub fn peek(&self, n: u8, buf: &mut [u8]) {
+        read_buf(read16(SN_RX_RD, sock_reg(n)), sock_rx(n), buf);
+    }
+
+    /// Free bytes in the socket's TX buffer.
+    pub fn send_room(&self, n: u8) -> usize {
+        read16(SN_TX_FSR, sock_reg(n)) as usize
+    }
+
+    /// Starts sending `data` (at most `send_room`); the next only once
+    /// `send_done` says so.
+    pub fn send_start(&self, n: u8, data: &[u8]) {
+        let wr = read16(SN_TX_WR, sock_reg(n));
+        write_buf(wr, sock_tx(n), data);
+        write16(SN_TX_WR, sock_reg(n), wr.wrapping_add(data.len() as u16));
+        write8(SN_IR, sock_reg(n), IR_SEND_OK | IR_TIMEOUT);
+        self.command(n, CR_SEND);
+    }
+
+    /// Whether `send_start`'s data is out; `IoError` if the peer is gone.
+    pub fn send_done(&self, n: u8) -> Result<bool, Error> {
+        let ir = read8(SN_IR, sock_reg(n));
+        if ir & IR_TIMEOUT != 0 {
+            return Err(Error::IoError);
+        }
+        Ok(ir & IR_SEND_OK != 0)
+    }
+
+    /// Starts closing a connection (`connection` tells when it's closed).
+    pub fn disconnect(&self, n: u8) {
+        self.command(n, CR_DISCON);
     }
 
     /// Opens socket `n` for UDP on `port` (0: one of ours).

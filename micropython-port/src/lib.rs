@@ -10,7 +10,8 @@
 //! `micropython-esp32` (ESP32, ESP32-S3, ESP32-C3) is one such board.
 //!
 //! Native modules a board can share: [`mic`] (an analog microphone, given
-//! the board's timed ADC sampling) and, with the `vga` feature, `vga` (a
+//! the board's timed ADC sampling), [`modbus`] (a Modbus TCP server's
+//! protocol, given the board's sockets) and, with the `vga` feature, `vga` (a
 //! framebuffer for VGA output from resistors, given the board's DMA).
 #![no_std]
 // The protocol text spells out its line endings (`\r\n` for the raw REPL's
@@ -20,6 +21,7 @@
 use core::sync::atomic::AtomicBool;
 
 pub mod mic;
+pub mod modbus;
 pub mod repl;
 #[cfg(feature = "vga")]
 pub mod vga;

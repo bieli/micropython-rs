@@ -15,6 +15,7 @@ mod board;
 mod clock;
 mod flash;
 mod hw;
+mod modbus;
 mod storage;
 mod tls;
 mod usb;

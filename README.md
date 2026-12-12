@@ -1993,6 +1993,44 @@ while True:
     conn.close()
 ```
 
+**A Modbus TCP device** ([`scripts/modbus_device.py`](micropython-rp2040/scripts/modbus_device.py)): the board as a simulated
+PLC for trying out a SCADA, a gateway or a network's bandwidth: 2000 coils and 4000 holding registers to read and
+write, 2000 discrete inputs and 4000 input registers to read, with a small plant behind them (a motor that fills a
+tank, counters, the chip's temperature, the LED on coil 0; the map is at the script's start).
+
+```sh
+micropython-esp32/tools/mpy.py --port /dev/ttyACM0 run micropython-rp2040/scripts/modbus_device.py   # prints its address
+python3 micropython-rp2040/tools/modbus_test.py 192.168.0.122            # checks the protocol, then measures it
+python3 micropython-rp2040/tools/modbus_test.py 192.168.0.122 --read-only-bench --clients 5   # reads only
+```
+
+Functions 1-6, 15, 16, 22, 23 and 43/14 (device identification), exceptions 1-3, up to 125 registers or 2000 bits at
+once, requests split over TCP segments or several in one, 5 clients. The firmware answers them
+(`micropython-port/src/modbus.rs`, tested on a PC; `micropython-rp2040/src/modbus.rs`, its sockets), the script only
+moves the plant: the same protocol in Python managed 34 requests/s. One client from a PC on the same LAN:
+
+| Request (function) | Requests/s | Data kB/s | Median ms | 99% ms | Max ms |
+|---|---:|---:|---:|---:|---:|
+| read 10 holding registers (3) | 3178 | 63.6 | 0.28 | 1.26 | 5.82 |
+| read 125 holding registers (3) | 1522 | 380.5 | 0.57 | 3.13 | 5.08 |
+| read 2000 coils (1) | 1492 | 372.9 | 0.62 | 3.19 | 5.12 |
+| write 1 register (6) | 3761 | 7.5 | 0.24 | 0.58 | 5.68 |
+| write 123 registers (16) | 1729 | 425.4 | 0.53 | 3.08 | 5.88 |
+| write 121, read 125 (23) | 829 | 407.6 | 0.90 | 4.97 | 9.03 |
+
+(The slowest answers wait for a step of the plant.) Five clients together get 5318 requests/s of 10 registers, or 2610
+of 125 (652 kB/s), and one that stops reading its answers doesn't hold up the others. Checked with pymodbus 3.6.9 too.
+Real PLCs are often slower: holding register 1 delays every answer
+by so many ms, also while it runs. For a script of your own: `lan_modbus_start([port], [clients], [read_only],
+[idle_s])`, `lan_modbus_poll(ms, [delay_ms])` in its loop, `lan_modbus_get` / `set` / `read` / `write(table, address,
+...)` (tables 1-4, as the functions that read them), `lan_modbus_allow(ip)`, `lan_modbus_stats()`, `lan_modbus_stop()`.
+Its tables use HTTPS's buffer, so there is no HTTPS while it runs.
+
+**Modbus has no passwords and no encryption**, and this is a test device, not a certified one: in a production network,
+give it a network segment of its own, a fixed address (`STATIC_IP`: a DHCP lease isn't renewed) and the clients'
+addresses (`ALLOW`; they can be forged, so it's no replacement for a firewall). `modbus_test.py` writes: it stops at
+any device that doesn't identify itself as this one.
+
 Checked on the board: a 100 Mb/s link, an address from the router's DHCP in 4 s, DNS, NTP, `urequests.get`, `socket`
 as a TCP client (example.com), a UDP client (an echo server on the PC, NTP) and a TCP server (three requests from
 `curl` on the PC answered, each `accept` listening on the next free socket), HTTPS GETs from example.com, google.com,

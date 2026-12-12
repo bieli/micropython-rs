@@ -13,6 +13,7 @@ use rp2040_hal::Watchdog;
 
 use crate::clock;
 use crate::hw::{self, SoftI2c, SoftSpi};
+use crate::modbus::Modbus;
 use crate::w5500::{self, W5500};
 
 /// The default I2C pins (the Pico's I2C0: GP4 SDA, GP5 SCL).
@@ -260,6 +261,40 @@ const FUNCTIONS: &[HwFn] = &[
         "Wait for a connection: (conn, ip, port, the socket listening now); timeout -1 waits forever",
     )
     .returning_values(),
+    // A Modbus TCP server (scripts/modbus_device.py). Its tables by the
+    // function that reads them: 1 coils, 2 discrete inputs (2000 each), 3
+    // holding registers, 4 input registers (4000 each)
+    HwFn::with_args(
+        "lan_modbus_start",
+        0,
+        4,
+        "[port], [clients], [read_only], [idle_s]",
+        "Start a Modbus TCP server (502, 5, 0, 60): how many clients it takes at once; no HTTPS meanwhile",
+    ),
+    HwFn::new("lan_modbus_stop", "", "End the Modbus server and its connections"),
+    HwFn::new("lan_modbus_allow", "ip", "Let this address in; once one is named, only those named (up to 8)"),
+    HwFn::with_args(
+        "lan_modbus_poll",
+        1,
+        2,
+        "ms, [delay_ms]",
+        "Answer Modbus requests for ms, each delay_ms after it came: how many",
+    ),
+    HwFn::new("lan_modbus_get", "table, address", "One bit (tables 1, 2) or register (3, 4)"),
+    HwFn::new("lan_modbus_set", "table, address, value", "Change one bit or register, the inputs too"),
+    HwFn::new(
+        "lan_modbus_read",
+        "table, address, count",
+        "count registers (big-endian) or bits (8 in a byte) as bytes, up to 512",
+    )
+    .returning_bytes(),
+    HwFn::new("lan_modbus_write", "table, address, data", "Change registers or bits from bytes"),
+    HwFn::new(
+        "lan_modbus_stats",
+        "",
+        "(clients now, requests, bytes received, bytes sent, exceptions, connections)",
+    )
+    .returning_values(),
 ];
 
 /// MicroPython's `utime` (the frozen `time` module adds `mktime` on top).
@@ -436,8 +471,10 @@ pub struct Board {
     spi: Option<SoftSpi>,
     uart: Option<usize>,
     lan: W5500,
-    /// The scripts' sockets (3-7, TCP or UDP) in use, a bit each.
+    /// The scripts' sockets (3-7, TCP or UDP) in use, a bit each (the Modbus
+    /// server's too).
     socks: u8,
+    modbus: Option<Modbus>,
 }
 
 /// A socket timeout in ms as microseconds: below 0, forever (Ctrl-C still
@@ -496,6 +533,7 @@ impl Board {
             uart: None,
             lan: W5500::new(),
             socks: 0,
+            modbus: None,
         }
     }
 
@@ -513,11 +551,31 @@ impl Board {
             .ok_or(Error::IoError)
     }
 
-    /// A script's socket number that's open.
+    /// A script's socket number that's open (and not the Modbus server's).
     fn tcp_sock(&self, v: i64) -> Result<u8, Error> {
+        let mine = self.socks & !self.modbus.as_ref().map_or(0, |m| m.socks);
         match u8::try_from(v) {
-            Ok(n) if (w5500::FIRST_USER..8).contains(&n) && self.socks & 1 << n != 0 => Ok(n),
+            Ok(n) if (w5500::FIRST_USER..8).contains(&n) && mine & 1 << n != 0 => Ok(n),
             _ => Err(Error::ValueError),
+        }
+    }
+
+    /// The running Modbus server (`OSError` without one).
+    fn modbus(&mut self) -> Result<&mut Modbus, Error> {
+        self.modbus.as_mut().ok_or(Error::IoError)
+    }
+
+    /// Ends the Modbus server and its connections.
+    fn modbus_stop(&mut self) {
+        if let Some(m) = self.modbus.take() {
+            if self.lan.active {
+                for n in w5500::FIRST_USER..8 {
+                    if m.socks & 1 << n != 0 {
+                        self.lan.sock_close(n);
+                    }
+                }
+            }
+            self.socks &= !m.socks;
         }
     }
 
@@ -804,6 +862,7 @@ impl HardwareBridge for Board {
                             self.lan.start()?;
                         }
                     } else {
+                        self.modbus_stop();
                         self.lan.stop();
                         self.socks = 0;
                     }
@@ -954,6 +1013,72 @@ impl HardwareBridge for Board {
                 lan.udp_sendto(n, ip, port, data)?;
                 Ok(Some(data.len() as i64))
             }
+            "lan_modbus_start" => {
+                let arg = |i: usize, default: i64| args.get(i).map_or(Ok(default), |a| a.int());
+                let port = u16::try_from(arg(0, 502)?).map_err(|_| Error::ValueError)?;
+                let clients = non_negative(arg(1, 5)?)?;
+                let idle_s = u32::try_from(arg(3, 60)?).map_err(|_| Error::ValueError)?;
+                self.lan()?;
+                self.modbus_stop();
+                let (mut socks, mut count) = (0, 0);
+                for n in w5500::FIRST_USER..8 {
+                    if count < clients && self.socks & 1 << n == 0 {
+                        socks |= 1 << n;
+                        count += 1;
+                    }
+                }
+                if count == 0 {
+                    return Err(Error::IoError); // no free socket
+                }
+                let server = Modbus::start(port, socks, arg(2, 0)? != 0, idle_s)?;
+                // Whatever used them before is over
+                for n in w5500::FIRST_USER..8 {
+                    if socks & 1 << n != 0 {
+                        self.lan.close(n);
+                    }
+                }
+                self.socks |= socks;
+                self.modbus = Some(server);
+                Ok(Some(count as i64))
+            }
+            "lan_modbus_stop" => {
+                self.modbus_stop();
+                Ok(None)
+            }
+            "lan_modbus_allow" => {
+                let ip = w5500::parse_ip(args[0].str()?).ok_or(Error::ValueError)?;
+                self.modbus()?.allow(ip).map(|()| None)
+            }
+            "lan_modbus_poll" => {
+                let ms = u32::try_from(int(0)?).map_err(|_| Error::ValueError)?;
+                let delay = match args.get(1) {
+                    Some(d) => non_negative(d.int()?)?.min(10_000) as u32,
+                    None => 0,
+                };
+                let server = self.modbus.as_mut().ok_or(Error::IoError)?;
+                Ok(Some(server.poll(&mut self.lan, ms, delay)? as i64))
+            }
+            "lan_modbus_get" => {
+                let (table, address) = (byte(int(0)?)?, non_negative(int(1)?)? as usize);
+                let v = self.modbus()?.tables.get_one(table, address);
+                Ok(Some(v.ok_or(Error::ValueError)? as i64))
+            }
+            "lan_modbus_set" => {
+                let (table, address) = (byte(int(0)?)?, non_negative(int(1)?)? as usize);
+                // -32768..65535: a negative one as its two's complement
+                let v = int(2)?;
+                if !(-32_768..=65_535).contains(&v) {
+                    return Err(Error::ValueError);
+                }
+                let done = self.modbus()?.tables.set_one(table, address, v as u16);
+                done.map(|()| None).ok_or(Error::ValueError)
+            }
+            "lan_modbus_write" => {
+                let (table, address) = (byte(int(0)?)?, non_negative(int(1)?)? as usize);
+                let data = args[2].bytes()?;
+                let done = self.modbus()?.tables.set(table, address, data);
+                done.map(|()| None).ok_or(Error::ValueError)
+            }
             "lan_tcp_listen" => {
                 let port = u16::try_from(int(0)?).map_err(|_| Error::ValueError)?;
                 let n = self.free_sock()?;
@@ -1001,6 +1126,18 @@ impl HardwareBridge for Board {
                     None => 10_000,
                 };
                 crate::tls::recv(n, &mut out[..want], timeout_us(timeout))
+            }
+            "lan_modbus_read" => {
+                let (table, address) = (byte(int(0)?)?, non_negative(int(1)?)? as usize);
+                let count = non_negative(int(2)?)? as usize;
+                let size = if table < 3 {
+                    count.div_ceil(8)
+                } else {
+                    count.saturating_mul(2)
+                };
+                let out = out.get_mut(..size).ok_or(Error::ValueError)?;
+                let done = self.modbus()?.tables.get(table, address, out);
+                done.map(|()| size).ok_or(Error::ValueError)
             }
             "lan_tcp_recv" => {
                 let n = self.tcp_sock(int(0)?)?;
@@ -1172,6 +1309,16 @@ impl HardwareBridge for Board {
                 out.int(next)?;
                 out.end()
             }
+            (None, "lan_modbus_stats") => {
+                let m = self.modbus()?;
+                let s = m.stats;
+                out.begin_tuple()?;
+                out.int(m.connected() as i64)?;
+                for v in [s.requests, s.received, s.sent, s.exceptions, s.connections] {
+                    out.int(v as i64)?;
+                }
+                out.end()
+            }
             (None, "lan_resolve") => {
                 let ip = self.lan()?.resolve(args[0].str()?)?;
                 let mut t = Text::<16>::new();
@@ -1290,6 +1437,7 @@ impl HardwareBridge for Board {
         self.pending_pins = 0;
         self.sleep_until = None;
         // The connections end; the chip and its address stay (as MicroPython's)
+        self.modbus_stop();
         crate::tls::reset();
         if self.lan.active {
             for n in w5500::FIRST_USER..8 {
