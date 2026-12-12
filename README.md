@@ -1900,7 +1900,8 @@ backup.bin` in BOOTSEL (`picotool load -x backup.bin` puts it back).
 sockets, so the RP2040 keeps no IP stack: `src/w5500.rs` talks its SPI frames over SPI0 (15.6 MHz) and adds DHCP, DNS
 and NTP clients (sockets 0-2); the other five are the scripts', TCP or UDP. The frozen `network`, `ntptime`,
 `socket` (also as `usocket`), `ssl` (also as `ussl` and `tls`), `json` (also as `ujson`) and `urequests` (also as
-`requests`; `http://` and `https://`, HTTP/1.0) are in `micropython-rp2040/modules/`.
+`requests`; `http://` and `https://`, HTTP/1.0) are in `micropython-rp2040/modules/`. `ntptime` asks up to 3 times, 1 s
+each, looking the server's name up again (a pool gives other servers), before its `OSError`.
 
 `socket` is MicroPython's: `getaddrinfo`, TCP clients (`connect`, `send`/`sendall`/`write`, `recv`, `read`,
 `readline`, `makefile`), TCP servers (`bind`, `listen`, `accept`: the W5500 socket that takes a connection becomes it,

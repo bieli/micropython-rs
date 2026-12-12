@@ -5,7 +5,8 @@
 #   ntptime.settime()               # sets the board's clock (UTC); OSError on failure
 #
 # Needs an address (nic.ifconfig('dhcp')); the name is looked up with the
-# DNS server DHCP gave. time() is in seconds since 2000-01-01 UTC.
+# DNS server DHCP gave. time() is in seconds since 2000-01-01 UTC. A lost
+# packet is asked for again: 3 tries of `timeout` seconds each.
 
 host = 'pool.ntp.org'
 timeout = 1

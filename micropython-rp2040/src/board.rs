@@ -185,7 +185,7 @@ const FUNCTIONS: &[HwFn] = &[
         1,
         2,
         "host, [timeout_ms]",
-        "Time from an NTP server: microseconds since 2000-01-01 (use ntptime)",
+        "Time from an NTP server (3 tries): microseconds since 2000-01-01 (use ntptime)",
     ),
     HwFn::with_args(
         "lan_tcp_open",

@@ -542,10 +542,28 @@ impl W5500 {
 
     // ---- NTP -----------------------------------------------------------------------
 
-    /// Microseconds since 2000-01-01 (UTC) from an NTP server (socket 2),
-    /// with half the round trip added.
+    /// Microseconds since 2000-01-01 (UTC) from an NTP server: 3 tries of
+    /// `timeout_ms`, since UDP loses packets and some of the pool's servers
+    /// answer only part of the queries. Each try looks `host` up again: a
+    /// pool's name gives other servers.
     pub fn ntp(&mut self, host: &str, timeout_ms: u32) -> Result<i64, Error> {
-        let ip = self.resolve(host)?;
+        let mut result = Err(Error::IoError);
+        for _ in 0..3 {
+            let ip = self.resolve(host)?;
+            result = self.ntp_query(ip, timeout_ms);
+            if result.is_ok() {
+                break;
+            }
+            if micropython_port::ABORT.load(core::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Interrupted);
+            }
+        }
+        result
+    }
+
+    /// One query (socket 2, from a port of its own: a late answer to the
+    /// try before isn't taken for this one's), half the round trip added.
+    fn ntp_query(&mut self, ip: [u8; 4], timeout_ms: u32) -> Result<i64, Error> {
         let port = self.port();
         self.open(2, 2, port)?;
         let result = (|| {
