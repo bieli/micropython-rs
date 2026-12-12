@@ -1873,8 +1873,8 @@ backup.bin` in BOOTSEL (`picotool load -x backup.bin` puts it back).
 
 * The console is the chip's own USB (CDC-ACM, Raspberry Pi's VID with the Pico SDK serial port's PID 000a); as on
   the nRF52840, output waits for a terminal to open the port.
-* Memory: a 48 KB heap (64 KB before HTTPS), 128 function slots (`machine`, `network`, `socket` and `urequests`
-  together take over 96), 16 statement cache entries, a 32 KB arena, 18.6 KB of TLS record buffers. The arena holds
+* Memory: a 35 KB heap (64 KB before HTTPS) with a table of 768 objects, 160 function slots (`machine` and all the
+  network modules, with `ssl`, `json` and `select`, take about 137 slots and 435 objects), 16 statement cache entries, a 32 KB arena, 18.6 KB of TLS record buffers. The arena holds
   the text of what a session runs (`main.py`, REPL lines, raw-REPL programs) until a soft reset, since values and
   functions point into it: a 14 KB `main.py` leaves 18 KB for the REPL after Ctrl-C (with the 16 KB arena of the
   first HTTPS build, 2 KB: a `MemoryError` after a few lines); the interpreter's hot loop (39 KB of lexer, parser and evaluator) runs from RAM, copied there at boot
@@ -1907,7 +1907,7 @@ and NTP clients (sockets 0-2); the other five are the scripts', TCP or UDP. The 
 and another free one listens on the same port for the next), UDP (`sendto`, `recvfrom`, or `connect` then `send`),
 `settimeout` / `setblocking` (`None` waits forever, Ctrl-C still stops it; 0 doesn't wait), `with`, `readinto(buf,
 [n])`, `recv_into(buf, [n])` and `recvfrom_into(buf, [n])` into a `bytearray` or a `memoryview`; `select`
-(`poll()`, `select.select()`) from the W5500's socket states and the bytes it holds (not yet tried on the board). A sixth socket at once is an `OSError`; a soft reset closes them all.
+(`poll()`, `select.select()`) from the W5500's socket states and the bytes it holds. A sixth socket at once is an `OSError`; a soft reset closes them all.
 
 **HTTPS** (TLS 1.3, `src/tls.rs`): [`embedded-tls`](https://crates.io/crates/embedded-tls) (no_std, no allocator) on
 a W5500 TCP socket; the RP2040 does the cryptography (ECDHE on P-256, AES-128-GCM, SHA-256) in about 0.7 s per

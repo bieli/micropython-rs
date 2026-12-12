@@ -24,7 +24,8 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use cortex_m_rt::{exception, ExceptionFrame};
-use micropython_port::{BootScript, Memory, Port};
+use micropython_port::{BigHeap, BootScript, Memory, Port};
+use micropython_rs::heap::HeapEntry;
 use micropython_rs::interpreter::FuncDef;
 use micropython_rs::{Output, StmtCache};
 use rp2040_hal as hal;
@@ -58,17 +59,24 @@ pub fn cpu_hz() -> u32 {
 /// (kept until a soft reset: values and functions point into it). 32 KB: a
 /// 14 KB main.py leaves 18 KB for the REPL after Ctrl-C.
 const ARENA_SIZE: usize = 32 * 1024;
-/// 48 KB (64 before HTTPS): its 18.6 KB of TLS buffers came from here, so
-/// the arena and the stack stay as they were.
-const HEAP_SIZE: usize = 48 * 1024;
+/// 35 KB (64 before HTTPS): its 18.6 KB of TLS buffers, the function slots
+/// past 128 and the object table came from here, so the arena and the stack
+/// stay as they were.
+const HEAP_SIZE: usize = 35 * 1024;
+/// Strings, lists, dicts, ... alive at once (12 bytes each). The core's own
+/// table has 512: the network modules, json and select together keep about
+/// 435, so scripts ran out of entries with most of the heap still free.
+const HEAP_OBJECTS: usize = 768;
 const MODULE_MEMORY_SIZE: usize = 16 * 1024;
 const STMT_CACHE_SLOTS: usize = 16;
-/// `def` functions and methods alive at once (116 bytes each): machine (54),
-/// network, ntptime, socket (about 30) and urequests together take over 96
-const FUNC_SLOTS: usize = 128;
+/// `def` functions and methods alive at once (116 bytes each): machine (60),
+/// network, ntptime, socket (31), urequests, ssl, json and select together
+/// take about 137
+const FUNC_SLOTS: usize = 160;
 
 static mut ARENA: [u8; ARENA_SIZE] = [0; ARENA_SIZE];
 static mut HEAP: [u8; HEAP_SIZE] = [0; HEAP_SIZE];
+static mut HEAP_TABLE: [HeapEntry; HEAP_OBJECTS] = [HeapEntry::FREE; HEAP_OBJECTS];
 static mut MODULES: [u8; MODULE_MEMORY_SIZE] = [0; MODULE_MEMORY_SIZE];
 static mut STMT_CACHE: [MaybeUninit<StmtCache<'static>>; STMT_CACHE_SLOTS] =
     [const { MaybeUninit::uninit() }; STMT_CACHE_SLOTS];
@@ -82,11 +90,24 @@ fn take_memory() -> Memory {
     unsafe {
         Memory {
             arena: &mut *core::ptr::addr_of_mut!(ARENA),
-            heap: &mut *core::ptr::addr_of_mut!(HEAP),
+            heap: &mut [], // `take_heap`'s instead
             modules: &mut *core::ptr::addr_of_mut!(MODULES),
             stmt_cache: &mut *core::ptr::addr_of_mut!(STMT_CACHE),
             func_slots: &mut *core::ptr::addr_of_mut!(FUNCS),
             frozen: board::FROZEN_MODULES,
+        }
+    }
+}
+
+/// The scripts' heap, with an object table larger than the core's own
+/// (called once, from `main`).
+fn take_heap() -> BigHeap {
+    // SAFETY: `main` calls this once, so these are the only references to
+    // the statics
+    unsafe {
+        BigHeap {
+            heap: &mut *core::ptr::addr_of_mut!(HEAP),
+            table: &mut *core::ptr::addr_of_mut!(HEAP_TABLE),
         }
     }
 }
@@ -398,6 +419,6 @@ fn main() -> ! {
         &BOOT_SCRIPT,
         files.as_ref(),
         take_memory(),
-        None,
+        Some(take_heap()),
     )
 }

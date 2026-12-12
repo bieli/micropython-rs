@@ -1,6 +1,6 @@
 # Ethernet (network.WIZNET5K, the W5500-EVB-Pico's W5500): link, DHCP, DNS,
-# NTP, sockets, HTTP and HTTPS (TLS) requests, json; skipped on boards without
-# it, or without a cable
+# NTP, sockets, HTTP and HTTPS (TLS) requests, json, select; skipped on boards
+# without it, or without a cable
 import time
 nic = None
 try:
@@ -77,5 +77,29 @@ if nic is not None:
             import json
             v = json.loads('{"a": [1, 2.5, null, true], "b": {"c": "x\\n\\u00e9"}}')
             check('json loads/dumps', v == {'a': [1, 2.5, None, True], 'b': {'c': 'x\n\u00e9'}} and json.dumps(v) == '{"a": [1, 2.5, null, true], "b": {"c": "x\\n\u00e9"}}', json.dumps(v['a']))
+            # With all the modules above loaded: the build's function slots
+            import select
+            srv = socket.socket()
+            srv.bind(('0.0.0.0', 8080))
+            srv.listen(1)
+            p = select.poll()
+            p.register(srv, select.POLLIN)
+            t0 = time.ticks_ms()
+            ev = p.poll(200)
+            dt = ms_since(t0)
+            srv.close()
+            check('select: poll() times out', ev == [] and 200 <= dt < 400, '%d ms' % dt)
+            s = socket.socket()
+            s.settimeout(5)
+            s.connect(addr)
+            r, w, x = select.select([s], [s], [], 2)
+            check('select: connected is writable only', r == [] and len(w) == 1 and w[0] is s)
+            s.send(b'GET / HTTP/1.0\r\nHost: example.com\r\n\r\n')
+            p = select.poll()
+            p.register(s, select.POLLIN)
+            ev = p.poll(5000)
+            status = s.readline()
+            s.close()
+            check('select: poll() sees the reply', len(ev) == 1 and ev[0][1] & select.POLLIN and status.find(b' 200 ') > 0, status[:15])
     except Exception as e:
         done('lan', e)
